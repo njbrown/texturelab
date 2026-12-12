@@ -32,7 +32,7 @@ void TestDependencies::minizRoundTrip()
     const QByteArray graph = QByteArray(4096, 'x');
     QVERIFY(mz_zip_writer_add_mem(&zip, "mimetype", mimetype.constData(),
                                   mimetype.size(), MZ_NO_COMPRESSION));
-    QVERIFY(mz_zip_writer_add_mem(&zip, "textures/a/graph.json",
+    QVERIFY(mz_zip_writer_add_mem(&zip, "tex_a.graph.json",
                                   graph.constData(), graph.size(),
                                   MZ_DEFAULT_COMPRESSION));
     void* buf = nullptr;
@@ -51,7 +51,7 @@ void TestDependencies::minizRoundTrip()
     QCOMPARE(QByteArray(stat.m_filename), QByteArray("mimetype"));
     QCOMPARE(int(stat.m_method), 0);
     size_t outSize = 0;
-    void* out = mz_zip_reader_extract_file_to_heap(&reader, "textures/a/graph.json",
+    void* out = mz_zip_reader_extract_file_to_heap(&reader, "tex_a.graph.json",
                                                    &outSize, 0);
     QVERIFY(out);
     QCOMPARE(QByteArray(static_cast<const char*>(out), int(outSize)), graph);

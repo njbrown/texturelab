@@ -42,7 +42,7 @@ QByteArray validPackage()
 {
     return makeZip({{"mimetype", "application/vnd.texturelab.package+zip", true},
                     {"manifest.json", R"({"format":1,"textures":[]})"},
-                    {"textures/a/graph.json", QByteArray(2000, ' ') + "{}"}});
+                    {"tex_a.graph.json", QByteArray(2000, ' ') + "{}"}});
 }
 
 // Offset of the first central-directory header (PK\1\2).
@@ -119,12 +119,16 @@ void TestZipFuzz::badNames_data()
     QTest::addColumn<QByteArray>("name");
     QTest::newRow("parent") << QByteArray("../evil.json");
     QTest::newRow("nested parent") << QByteArray("textures/../../evil");
+    QTest::newRow("folder") << QByteArray("textures/a.graph.json");
+    QTest::newRow("directory entry") << QByteArray("textures/");
+    QTest::newRow("dot") << QByteArray(".");
     QTest::newRow("absolute") << QByteArray("/etc/passwd");
     QTest::newRow("backslash") << QByteArray("textures\\a\\graph.json");
     QTest::newRow("drive") << QByteArray("C:evil");
     QTest::newRow("dot segment") << QByteArray("textures/./a");
     QTest::newRow("empty segment") << QByteArray("textures//a");
     QTest::newRow("control char") << QByteArray("tex\x01tures");
+    QTest::newRow("space") << QByteArray("a b.png");
 }
 
 void TestZipFuzz::badNames()
@@ -146,17 +150,19 @@ void TestZipFuzz::badNames()
 void TestZipFuzz::safeNames()
 {
     QVERIFY(zipinspect::isSafeEntryName("manifest.json"));
-    QVERIFY(zipinspect::isSafeEntryName("textures/a1b2/graph.json"));
-    QVERIFY(zipinspect::isSafeEntryName("assets/sha256-ab.png"));
-    QVERIFY(zipinspect::isSafeEntryName("textures/")); // directory entry
-    QVERIFY(zipinspect::isSafeEntryName("a..b/c...json"));
+    QVERIFY(zipinspect::isSafeEntryName("tex_a1b2.graph.json"));
+    QVERIFY(zipinspect::isSafeEntryName("tex_a1b2.thumb.png"));
+    QVERIFY(zipinspect::isSafeEntryName("noise.lib.glsl"));
+    QVERIFY(zipinspect::isSafeEntryName(
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png"));
+    QVERIFY(zipinspect::isSafeEntryName("a..b.json"));
 }
 
 void TestZipFuzz::bomb()
 {
     // 16 MB of zeros deflates to ~16 KB: a 1000:1 ratio.
     auto zip = makeZip({{"mimetype", "x", true},
-                        {"assets/bomb.bin", QByteArray(16 << 20, '\0')}});
+                        {"bomb.bin", QByteArray(16 << 20, '\0')}});
     seed("bomb.zip", zip);
     QCOMPARE(run(zip), Verdict::BombRatio);
 
@@ -179,7 +185,7 @@ void TestZipFuzz::sizeLie()
         const int commentLen = quint8(zip[cd + 32]) | (quint8(zip[cd + 33]) << 8);
         cd += 46 + nameLen + extraLen + commentLen;
     }
-    QCOMPARE(zip.mid(cd + 46, 21), QByteArray("textures/a/graph.json"));
+    QCOMPARE(zip.mid(cd + 46, 16), QByteArray("tex_a.graph.json"));
     putU32(zip, cd + 24, 10); // uncompressed size
     seed("sizelie.zip", zip);
     const auto v = run(zip);

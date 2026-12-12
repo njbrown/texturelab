@@ -80,9 +80,9 @@ jobs:
           with zipfile.ZipFile("corpus/valid.zip", "w") as z:
               z.writestr(zipfile.ZipInfo("mimetype"), "application/vnd.texturelab.package+zip")
               z.writestr("manifest.json", '{"format":1,"textures":[]}', zipfile.ZIP_DEFLATED)
-              z.writestr("textures/a/graph.json", "{}" * 500, zipfile.ZIP_DEFLATED)
+              z.writestr("tex_a.graph.json", "{}" * 500, zipfile.ZIP_DEFLATED)
           with zipfile.ZipFile("corpus/bomb.zip", "w") as z:
-              z.writestr("assets/zeros.bin", b"\0" * (2 << 20), zipfile.ZIP_DEFLATED)
+              z.writestr("zeros.bin", b"\0" * (2 << 20), zipfile.ZIP_DEFLATED)
           EOF
 
       - name: Fuzz (2 minutes)

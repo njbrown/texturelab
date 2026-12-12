@@ -21,26 +21,17 @@ const char* toString(Verdict v)
 
 bool isSafeEntryName(const std::string& name)
 {
-    if (name.empty() || name.size() > 512)
+    // The package is flat (spec §A3): every entry sits at the root, so a name
+    // is one segment of [A-Za-z0-9._-]. That rules out '/', '\\', drive
+    // letters and control characters in one go. A leading '.' would allow
+    // "." and "..", so it's refused too.
+    if (name.empty() || name.size() > 255 || name[0] == '.')
         return false;
-    if (name[0] == '/' || name.find('\\') != std::string::npos)
-        return false;
-    if (name.size() >= 2 && name[1] == ':') // C:foo
-        return false;
-    for (unsigned char c : name)
-        if (c < 0x20 || c == 0x7f)
+    for (unsigned char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok)
             return false;
-    // No "." or ".." path segments, and no empty ones ("a//b").
-    size_t start = 0;
-    while (start <= name.size()) {
-        size_t end = name.find('/', start);
-        if (end == std::string::npos)
-            end = name.size();
-        const std::string seg = name.substr(start, end - start);
-        const bool lastAndDir = end == name.size() && seg.empty() && start > 0;
-        if (!lastAndDir && (seg.empty() || seg == "." || seg == ".."))
-            return false;
-        start = end + 1;
     }
     return true;
 }
