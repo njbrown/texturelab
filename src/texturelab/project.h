@@ -4,6 +4,7 @@
 #include "models.h"
 #include <QJsonObject>
 #include <QStringList>
+#include <functional>
 
 namespace tlab {
 struct ReadResult;
@@ -32,8 +33,24 @@ public:
     // Node typeNames the resolved library can't build are skipped; pass
     // skippedTypes to find out which, so callers can warn before a save
     // drops them for good.
-    static TextureProjectPtr loadTextureFromJson(QJsonObject json,
-                                                 QStringList* skippedTypes = nullptr);
+    // `shaderLookup` finds the document's shader textures by id, so
+    // @texture nodes get their ports and props before variables link to
+    // them.
+    static TextureProjectPtr loadTextureFromJson(
+        QJsonObject json, QStringList* skippedTypes = nullptr,
+        const std::function<TextureProjectPtr(const QString&)>& shaderLookup = {});
+
+    // Binds every @texture node in `texture` to the shader texture it
+    // refers to (rebuilding ports and props from its interface).
+    static void bindShaderInstances(
+        const TextureProjectPtr& texture,
+        const std::function<TextureProjectPtr(const QString&)>& shaderLookup);
+
+    // A shader texture from its shader.json and code. A definition that
+    // doesn't validate is kept for the save and replaced by an empty
+    // interface; the problems are in shader->loadProblems.
+    static TextureProjectPtr createShaderTexture(const QJsonObject& definition,
+                                                 const QString& code);
 
     // A legacy .texture: one JSON object, images inlined as data: URIs.
     static QByteArray saveTexture(TextureProjectPtr texture);

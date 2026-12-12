@@ -1,4 +1,5 @@
 #include "documentcommands.h"
+#include "undocommandids.h"
 
 #include "package/assetstore.h"
 
@@ -274,4 +275,55 @@ void RemoveSceneCommand::undo()
         doc->activeScene.clear();
         doc->setActiveScene(scene);
     }
+}
+
+// --- shader textures ----------------------------------------------------------
+
+ShaderCodeCommand::ShaderCodeCommand(TextureDocumentPtr doc, TextureProjectPtr shader,
+                                     const QString& before, const QString& after)
+    : QUndoCommand(QStringLiteral("Edit Shader Code")), doc(doc), shader(shader),
+      before(before), after(after), editedAt(UndoMerge::now())
+{
+}
+
+void ShaderCodeCommand::redo() { doc->setShaderCode(shader, after); }
+void ShaderCodeCommand::undo() { doc->setShaderCode(shader, before); }
+
+bool ShaderCodeCommand::mergeWith(const QUndoCommand* other)
+{
+    auto* o = static_cast<const ShaderCodeCommand*>(other);
+    if (o->shader != shader || !UndoMerge::withinWindow(editedAt, o->editedAt))
+        return false;
+    after = o->after;
+    editedAt = o->editedAt;
+    if (after == before)
+        setObsolete(true);
+    return true;
+}
+
+ShaderDefinitionCommand::ShaderDefinitionCommand(TextureDocumentPtr doc,
+                                                 TextureProjectPtr shader,
+                                                 const ShaderDefinition& before,
+                                                 const ShaderDefinition& after,
+                                                 const QString& text,
+                                                 const QString& mergeKey)
+    : QUndoCommand(text), doc(doc), shader(shader), before(before), after(after),
+      mergeKey(mergeKey), editedAt(UndoMerge::now())
+{
+}
+
+void ShaderDefinitionCommand::redo() { doc->setShaderDefinition(shader, after); }
+void ShaderDefinitionCommand::undo() { doc->setShaderDefinition(shader, before); }
+
+bool ShaderDefinitionCommand::mergeWith(const QUndoCommand* other)
+{
+    auto* o = static_cast<const ShaderDefinitionCommand*>(other);
+    if (o->shader != shader || o->mergeKey != mergeKey ||
+        !UndoMerge::withinWindow(editedAt, o->editedAt))
+        return false;
+    after = o->after;
+    editedAt = o->editedAt;
+    if (after == before)
+        setObsolete(true);
+    return true;
 }

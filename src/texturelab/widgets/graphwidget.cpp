@@ -5,6 +5,7 @@
 #include "../props.h"
 #include "../clipboard.h"
 #include "../undo/undocommands.h"
+#include "../graphnodes.h"
 #include <QAction>
 #include <QCursor>
 #include <QDragEnterEvent>
@@ -451,17 +452,7 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
 
 void GraphWidget::addNode(const TextureNodePtr& node)
 {
-    auto gnode = nodegraph::Node::create();
-    gnode->setName(node->title);
-    for (auto input : node->inputs) {
-        gnode->addInPort(input);
-    }
-
-    gnode->setId(node->id);
-    gnode->addOutPort("output");
-    gnode->setCenter(node->pos.x(), node->pos.y());
-
-    scene->addNode(gnode);
+    scene->addNode(createGraphNode(node));
 }
 
 void GraphWidget::syncPositionsToModel()

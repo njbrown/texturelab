@@ -1,3 +1,4 @@
+#include "document.h"
 #include "models.h"
 #include "libraries/library.h"
 #include "props.h"
@@ -53,6 +54,9 @@ void TextureProject::addNode(const TextureNodePtr& node)
 {
     // todo: check if node already exists
     this->nodes[node->id] = node;
+    // A @texture node takes its ports from the shader it uses.
+    if (document && node->isShaderInstance())
+        document->bindInstance(sharedFromThis(), node);
 }
 
 void TextureProject::addConnection(TextureNodePtr leftNode,

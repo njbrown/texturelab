@@ -24,6 +24,8 @@
 // #include <QtGui/QOpenGLFunctions_3_3_Core>
 
 #include "../props.h"
+#include "../shaderinstancenode.h"
+#include "../shadertexture.h"
 #include "../systeminfo.h"
 #include "../telemetry.h"
 #include "models.h"
@@ -330,6 +332,11 @@ TextureRenderer::~TextureRenderer()
             freeNodeResources(node);
         allocatedNodes.clear();
         drainRetired();
+        for (auto& entry : shaderPrograms)
+            delete entry.program;
+        shaderPrograms.clear();
+        delete checkerProgram;
+        checkerProgram = nullptr;
         if (GLsync old = rendersync::publish(nullptr))
             gl->glDeleteSync(old);
 
@@ -439,6 +446,12 @@ void TextureRenderer::update()
         }
     }
 
+    // @texture nodes render with their shader's current program; picking
+    // it up here compiles a changed shader once for all of them.
+    for (auto& node : project->nodes)
+        if (node && node->isShaderInstance() && node->texture)
+            node->shader = instanceProgram(node);
+
     if (allocationFailed) {
         // Out of VRAM part-way through the batch. Retreat to the last size we
         // know fits rather than leaving half the graph unallocated (and, before
@@ -470,7 +483,9 @@ void TextureRenderer::freeNodeResources(const TextureNodePtr& node)
 {
     retire(node->texture);
     node->texture = nullptr;
-    retire(node->shader);
+    // A @texture node's program is its shader's, shared.
+    if (!node->isShaderInstance())
+        retire(node->shader);
     node->shader = nullptr;
     node->textureWidth = 0;
     node->textureHeight = 0;
@@ -507,7 +522,7 @@ void TextureRenderer::drainRetired()
 
 void TextureRenderer::rebuildNodeShader(const TextureNodePtr& node)
 {
-    if (!node)
+    if (!node || node->isShaderInstance())
         return;
     ctx->makeCurrent(surface);
     retire(node->shader);
@@ -690,6 +705,11 @@ bool TextureRenderer::initializeNodeGraphicsResources(
 {
     if (!this->createNodeTexture(node))
         return false;
+
+    if (node->isShaderInstance()) {
+        node->shader = instanceProgram(node);
+        return true;
+    }
 
     // A node whose texture was freed by a resolution fallback keeps its
     // shader; rebuilding would leak the old one.
@@ -1038,14 +1058,20 @@ void TextureRenderer::queueNextNodeToRender()
         // removed from the project in the meantime).
         cmd.nodePtr = nextNode;
 
-        cmd.inputNames = nextNode->inputs;
+        // Uniform names: a @texture node's ports and props are ids, its
+        // shader's names are what the program declares.
+        cmd.inputNames.clear();
+        for (const auto& port : nextNode->inputs)
+            cmd.inputNames.append(nextNode->inputUniformName(port));
 
         // inputs
         auto nodeInputs = getNodeInputs(nextNode);
         for (auto input : nodeInputs) {
+            if (nextNode->isInputMissing(input.name))
+                continue;
             RenderNodeInput rin;
             rin.nodeId = input.node->id;
-            rin.inputName = input.name;
+            rin.inputName = nextNode->inputUniformName(input.name);
             rin.textureId = input.node->textureId();
             cmd.inputs.append(rin);
         }
@@ -1053,7 +1079,7 @@ void TextureRenderer::queueNextNodeToRender()
         // props
         for (auto prop : nextNode->props) {
             RenderProp rnp;
-            rnp.propName = prop->name;
+            rnp.propName = nextNode->propUniformName(prop->name);
             rnp.propType = prop->type;
             rnp.textureId = 0;
 
@@ -1211,4 +1237,138 @@ TextureRenderer::buildShaderForNode(const TextureNodePtr& node)
     ctx->doneCurrent();
 
     return program;
+}
+// --- shader textures -----------------------------------------------------------
+
+namespace {
+// Makes the renderer's context current for a scope and puts back whatever
+// was current before (a widget's, usually), as readNodeImage does.
+struct ContextScope {
+    QOpenGLContext* previous;
+    QSurface* previousSurface;
+    QOpenGLContext* ctx;
+    ContextScope(QOpenGLContext* c, QSurface* s) : ctx(c)
+    {
+        previous = QOpenGLContext::currentContext();
+        previousSurface = previous ? previous->surface() : nullptr;
+        if (previous != ctx)
+            ctx->makeCurrent(s);
+    }
+    ~ContextScope()
+    {
+        if (previous == ctx)
+            return;
+        ctx->doneCurrent();
+        if (previous && previousSurface)
+            previous->makeCurrent(previousSurface);
+    }
+};
+} // namespace
+
+QOpenGLShaderProgram* TextureRenderer::linkProgram(const QString& fragmentSource,
+                                                   QString* log)
+{
+    auto program = new QOpenGLShaderProgram;
+    bool ok = program->addShaderFromSourceCode(
+        QOpenGLShader::Vertex, RenderResourceCache::standardVertexSource());
+    ok = ok && program->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                                                fragmentSource);
+    program->bindAttributeLocation("a_pos", (int)VertexUsage::Position);
+    program->bindAttributeLocation("a_color", (int)VertexUsage::Color);
+    program->bindAttributeLocation("a_texCoord", (int)VertexUsage::TexCoord0);
+    ok = ok && program->link();
+    if (!ok) {
+        if (log)
+            *log = program->log();
+        delete program;
+        return nullptr;
+    }
+    // Used from the render worker's context: make the link visible there.
+    gl->glFlush();
+    return program;
+}
+
+QOpenGLShaderProgram* TextureRenderer::errorProgram()
+{
+    if (!checkerProgram) {
+        ContextScope scope(ctx, surface);
+        checkerProgram = linkProgram(QStringLiteral(R"(#version 150 core
+in vec2 v_texCoord;
+out vec4 fragColor;
+void main() {
+    vec2 cell = floor(v_texCoord * 8.0);
+    float on = mod(cell.x + cell.y, 2.0);
+    fragColor = mix(vec4(0.0, 0.0, 0.0, 1.0), vec4(1.0, 0.0, 1.0, 1.0), on);
+}
+)"),
+                                     nullptr);
+    }
+    return checkerProgram;
+}
+
+QOpenGLShaderProgram* TextureRenderer::instanceProgram(const TextureNodePtr& node)
+{
+    auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+    auto shader = instance->shaderTexture.toStrongRef();
+    if (!shader || !shader->shader)
+        return errorProgram();
+    compileShader(shader);
+    auto* program = shaderPrograms.value(shader->textureId).program;
+    return program ? program : errorProgram();
+}
+
+void TextureRenderer::compileShader(const TextureProjectPtr& shader)
+{
+    if (!shader || !shader->shader)
+        return;
+    const ShaderTextureData& data = *shader->shader;
+    ShaderProgram& entry = shaderPrograms[shader->textureId];
+    if (entry.program && entry.revision == data.revision)
+        return;
+    if (!entry.program && entry.revision == data.revision && entry.revision != 0)
+        return; // failed at this revision already
+    entry.revision = data.revision;
+
+    QList<ShaderProblem> problems = data.loadProblems;
+    if (problems.isEmpty())
+        problems = data.definition.validate();
+    bool hasErrors = false;
+    for (const auto& p : problems)
+        hasErrors |= p.severity == ShaderProblem::Error;
+    if (!hasErrors) {
+        problems += shadersource::validate(data.definition, data.code);
+        for (const auto& p : problems)
+            hasErrors |= p.severity == ShaderProblem::Error;
+    }
+    if (!hasErrors) {
+        int codeLine = 0;
+        const QString source =
+            shadersource::assemble(data.definition, data.code, false, &codeLine);
+        ContextScope scope(ctx, surface);
+        QString log;
+        if (auto* program = linkProgram(source, &log)) {
+            retire(entry.program);
+            entry.program = program;
+        }
+        else {
+            // glslang passed but the driver didn't: a driver quirk. Show
+            // what it said.
+            problems += shadersource::parseDriverLog(log, codeLine);
+            hasErrors = true;
+        }
+    }
+    entry.ok = !hasErrors;
+    entry.problems = problems;
+    emit shaderCompiled(shader->textureId, entry.ok, problems);
+}
+
+bool TextureRenderer::shaderCompiledOk(const QString& textureId) const
+{
+    auto it = shaderPrograms.find(textureId);
+    return it == shaderPrograms.end() || it->ok;
+}
+
+QList<ShaderProblem> TextureRenderer::shaderProblems(const QString& textureId) const
+{
+    return shaderPrograms.value(textureId).problems;
 }

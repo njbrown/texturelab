@@ -353,27 +353,69 @@ const QVector<PortPtr> Node::getInPorts() const { return inPorts; }
 
 const QVector<PortPtr> Node::getOutPorts() const { return outPorts; }
 
-void Node::addInPort(QString name)
+void Node::layoutPorts(QVector<PortPtr>& ports, int x)
 {
-    PortPtr port(new Port(this));
-    port->name = name;
-    port->portType = PortType::In;
-    port->node = this->sharedFromThis();
-    inPorts.append(port);
-
+    if (ports.isEmpty())
+        return;
     // top and bottom padding for sockets
-    const int pad = inPorts.count() < 5 ? 10 : 0;
-
-    // sort in sockets
-    int incr = (this->height - pad * 2) / inPorts.count();
+    const int pad = ports.count() < 5 ? 10 : 0;
+    int incr = (this->height - pad * 2) / ports.count();
     int mid = incr / 2.0;
     int i = 0;
-    for (auto port : inPorts) {
+    for (auto& port : ports) {
         int y = pad + i * incr + mid;
-        int x = 0;
         port->setCenter(x, y);
         i++;
     }
+}
+
+void Node::addInPort(QString name, const QString& label)
+{
+    PortPtr port(new Port(this));
+    port->name = name;
+    port->label = label;
+    port->portType = PortType::In;
+    port->node = this->sharedFromThis();
+    inPorts.append(port);
+    layoutPorts(inPorts, 0);
+}
+
+void Node::setInPorts(const QList<PortSpec>& specs)
+{
+    QVector<PortPtr> ports;
+    for (const auto& spec : specs) {
+        PortPtr port = getInPortByName(spec.name);
+        if (!port) {
+            port = PortPtr(new Port(this));
+            port->name = spec.name;
+            port->portType = PortType::In;
+            port->node = this->sharedFromThis();
+        }
+        port->label = spec.label;
+        port->missing = spec.missing;
+        port->update();
+        ports.append(port);
+    }
+    for (const auto& port : std::as_const(inPorts)) {
+        if (ports.contains(port))
+            continue;
+        if (auto* s = dynamic_cast<Scene*>(scene()))
+            for (const auto& con : QVector<ConnectionPtr>(port->connections))
+                s->removeConnection(con);
+        port->setParentItem(nullptr);
+        if (port->scene())
+            port->scene()->removeItem(port.data());
+    }
+    inPorts = ports;
+    layoutPorts(inPorts, 0);
+    update();
+}
+
+void Node::setBadge(const QString& text, bool error)
+{
+    badge = text;
+    badgeError = error;
+    update();
 }
 
 void Node::addOutPort(QString name)
@@ -383,20 +425,7 @@ void Node::addOutPort(QString name)
     port->portType = PortType::Out;
     port->node = this->sharedFromThis();
     outPorts.append(port);
-
-    // top and bottom padding for sockets
-    const int pad = outPorts.count() < 5 ? 10 : 0;
-
-    // sort in sockets
-    int incr = (this->height - pad * 2) / outPorts.count();
-    int mid = incr / 2.0;
-    int i = 0;
-    for (auto port : outPorts) {
-        int y = pad + i * incr + mid;
-        int x = width;
-        port->setCenter(x, y);
-        i++;
-    }
+    layoutPorts(outPorts, width);
 }
 
 PortPtr Node::getPortById(QString id)
@@ -662,6 +691,24 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
     painter->setPen(QPen(borderColor, 3));
     painter->drawRoundedRect(rect, titleRadius, titleRadius);
 
+    if (!badge.isEmpty()) {
+        painter->save();
+        QFont badgeFont = painter->font();
+        badgeFont.setPixelSize(10);
+        badgeFont.setBold(true);
+        painter->setFont(badgeFont);
+        QFontMetrics bfm(badgeFont);
+        const int bw = bfm.horizontalAdvance(badge) + 6;
+        QRectF badgeRect(rect.right() - bw - 3, rect.bottom() - 17, bw, 14);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(badgeError ? QColor(200, 50, 50, 230)
+                                     : ntColor(Tokens::NodeBorder, 200));
+        painter->drawRoundedRect(badgeRect, 3, 3);
+        painter->setPen(ntColor(Tokens::NodeTitle, 230));
+        painter->drawText(badgeRect, Qt::AlignCenter, badge);
+        painter->restore();
+    }
+
     // socket name labels — shown on hover or when cursor is nearby during drag
     if (isHovered || showingSocketNames) {
         painter->save();
@@ -695,7 +742,7 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
         };
 
         for (auto& port : inPorts)
-            drawLabel(port->name, port->pos(), true);
+            drawLabel(port->displayName(), port->pos(), true);
 
         // for (auto& port : outPorts)
         //     drawLabel(port->name, port->pos(), false);
@@ -780,8 +827,8 @@ void Port::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
     bgPath.addRoundedRect(rect, _radius, _radius);
     painter->fillPath(bgPath, QBrush(ntColor(Tokens::SocketFill)));
 
-    // draw border
-    painter->setPen(QPen(ntColor(Tokens::NodeBorder), 3));
+    // draw border; a missing port (its shader input is gone) in red
+    painter->setPen(QPen(missing ? QColor(220, 60, 60) : ntColor(Tokens::NodeBorder), 3));
     painter->drawRoundedRect(rect, rect.width() / 2, rect.height() / 2);
 }
 

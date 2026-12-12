@@ -1,4 +1,6 @@
 #include "document.h"
+#include "shaderinstancenode.h"
+#include "shadertexture.h"
 
 #include "package/assetstore.h"
 #include "package/tlab.h"
@@ -21,6 +23,7 @@ TextureDocumentPtr TextureDocument::wrap(const TextureProjectPtr& texture)
     doc->filePath = texture->filePath;
     doc->exportFilePattern = texture->exportFilePattern;
     doc->exportDestination = texture->exportDestination;
+    texture->document = doc.data();
     doc->textures.append(texture);
     doc->ensureTextureIds();
     doc->entryTextureId = texture->textureId;
@@ -38,9 +41,21 @@ TextureProjectPtr TextureDocument::textureById(const QString& id) const
 
 TextureProjectPtr TextureDocument::entryTexture() const
 {
-    if (auto t = textureById(entryTextureId))
+    // What opens is a graph; shader textures are edited from one.
+    if (auto t = textureById(entryTextureId); t && !t->isShader())
         return t;
+    for (const auto& t : textures)
+        if (!t->isShader())
+            return t;
     return textures.isEmpty() ? TextureProjectPtr() : textures.first();
+}
+
+int TextureDocument::graphTextureCount() const
+{
+    int n = 0;
+    for (const auto& t : textures)
+        n += t->isShader() ? 0 : 1;
+    return n;
 }
 
 void TextureDocument::ensureTextureIds()
@@ -87,7 +102,11 @@ QString TextureDocument::uniqueTextureName(const QString& base,
 void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture)
 {
     textures.insert(std::clamp(index, 0, int(textures.size())), texture);
+    texture->document = this;
     ensureTextureIds();
+    // Undoing a shader texture's delete: its nodes find it again.
+    if (texture->isShader())
+        syncShaderInstances(texture->textureId);
     emit textureAdded(texture);
     emit texturesChanged();
 }
@@ -97,9 +116,11 @@ void TextureDocument::removeTexture(const TextureProjectPtr& texture)
     if (!textures.removeOne(texture))
         return;
     if (entryTextureId == texture->textureId && !textures.isEmpty()) {
-        entryTextureId = textures.first()->textureId;
+        entryTextureId = entryTexture()->textureId;
         emit entryTextureChanged();
     }
+    if (texture->isShader())
+        syncShaderInstances(texture->textureId);
     emit textureRemoved(texture);
     emit texturesChanged();
 }
@@ -109,6 +130,11 @@ void TextureDocument::renameTexture(const TextureProjectPtr& texture, const QStr
     if (texture->name == name)
         return;
     texture->name = name;
+    // The nodes using a shader are titled with its name.
+    if (texture->isShader()) {
+        syncShaderInstances(texture->textureId);
+        emit shaderChanged(texture, true);
+    }
     emit textureRenamed(texture);
     emit texturesChanged();
 }
@@ -120,6 +146,74 @@ void TextureDocument::setEntryTexture(const QString& id)
     entryTextureId = id;
     emit entryTextureChanged();
     emit texturesChanged();
+}
+
+// --- shader textures --------------------------------------------------------
+
+QList<QPair<TextureProjectPtr, TextureNodePtr>>
+TextureDocument::shaderInstances(const QString& shaderId) const
+{
+    QList<QPair<TextureProjectPtr, TextureNodePtr>> found;
+    for (const auto& t : textures) {
+        if (t->isShader())
+            continue;
+        for (const auto& node : std::as_const(t->nodes))
+            if (node && node->isShaderInstance() &&
+                static_cast<ShaderInstanceNode*>(node.data())->refTextureId == shaderId)
+                found.append({t, node});
+    }
+    return found;
+}
+
+void TextureDocument::bindInstance(const TextureProjectPtr& texture,
+                                   const TextureNodePtr& node)
+{
+    if (!node || !node->isShaderInstance())
+        return;
+    auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+    QSet<QString> connected;
+    for (const auto& con : std::as_const(texture->connections))
+        if (con->rightNode == node)
+            connected.insert(con->rightNodeInputName);
+    auto shader = textureById(instance->refTextureId);
+    if (shader && !shader->isShader())
+        shader.reset();
+    instance->bind(shader, connected);
+}
+
+void TextureDocument::syncShaderInstances(const QString& shaderId)
+{
+    for (const auto& [texture, node] : shaderInstances(shaderId)) {
+        bindInstance(texture, node);
+        texture->markNodeAsDirty(node);
+    }
+}
+
+void TextureDocument::setShaderCode(const TextureProjectPtr& shader, const QString& code)
+{
+    if (!shader || !shader->shader || shader->shader->code == code)
+        return;
+    shader->shader->code = code;
+    shader->shader->revision++;
+    for (const auto& [texture, node] : shaderInstances(shader->textureId))
+        texture->markNodeAsDirty(node);
+    emit shaderChanged(shader, false);
+}
+
+void TextureDocument::setShaderDefinition(const TextureProjectPtr& shader,
+                                          const ShaderDefinition& definition)
+{
+    if (!shader || !shader->shader)
+        return;
+    auto& data = *shader->shader;
+    if (data.definition == definition && data.invalidDefinitionJson.isEmpty())
+        return;
+    data.definition = definition;
+    data.invalidDefinitionJson = QJsonObject();
+    data.loadProblems.clear();
+    data.revision++;
+    syncShaderInstances(shader->textureId);
+    emit shaderChanged(shader, true);
 }
 
 // --- assets ---------------------------------------------------------------

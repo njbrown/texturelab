@@ -186,3 +186,44 @@ private:
     // The Preview put in place of the last scene, removed again by undo.
     ScenePtr placeholder;
 };
+
+// A shader texture's code, as compiled (spec §B5 "Undo"): one step per
+// compile, merging with the previous one within the 1 s window, so typing
+// with auto-compile on doesn't fill the history.
+class ShaderCodeCommand : public QUndoCommand {
+public:
+    ShaderCodeCommand(TextureDocumentPtr doc, TextureProjectPtr shader,
+                      const QString& before, const QString& after);
+    void redo() override;
+    void undo() override;
+    int id() const override { return 0x5c0d; }
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    TextureDocumentPtr doc;
+    TextureProjectPtr shader;
+    QString before, after;
+    qint64 editedAt;
+};
+
+// A shader texture's interface (shader.json). Every node using it rebuilds
+// its ports and props; undo puts them back, healing any drift. Edits with
+// the same non-empty merge key (typing a label) merge within the window.
+class ShaderDefinitionCommand : public QUndoCommand {
+public:
+    ShaderDefinitionCommand(TextureDocumentPtr doc, TextureProjectPtr shader,
+                            const ShaderDefinition& before,
+                            const ShaderDefinition& after, const QString& text,
+                            const QString& mergeKey = QString());
+    void redo() override;
+    void undo() override;
+    int id() const override { return mergeKey.isEmpty() ? -1 : 0x5cde; }
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    TextureDocumentPtr doc;
+    TextureProjectPtr shader;
+    ShaderDefinition before, after;
+    QString mergeKey;
+    qint64 editedAt;
+};

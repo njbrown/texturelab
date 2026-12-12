@@ -180,6 +180,10 @@ set(CORE_SOURCES
     ./document.cpp
     ./scene.h
     ./scene.cpp
+    ./shadertexture.h
+    ./shadertexture.cpp
+    ./shaderinstancenode.h
+    ./shaderinstancenode.cpp
     ./exportnames.h
     ./exportnames.cpp
     ./undo/documentcommands.h
@@ -223,6 +227,8 @@ set(CORE_SOURCES
 
 set(PROJECT_SOURCES
         ./main.cpp
+        ./graphnodes.h
+        ./graphnodes.cpp
         ./catalogservice.h
         ./catalogservice.cpp
         ./launcher/launcherwindow.h

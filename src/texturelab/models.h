@@ -60,6 +60,13 @@ enum class TextureChannel : int {
     AO = 7
 };
 
+struct ShaderTextureData;
+class TextureDocument;
+
+// A graph texture holds nodes; a shader texture holds GLSL code and its
+// interface (spec Part B) and is used in graphs through @texture nodes.
+enum class TextureKind { Graph, Shader };
+
 class ProjectFile {
 public:
     QByteArray contents();
@@ -107,6 +114,15 @@ public:
 
         bool isEmpty() const { return nodes.isEmpty() && keys.isEmpty() && sceneKeys.isEmpty(); }
     } preserved;
+
+    TextureKind kind = TextureKind::Graph;
+    // The code and interface of a shader texture; null for a graph.
+    QSharedPointer<ShaderTextureData> shader;
+    bool isShader() const { return kind == TextureKind::Shader; }
+
+    // The document this texture is in (set by TextureDocument), for nodes
+    // that refer to other textures. Null for a texture on its own.
+    TextureDocument* document = nullptr;
 
     // This texture's id in its document's package ("tex_…"; spec §A4).
     // Assigned by TextureDocument::ensureTextureIds when empty.
@@ -197,8 +213,22 @@ public:
     QString shaderSource;
 
     TextureNode();
+    virtual ~TextureNode() = default;
 
     virtual void init() {};
+
+    // How an input port or prop is named in the shader. Built-in nodes use
+    // their names; a @texture node keys ports and props by stable ids and
+    // maps them to the shader's current GLSL names.
+    virtual QString inputUniformName(const QString& port) const { return port; }
+    virtual QString propUniformName(const QString& prop) const { return prop; }
+    // What the graph shows for an input port.
+    virtual QString inputLabel(const QString& port) const { return port; }
+    // A port kept only because a connection still uses it (the shader no
+    // longer has it): drawn as missing, not rendered.
+    virtual bool isInputMissing(const QString&) const { return false; }
+    // A @texture node using a shader texture.
+    virtual bool isShaderInstance() const { return false; }
 
     // Virtual method for CPU processing
     virtual void cpuProcess(void* gl, const struct RenderCommand& command) {};

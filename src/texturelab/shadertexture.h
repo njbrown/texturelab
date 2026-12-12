@@ -1,0 +1,177 @@
+#pragma once
+
+// Shader textures (spec Part B): a texture whose content is GLSL code
+// instead of a node graph. `ShaderDefinition` is `<id>.shader.json`, the
+// interface (inputs, parameters, outputs) the user builds in the Interface
+// panel; the code is `<id>.shader.glsl`. Graphs use a shader through a
+// `@texture` node (shaderinstancenode.h).
+
+#include "props.h"
+
+#include <QJsonObject>
+#include <QMetaType>
+#include <QJsonValue>
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+// One entry in the Problems list: a definition error or a compiler
+// diagnostic.
+struct ShaderProblem {
+    enum Severity { Error, Warning };
+    enum Source { Definition, Compiler };
+
+    Severity severity = Error;
+    Source source = Compiler;
+    // 1-based line in the user's code; 0 when it isn't about a line.
+    int line = 0;
+    QString message;
+    // The input, param or output a definition problem is about.
+    QString itemId;
+
+    bool operator==(const ShaderProblem& o) const
+    {
+        return severity == o.severity && source == o.source &&
+               line == o.line && message == o.message && itemId == o.itemId;
+    }
+};
+
+Q_DECLARE_METATYPE(ShaderProblem)
+
+// An input or output port.
+struct ShaderPort {
+    QString id;   // stable, never shown; connections are keyed by it
+    QString name; // the GLSL identifier
+    QString label;
+    QString kind = QStringLiteral("color"); // "color" or "grayscale"
+    QJsonObject extra; // keys this version doesn't know
+
+    QString displayLabel() const { return label.isEmpty() ? name : label; }
+    QJsonObject toJson() const;
+    static ShaderPort fromJson(const QJsonObject& obj);
+    bool operator==(const ShaderPort& o) const;
+};
+
+struct ShaderParam {
+    QString id;
+    QString name;
+    QString label;
+    QString group;
+    PropType::Value type = PropType::Float;
+    // In Prop::toJsonValue form; null for the type's own default.
+    QJsonValue defaultValue;
+    bool hasMin = false, hasMax = false, hasStep = false;
+    double min = 0, max = 1, step = 0.01;
+    QStringList options; // enum
+    QJsonObject extra;
+
+    QString displayLabel() const { return label.isEmpty() ? name : label; }
+    // The type as written in shader.json ("float", "color", …).
+    QString typeName() const { return typeToString(type); }
+    static QString typeToString(PropType::Value type);
+    static PropType::Value typeFromString(const QString& name);
+
+    // A prop for the Properties panel, named by `id`, holding the default.
+    Prop* createProp() const;
+    // Copies label, range and options onto an existing prop of this type
+    // (its value is clamped to the new range).
+    void applyTo(Prop* prop) const;
+    // The default in Prop::toJsonValue form, so instances can tell an
+    // override from a default by comparing values.
+    QJsonValue defaultJson() const;
+
+    QJsonObject toJson() const;
+    static ShaderParam fromJson(const QJsonObject& obj);
+    bool operator==(const ShaderParam& o) const;
+};
+
+struct ShaderDefinition {
+    int version = 1;
+    QList<ShaderPort> inputs;
+    QList<ShaderParam> params;
+    QList<ShaderPort> outputs;
+    bool clampOutput = true;
+    QStringList includes;
+    QJsonObject preview;
+    QJsonObject extra;
+
+    const ShaderPort* input(const QString& id) const;
+    const ShaderParam* param(const QString& id) const;
+
+    QJsonObject toJson() const;
+    // Lenient: unknown keys are kept, malformed items skipped (and reported
+    // in `problems`). validate() says whether the result can be used.
+    static ShaderDefinition fromJson(const QJsonObject& obj,
+                                     QList<ShaderProblem>* problems = nullptr);
+
+    // Duplicate or reserved names, invalid identifiers, defaults outside
+    // their range, over the WebGL2 budgets (spec §B3.7). Empty when usable.
+    QList<ShaderProblem> validate() const;
+    bool isValid() const;
+
+    // The WebGL2 budgets (spec §B3.7): uniform vectors used (of 200) and
+    // fragment samplers used (of 15).
+    int uniformVectors() const;
+    int samplers() const;
+    static constexpr int kMaxUniformVectors = 200;
+    static constexpr int kMaxSamplers = 15;
+    static constexpr int kMaxOutputs = 1; // B-1: one output (4 in B-4)
+
+    // The uniforms user code can use: `<input>`, `<input>_connected` and
+    // `prop_<name>`, as built-in nodes get them.
+    QString declarations() const;
+
+    // A fresh id for a new item ("i_…", "p_…", "o_…") that this definition
+    // doesn't use.
+    QString newId(const QString& prefix) const;
+    // `base`, `base2`, `base3`… unused as a GLSL name here.
+    QString uniqueName(const QString& base) const;
+
+    bool operator==(const ShaderDefinition& o) const;
+    bool operator!=(const ShaderDefinition& o) const { return !(*this == o); }
+};
+
+// GLSL identifier rules plus the names the generated code already uses.
+bool isValidShaderIdentifier(const QString& name);
+bool isReservedShaderName(const QString& name);
+
+// A shader texture's content. Lives on its TextureProject (kind Shader).
+struct ShaderTextureData {
+    ShaderDefinition definition;
+    QString code;
+    // Bumped by every change to the definition or code: renderers recompile
+    // and instances resync when it moves.
+    quint64 revision = 1;
+    // A shader.json that didn't validate when the file was read: the shader
+    // uses `definition` (its last valid interface, or an empty one) and
+    // writes this back until the interface is edited, so a hand edit isn't
+    // lost.
+    QJsonObject invalidDefinitionJson;
+    QList<ShaderProblem> loadProblems;
+};
+
+namespace shadersource {
+
+// The complete fragment shader for the code: the node preamble, the shared
+// libraries, the declarations, then the code. `es` gives GLSL ES 3.00 (the
+// web, and validation); otherwise desktop GLSL 1.50.
+// `codeLine` is set to the 1-based line the code's first line lands on, so
+// compiler lines map back with line - codeLine + 1.
+QString assemble(const ShaderDefinition& def, const QString& code, bool es,
+                 int* codeLine = nullptr);
+
+// Validates with glslang as GLSL ES 3.00 against the WebGL2 limits and as
+// GLSL 1.50, and maps the diagnostics to code lines. Empty when it
+// compiles everywhere. Thread-safe.
+QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code);
+
+// Problems from a driver's info log (Mesa, NVIDIA, AMD/Intel, Apple
+// formats), mapped to code lines; a single unplaced problem holding the log
+// when nothing matches.
+QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine);
+
+// The starting point for a new shader: one color input, a scale and tint.
+ShaderDefinition filterTemplateDefinition();
+QString filterTemplateCode();
+
+} // namespace shadersource

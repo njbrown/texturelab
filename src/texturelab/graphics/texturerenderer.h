@@ -4,6 +4,8 @@
 #include <QPixmap>
 #include <QSharedPointer>
 #include <QThread>
+#include <QHash>
+#include <QList>
 
 #include "../systeminfo.h"
 
@@ -23,6 +25,7 @@ class TextureProject;
 typedef QSharedPointer<TextureProject> TextureProjectPtr;
 class TextureNode;
 typedef QSharedPointer<TextureNode> TextureNodePtr;
+struct ShaderProblem;
 
 struct NodeInput {
     TextureNodePtr node;
@@ -84,6 +87,26 @@ class TextureRenderer : public QObject {
     // flight: the in-flight command may hold their textures as inputs.
     void freeRemovedNodes();
 
+    // One program per shader texture, shared by every node using it (spec
+    // §B3.3). `program` is the last one that compiled: a failed compile
+    // keeps it, so the nodes keep rendering while the code is being typed.
+    struct ShaderProgram {
+        quint64 revision = 0;
+        QOpenGLShaderProgram* program = nullptr;
+        bool ok = false;
+        QList<ShaderProblem> problems;
+    };
+    QHash<QString, ShaderProgram> shaderPrograms; // by shader texture id
+    // Magenta and black: a shader node with nothing that ever compiled.
+    QOpenGLShaderProgram* checkerProgram = nullptr;
+    QOpenGLShaderProgram* errorProgram();
+    // The program a @texture node renders with right now. Compiles first if
+    // its shader changed.
+    QOpenGLShaderProgram* instanceProgram(const TextureNodePtr& node);
+    // Links a full fragment source with the standard vertex shader. Null
+    // and the driver's log in `log` when it fails. Context must be current.
+    QOpenGLShaderProgram* linkProgram(const QString& fragmentSource, QString* log);
+
     // Set when allocation failed and there was nowhere to fall back to (the
     // smallest size, or a node added at the current size with VRAM already
     // full). update() stops retrying until the resolution changes or a node is
@@ -128,6 +151,15 @@ public:
     // program is retired, not deleted, if a render may still be using it.
     void rebuildNodeShader(const TextureNodePtr& node);
 
+    // Compiles a shader texture if its code or interface changed since the
+    // last compile, and emits shaderCompiled. Validation (glslang, as
+    // WebGL2 GLSL ES 3.00 and GLSL 1.50) comes first; the driver only sees
+    // code that passed.
+    void compileShader(const TextureProjectPtr& shader);
+    // The last compile's outcome (true before the first one).
+    bool shaderCompiledOk(const QString& textureId) const;
+    QList<ShaderProblem> shaderProblems(const QString& textureId) const;
+
     // How many GL objects are waiting on the in-flight render (tests).
     int retiredCount() const
     {
@@ -167,6 +199,10 @@ private:
     QOpenGLShaderProgram* buildShaderForNode(const TextureNodePtr& node);
 
 signals:
+    // A shader texture was compiled. On failure the nodes using it keep
+    // their last good program (or the error checker).
+    void shaderCompiled(const QString& textureId, bool ok,
+                        const QList<ShaderProblem>& problems);
     void thumbnailGenerated(const QString& nodeId, GLuint texId,
                             const QPixmap& pixmap);
     void renderProgress(int clean, int total);

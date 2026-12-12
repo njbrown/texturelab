@@ -75,8 +75,20 @@ public:
     ~Scene();
 };
 
+// An input port as a node wants it: matched by `name` (what connections
+// use), shown as `label`. A missing port is one kept only because a
+// connection still uses it.
+struct PortSpec {
+    QString name;
+    QString label;
+    bool missing = false;
+};
+
 class Node : public QGraphicsObject, public QEnableSharedFromThis<Node> {
     QString _id;
+    QString badge;
+    bool badgeError = false;
+    void layoutPorts(QVector<PortPtr>& ports, int x);
 
     static constexpr int NODE_WIDTH = 100;
     static constexpr int NODE_HEIGHT = 100;
@@ -130,8 +142,15 @@ public:
 
     void setShowSocketNames(bool show);
 
-    void addInPort(QString name);
+    void addInPort(QString name, const QString& label = QString());
     void addOutPort(QString name);
+    // Makes the input ports match `ports`, in that order: existing ports
+    // (by name) keep their connections, new ones are added, and ones not
+    // listed are removed along with their connections.
+    void setInPorts(const QList<PortSpec>& ports);
+    // A small tag in the title bar ("</>" for shader nodes); `error` draws
+    // it in red.
+    void setBadge(const QString& text, bool error = false);
 
     PortPtr getPortById(QString id);
 
@@ -184,6 +203,10 @@ public:
 
     PortType portType;
     QString name;
+    // What the node shows next to the port; the name when empty.
+    QString label;
+    bool missing = false;
+    QString displayName() const { return label.isEmpty() ? name : label; }
 
     QString id() const;
     void setId(const QString& id) { _id = id; }

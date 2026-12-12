@@ -4,6 +4,9 @@
 #include "../libraries/library.h"
 #include "../telemetry.h"
 #include "graph/scene.h"
+#include "../document.h"
+#include "../graphnodes.h"
+#include "../shaderinstancenode.h"
 
 #include <QUuid>
 
@@ -14,14 +17,7 @@ static QString newId()
 
 static void addNodeToScene(nodegraph::ScenePtr scene, const TextureNodePtr& node)
 {
-    auto gnode = nodegraph::Node::create();
-    gnode->setId(node->id);
-    gnode->setName(node->title);
-    for (auto& input : node->inputs)
-        gnode->addInPort(input);
-    gnode->addOutPort("output");
-    gnode->setCenter(node->pos.x(), node->pos.y());
-    scene->addNode(gnode);
+    scene->addNode(createGraphNode(node));
 }
 
 AddNodeCommand::AddNodeCommand(TextureProjectPtr project,
@@ -38,11 +34,28 @@ AddNodeCommand::AddNodeCommand(TextureProjectPtr project,
     , _nodeId(newId())
 {}
 
+void AddNodeCommand::useShader(TextureDocument* document,
+                               const TextureProjectPtr& shader, bool addTexture)
+{
+    _document = document;
+    _shader = shader;
+    _addShaderTexture = addTexture;
+    _typeName = QLatin1String(ShaderInstanceNode::kTypeName);
+    setText(addTexture ? QStringLiteral("Add Custom Shader")
+                       : QStringLiteral("Add %1 Node").arg(shader->name));
+}
+
 void AddNodeCommand::redo()
 {
+    if (_shader && _addShaderTexture && _document &&
+        !_document->textures.contains(_shader))
+        _document->insertTexture(int(_document->textures.size()), _shader);
+
     auto node = _project->library->createNode(_typeName);
     node->id  = _nodeId;
     node->pos = _pos;
+    if (_shader && node->isShaderInstance())
+        static_cast<ShaderInstanceNode*>(node.data())->refTextureId = _shader->textureId;
     _project->addNode(node);
     addNodeToScene(_scene, node);
     Telemetry::breadcrumb("graph.node", "node added",
@@ -61,6 +74,8 @@ void AddNodeCommand::undo()
 
     // also drops the node's connections, marking every downstream chain dirty
     _project->removeNode(_nodeId);
+    if (_shader && _addShaderTexture && _document)
+        _document->removeTexture(_shader);
     Telemetry::breadcrumb("graph.node", "node add undone",
                           {{"node_count", (int64_t)_project->nodes.size()}});
     Telemetry::setTag("project.node_count",
