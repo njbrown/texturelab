@@ -39,6 +39,7 @@ set(RESOURCES
 
 # library
 add_library(viewer3d STATIC ${SRCS} ${HEADERS} ${RESOURCES})
+target_link_libraries(viewer3d PUBLIC rendersync)
 target_link_libraries(viewer3d PRIVATE Qt${QT_VERSION_MAJOR}::Core
                                         Qt${QT_VERSION_MAJOR}::Gui
                                         Qt${QT_VERSION_MAJOR}::OpenGLWidgets

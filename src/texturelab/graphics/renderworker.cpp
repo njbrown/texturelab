@@ -372,12 +372,13 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
                                    GL_TEXTURE_2D, 0, 0);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
 
-        ctx->doneCurrent();
+        const GLsync fence = fenceAndRelease();
 
         if (rdoc_api)
             rdoc_api->EndFrameCapture(NULL, NULL);
 
-        emit nodeRendered(command.nodeId, command.textureId);
+        emit nodeRendered(command.nodeId, command.textureId,
+                          reinterpret_cast<quintptr>(fence));
         return;
     }
 
@@ -386,12 +387,13 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
         TextureNode* node = command.nodePtr.data();
         node->cpuProcess(gl, command);
 
-        ctx->doneCurrent();
+        const GLsync fence = fenceAndRelease();
 
         if (rdoc_api)
             rdoc_api->EndFrameCapture(NULL, NULL);
 
-        emit nodeRendered(command.nodeId, command.textureId);
+        emit nodeRendered(command.nodeId, command.textureId,
+                          reinterpret_cast<quintptr>(fence));
         return;
     }
 
@@ -402,12 +404,25 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
                                GL_TEXTURE_2D, 0, 0);
     gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
 
-    ctx->doneCurrent();
+    const GLsync fence = fenceAndRelease();
 
     if (rdoc_api)
         rdoc_api->EndFrameCapture(NULL, NULL);
 
-    emit nodeRendered(command.nodeId, command.textureId);
+    emit nodeRendered(command.nodeId, command.textureId,
+                      reinterpret_cast<quintptr>(fence));
+}
+
+GLsync RenderWorker::fenceAndRelease()
+{
+    // Marks the end of this node's commands. Views on other contexts wait on
+    // it (rendersync::waitOnCurrentContext) before sampling the texture; the
+    // flush is what makes the fence, and everything before it, visible to
+    // them.
+    GLsync fence = gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl->glFlush();
+    ctx->doneCurrent();
+    return fence;
 }
 
 void RenderWorker::renderSinglePass(const RenderCommand& command)

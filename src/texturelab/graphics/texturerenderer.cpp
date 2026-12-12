@@ -1,4 +1,5 @@
 #include "texturerenderer.h"
+#include "rendersync.h"
 #include <algorithm>
 #include "noderenderer.h"
 #include "renderworker.h"
@@ -324,9 +325,13 @@ TextureRenderer::~TextureRenderer()
         ctx->makeCurrent(surface);
 
         // The worker has stopped, so no command can still be using these.
+        renderInFlight = false;
         for (const auto& node : allocatedNodes)
             freeNodeResources(node);
         allocatedNodes.clear();
+        drainRetired();
+        if (GLsync old = rendersync::publish(nullptr))
+            gl->glDeleteSync(old);
 
         if (fbo) {
             delete fbo;
@@ -451,12 +456,52 @@ void TextureRenderer::update()
 
 void TextureRenderer::freeNodeResources(const TextureNodePtr& node)
 {
-    delete node->texture;
+    retire(node->texture);
     node->texture = nullptr;
-    delete node->shader;
+    retire(node->shader);
     node->shader = nullptr;
     node->textureWidth = 0;
     node->textureHeight = 0;
+}
+
+void TextureRenderer::retire(QOpenGLShaderProgram* program)
+{
+    if (!program)
+        return;
+    if (renderInFlight)
+        retiredPrograms.append(program);
+    else
+        delete program;
+}
+
+void TextureRenderer::retire(QOpenGLFramebufferObject* texture)
+{
+    if (!texture)
+        return;
+    if (renderInFlight)
+        retiredTextures.append(texture);
+    else
+        delete texture;
+}
+
+void TextureRenderer::drainRetired()
+{
+    Q_ASSERT(!renderInFlight);
+    qDeleteAll(retiredPrograms);
+    retiredPrograms.clear();
+    qDeleteAll(retiredTextures);
+    retiredTextures.clear();
+}
+
+void TextureRenderer::rebuildNodeShader(const TextureNodePtr& node)
+{
+    if (!node)
+        return;
+    ctx->makeCurrent(surface);
+    retire(node->shader);
+    node->shader = buildShaderForNode(node);
+    ctx->doneCurrent();
+    node->isDirty = true;
 }
 
 void TextureRenderer::freeRemovedNodes()
@@ -648,6 +693,7 @@ QImage TextureRenderer::readNodeImage(const TextureNodePtr& node)
     QSurface* previousSurface = previous ? previous->surface() : nullptr;
 
     ctx->makeCurrent(surface);
+    rendersync::waitOnCurrentContext();
     QImage image(node->textureWidth, node->textureHeight,
                  QImage::Format_RGBA8888);
     gl->glBindTexture(GL_TEXTURE_2D, node->textureId());
@@ -684,13 +730,10 @@ bool TextureRenderer::createNodeTexture(const TextureNodePtr& node)
 {
     ctx->makeCurrent(surface);
 
-    // Safe to free now: callers only reach here when !renderInFlight, so no
-    // queued/executing RenderCommand can be holding this texture's GLuint
-    // as an input.
-    if (node->texture) {
-        delete node->texture;
-        node->texture = nullptr;
-    }
+    // Callers only reach here when !renderInFlight, so this frees at once;
+    // through retire() so that stays true if that ever changes.
+    retire(node->texture);
+    node->texture = nullptr;
 
     const int width = project->textureWidth;
     const int height = project->textureHeight;
@@ -913,10 +956,21 @@ bool TextureRenderer::isRenderComplete() const
     return true;
 }
 
-void TextureRenderer::nodeRendered(const QString& nodeId, GLuint texId)
+void TextureRenderer::nodeRendered(const QString& nodeId, GLuint texId,
+                                   quintptr fence)
 {
-    qDebug() << "TextureRenderer: Node rendered:" << nodeId;
     renderInFlight = false;
+
+    // The newest fence covers this render and every earlier one; views wait
+    // on it before sampling. Free what the finished command was holding on to.
+    if (!retiredPrograms.isEmpty() || !retiredTextures.isEmpty() || fence) {
+        ctx->makeCurrent(surface);
+        if (GLsync old = rendersync::publish(reinterpret_cast<GLsync>(fence)))
+            gl->glDeleteSync(old);
+        drainRetired();
+        ctx->doneCurrent();
+    }
+
     emit thumbnailGenerated(nodeId, texId, QPixmap());
     // update() re-checks pending resizes deferred while a render was in
     // flight, then queues the next node.

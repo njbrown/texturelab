@@ -8,6 +8,7 @@
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
+#include "rendersync.h"
 #include <QPaintEngine>
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
@@ -548,6 +549,9 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
 
         if (glInitialized && shaderProgram && vao && vbo) {
             QOpenGLFunctions* f = QOpenGLContext::currentContext()->functions();
+            // Make this context wait for the render worker's latest
+            // commands before sampling what it wrote (see rendersync.h).
+            rendersync::waitOnCurrentContext();
 
             // Get the current viewport and create orthographic projection
             GLint viewport[4];

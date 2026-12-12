@@ -28,6 +28,7 @@ set(NODEGRAPH_HEADERS
 
 # library
 add_library(nodegraph STATIC ${NODEGRAPH_SRCS} ${NODEGRAPH_HEADERS})
+target_link_libraries(nodegraph PUBLIC rendersync)
 target_link_libraries(nodegraph PRIVATE Qt${QT_VERSION_MAJOR}::Core
                                         Qt${QT_VERSION_MAJOR}::Gui
                                         Qt${QT_VERSION_MAJOR}::OpenGLWidgets

@@ -103,6 +103,8 @@ class RenderWorker : public QObject {
     void cleanup();
 
     void renderSinglePass(const RenderCommand& command);
+    // Fences the commands issued so far, flushes and releases the context.
+    GLsync fenceAndRelease();
 
 public:
     RenderWorker();
@@ -120,5 +122,8 @@ public:
 
 private:
 signals:
-    void nodeRendered(QString nodeId, GLuint textureId);
+    // `fence` is the GLsync (as an integer, so it can cross threads in a
+    // queued signal) marking the end of this node's commands. The receiver
+    // owns it.
+    void nodeRendered(QString nodeId, GLuint textureId, quintptr fence);
 };

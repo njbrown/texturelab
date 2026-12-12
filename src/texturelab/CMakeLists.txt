@@ -314,6 +314,7 @@ target_link_libraries(texturelab_core PUBLIC
     OpenGL::GL
     colorpicker
     viewer3d
+    rendersync
     sentry
     glslang::glslang
     glslang::glslang-default-resource-limits

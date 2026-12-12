@@ -1,4 +1,5 @@
 #include "viewer3d.h"
+#include "rendersync.h"
 #include "thememanager.h"
 #include "tokens.h"
 #include <QMatrix4x4>
@@ -130,6 +131,10 @@ void Viewer3D::setDefaultEnvironment(const QString path, float rotation)
 
 void Viewer3D::paintGL()
 {
+    // The material textures come from the texture render worker on another
+    // context; wait (GPU side) for its latest commands before sampling them.
+    rendersync::waitOnCurrentContext();
+
     buildView();
 
     // this is already done by QOpenGLWidget

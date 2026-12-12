@@ -64,8 +64,22 @@ class TextureRenderer : public QObject {
     // every node's FBO — RGBA32F at 2K is 64 MB a node.
     QList<TextureNodePtr> allocatedNodes;
 
-    // Frees `node`'s texture and shader. Context must be current.
+    // Frees `node`'s texture and shader (through the retire list). Context
+    // must be current.
     void freeNodeResources(const TextureNodePtr& node);
+
+    // GL objects replaced or freed while a render was in flight. The queued
+    // command holds them by GLuint (shader program, input textures, the
+    // output FBO), so deleting them then would let the worker use a dead or
+    // recycled name. They're deleted once the command completes.
+    QList<QOpenGLShaderProgram*> retiredPrograms;
+    QList<QOpenGLFramebufferObject*> retiredTextures;
+    // Deletes now if nothing is in flight, else defers. Context must be
+    // current.
+    void retire(QOpenGLShaderProgram* program);
+    void retire(QOpenGLFramebufferObject* texture);
+    // Deletes everything deferred. Context current, nothing in flight.
+    void drainRetired();
     // Frees nodes that have left the project. Only safe with nothing in
     // flight: the in-flight command may hold their textures as inputs.
     void freeRemovedNodes();
@@ -103,6 +117,18 @@ public:
     // relying on whichever context a widget happened to leave bound.
     SystemInfo::GpuMemory queryGpuMemory();
 
+    // Replaces the node's shader program with a fresh build of its current
+    // source (shader textures recompile through this, spec M4). The old
+    // program is retired, not deleted, if a render may still be using it.
+    void rebuildNodeShader(const TextureNodePtr& node);
+
+    // How many GL objects are waiting on the in-flight render (tests).
+    int retiredCount() const
+    {
+        return int(retiredPrograms.size() + retiredTextures.size());
+    }
+    bool isRenderInFlight() const { return renderInFlight; }
+
     // Reads a node's current texture back as 8-bit RGBA, top row first.
     // Makes the renderer's context current (restoring the caller's), so it's
     // safe from any GUI-thread code. Null image if the node has no texture.
@@ -126,7 +152,7 @@ private:
     void rollBackResolution(int requested);
 
     void initRenderWorker();
-    void nodeRendered(const QString& nodeId, GLuint texId);
+    void nodeRendered(const QString& nodeId, GLuint texId, quintptr fence);
     void queueNextNodeToRender();
 
     QVector<NodeInput> getNodeInputs(const TextureNodePtr& node);

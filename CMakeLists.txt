@@ -69,6 +69,9 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/theme)
 # Launcher data layer (index.db + thumbs.db). Headless, no widgets.
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/catalog)
 
+# Render worker <-> views fence hand-off (used by nodegraph, viewer3d, app)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/rendersync)
+
 # Node Graph
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/nodegraph)
 

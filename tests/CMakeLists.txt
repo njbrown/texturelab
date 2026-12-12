@@ -93,3 +93,11 @@ target_link_libraries(tst_dependencies PRIVATE texturelab_core)
 add_subdirectory(fuzz)
 texturelab_add_test(tst_zipfuzz)
 target_link_libraries(tst_zipfuzz PRIVATE zipinspect)
+
+# The renderer on a real GL context: retire list and render fences.
+texturelab_add_test(tst_renderer)
+target_link_libraries(tst_renderer PRIVATE texturelab_core)
+target_compile_definitions(tst_renderer PRIVATE
+    TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
+# Real GL: use the session's display (xvfb in CI), not the offscreen platform.
+set_tests_properties(tst_renderer PROPERTIES ENVIRONMENT "")
