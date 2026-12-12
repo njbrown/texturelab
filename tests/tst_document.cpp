@@ -90,6 +90,15 @@ private slots:
     void renameImageIsSaved();
     void exportNamesAreUniqueAcrossTextures();
     void exportNamesExpandTokens();
+
+    // Presentation scenes (M3)
+    void newDocumentHasImplicitPreview();
+    void implicitPreviewIsNotSaved();
+    void editedScenesRoundTrip();
+    void sceneKeepsUnknownKeys();
+    void sceneEditsUndoAndMerge();
+    void addAndRemoveScenes();
+    void cameraAndLightAnglesRoundTrip();
 };
 
 void TestDocument::wrapGivesOneTexture()
@@ -411,6 +420,185 @@ void TestDocument::exportNamesExpandTokens()
              QString("Bricks_Wall_albedo"));
     // Names can't add folders or illegal characters; the pattern can.
     QCOMPARE(ExportNamer::expand("out/${texture}", "p", "a/b:c", "n"), QString("out/a_b_c"));
+}
+
+// --- presentation scenes ------------------------------------------------------
+
+void TestDocument::newDocumentHasImplicitPreview()
+{
+    auto doc = TextureDocument::wrap(TextureProject::createEmpty());
+    QCOMPARE(doc->scenes.size(), 1);
+    QVERIFY(doc->activeScene);
+    QVERIFY(doc->activeScene->implicit);
+    QVERIFY(doc->activeScene->id.startsWith("scn_"));
+    QVERIFY(doc->activeScene->lights.isEmpty()); // the 3D view's old look
+    QVERIFY(doc->savedScenes().isEmpty());
+}
+
+void TestDocument::implicitPreviewIsNotSaved()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    auto read = tlab::readBytes(tlab::write(*doc, {}, "test").bytes);
+    QVERIFY(read.ok);
+    QVERIFY(read.scenes.isEmpty());
+    QVERIFY(!read.package.manifestExtra.contains("optionalFeatures"));
+    auto again = Project::loadDocument(read);
+    QCOMPARE(again->scenes.size(), 1);
+    QVERIFY(again->activeScene->implicit);
+}
+
+void TestDocument::editedScenesRoundTrip()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    QUndoStack stack;
+    auto preview = doc->activeScene;
+    PresentationScene edited = *preview;
+    edited.view.background = ViewSettings::Background::Transparent;
+    edited.view.exposure = 0.5f;
+    edited.mesh = "builtin:cube";
+    edited.texture = doc->textures[1]->textureId;
+    stack.push(new SceneEditCommand(doc, preview, *preview, edited, "Edit"));
+    QVERIFY(!preview->implicit);
+
+    auto studio = ScenePtr::create(PresentationScene::defaultStudio());
+    studio->id = doc->newSceneId();
+    stack.push(new AddSceneCommand(doc, studio, 1));
+    QCOMPARE(doc->activeScene, studio);
+
+    auto read = tlab::readBytes(tlab::write(*doc, {}, "test").bytes);
+    QVERIFY(read.ok);
+    QCOMPARE(read.scenes.size(), 2);
+    QCOMPARE(read.activeSceneId, studio->id);
+    QCOMPARE(read.package.manifestExtra.value("optionalFeatures").toArray(),
+             QJsonArray{"presentationScenes"});
+
+    auto again = Project::loadDocument(read);
+    QCOMPARE(again->scenes.size(), 2);
+    QCOMPARE(again->activeScene->id, studio->id);
+    const auto a = again->sceneById(preview->id);
+    QVERIFY(a);
+    QCOMPARE(a->view.background, ViewSettings::Background::Transparent);
+    QCOMPARE(a->view.exposure, 0.5f);
+    QCOMPARE(a->mesh, QString("builtin:cube"));
+    QCOMPARE(a->texture, doc->textures[1]->textureId);
+    QCOMPARE(a->toJson(), preview->toJson());
+    QCOMPARE(again->activeScene->lights.size(), 3);
+    QCOMPARE(again->activeScene->toJson(), studio->toJson());
+
+    // Saving again changes nothing.
+    QCOMPARE(tlab::write(*again, {}, "test").bytes.size() > 0, true);
+    auto twice = tlab::readBytes(tlab::write(*again, {}, "test").bytes);
+    QCOMPARE(twice.scenes.size(), 2);
+    QCOMPARE(twice.scenes[0]->toJson(), read.scenes[0]->toJson());
+}
+
+void TestDocument::sceneKeepsUnknownKeys()
+{
+    QJsonObject json = PresentationScene::defaultStudio().toJson();
+    json.insert("timeline", QJsonObject{{"frames", 120}});
+    QJsonObject env = json.value("environment").toObject();
+    env.insert("future", true);
+    json.insert("environment", env);
+    QJsonArray lights = json.value("lights").toArray();
+    QJsonObject light = lights[0].toObject();
+    light.insert("shadow", QJsonObject{{"enabled", true}});
+    lights[0] = light;
+    json.insert("lights", lights);
+    QJsonArray objects = json.value("objects").toArray();
+    objects.append(QJsonObject{{"id", "o2"}, {"mesh", "builtin:plane_xz"}});
+    json.insert("objects", objects);
+
+    auto scene = PresentationScene::fromJson(json);
+    scene.view.exposure = 1.0f; // an edit
+    const QJsonObject out = scene.toJson();
+    QCOMPARE(out.value("timeline").toObject().value("frames").toInt(), 120);
+    QVERIFY(out.value("environment").toObject().value("future").toBool());
+    QVERIFY(out.value("lights").toArray()[0].toObject().contains("shadow"));
+    QCOMPARE(out.value("objects").toArray().size(), 2);
+    QCOMPARE(out.value("post").toObject().value("exposure").toDouble(), 1.0);
+}
+
+void TestDocument::sceneEditsUndoAndMerge()
+{
+    auto doc = TextureDocument::wrap(TextureProject::createEmpty());
+    QUndoStack stack;
+    auto scene = doc->activeScene;
+    const PresentationScene original = *scene;
+    QSignalSpy changed(doc.data(), &TextureDocument::sceneChanged);
+
+    // A slider drag: one undo step.
+    PresentationScene step = original;
+    for (float e : {0.1f, 0.2f, 0.3f}) {
+        PresentationScene next = step;
+        next.view.exposure = e;
+        stack.push(new SceneEditCommand(doc, scene, step, next, "Exposure", "exposure"));
+        step = next;
+    }
+    QCOMPARE(stack.count(), 1);
+    QCOMPARE(scene->view.exposure, 0.3f);
+    QVERIFY(!scene->implicit);
+
+    PresentationScene other = *scene;
+    other.view.backgroundBlur = 0.9f;
+    stack.push(new SceneEditCommand(doc, scene, *scene, other, "Blur", "blur"));
+    QCOMPARE(stack.count(), 2);
+
+    stack.undo();
+    stack.undo();
+    QCOMPARE(*scene, original); // implicit again, so not saved
+    QVERIFY(scene->implicit);
+    QVERIFY(changed.count() >= 6);
+}
+
+void TestDocument::addAndRemoveScenes()
+{
+    auto doc = TextureDocument::wrap(TextureProject::createEmpty());
+    QUndoStack stack;
+    auto preview = doc->activeScene;
+    auto studio = ScenePtr::create(PresentationScene::defaultStudio());
+    studio->id = doc->newSceneId();
+    studio->name = doc->uniqueSceneName("Preview");
+    QCOMPARE(studio->name, QString("Preview 2"));
+    stack.push(new AddSceneCommand(doc, studio, 1));
+    QCOMPARE(doc->scenes.size(), 2);
+    QCOMPARE(doc->activeScene, studio);
+
+    stack.push(new RemoveSceneCommand(doc, studio));
+    QCOMPARE(doc->scenes.size(), 1);
+    QCOMPARE(doc->activeScene, preview);
+    stack.undo();
+    QCOMPARE(doc->scenes.size(), 2);
+    QCOMPARE(doc->activeScene, studio);
+    QCOMPARE(doc->scenes.indexOf(studio), 1);
+    stack.undo();
+    QCOMPARE(doc->scenes.size(), 1);
+    QCOMPARE(doc->activeScene, preview);
+}
+
+void TestDocument::cameraAndLightAnglesRoundTrip()
+{
+    SceneCamera camera;
+    camera.yaw = -35;
+    camera.pitch = 20;
+    camera.distance = 6;
+    camera.target = {0.5f, 0, 0};
+    SceneCamera other;
+    other.target = camera.target;
+    other.lookFrom(camera.position());
+    QVERIFY(qAbs(other.yaw - camera.yaw) < 1e-3f);
+    QVERIFY(qAbs(other.pitch - camera.pitch) < 1e-3f);
+    QVERIFY(qAbs(other.distance - camera.distance) < 1e-4f);
+
+    // The default camera sits on -Z: the default eye.
+    QVERIFY((SceneCamera().position() - QVector3D(0, 0, -7)).length() < 1e-5f);
+
+    SceneLight light;
+    light.setAngles(-40, 30);
+    QVERIFY(qAbs(light.azimuth() + 40) < 1e-3f);
+    QVERIFY(qAbs(light.elevation() - 30) < 1e-3f);
+    // Azimuth 0 comes from the camera's side: it travels towards +Z.
+    light.setAngles(0, 0);
+    QVERIFY((light.direction - QVector3D(0, 0, 1)).length() < 1e-5f);
 }
 
 QTEST_MAIN(TestDocument)

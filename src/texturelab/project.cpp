@@ -68,6 +68,9 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
     }
     doc->entryTextureId = read.entryTextureId;
     doc->ensureTextureIds();
+    doc->scenes = read.scenes;
+    doc->activeScene = doc->sceneById(read.activeSceneId);
+    doc->ensureScene();
     if (auto entry = doc->entryTexture()) {
         doc->exportFilePattern = entry->exportFilePattern;
         doc->exportDestination = entry->exportDestination;

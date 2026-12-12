@@ -56,6 +56,11 @@ struct ReadResult {
     QString entryTextureId;
     int entryIndex = 0;
 
+    // Presentation scenes (an optional feature: a file may have none), in
+    // manifest order, and the one the 3D view showed.
+    QList<ScenePtr> scenes;
+    QString activeSceneId;
+
     // The entry texture, for callers that only need one (the render tool).
     QJsonObject graph;
     QString name;

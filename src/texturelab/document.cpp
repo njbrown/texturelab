@@ -9,7 +9,9 @@
 
 TextureDocumentPtr TextureDocument::create()
 {
-    return TextureDocumentPtr(new TextureDocument());
+    TextureDocumentPtr doc(new TextureDocument());
+    doc->ensureScene();
+    return doc;
 }
 
 TextureDocumentPtr TextureDocument::wrap(const TextureProjectPtr& texture)
@@ -22,6 +24,7 @@ TextureDocumentPtr TextureDocument::wrap(const TextureProjectPtr& texture)
     doc->textures.append(texture);
     doc->ensureTextureIds();
     doc->entryTextureId = texture->textureId;
+    doc->ensureScene();
     return doc;
 }
 
@@ -271,4 +274,98 @@ void TextureDocument::setRefs(const QList<AssetRefSite>& sites, const QStringLis
     }
     if (!touched.isEmpty())
         emit assetRefsChanged(touched);
+}
+
+// --- presentation scenes ----------------------------------------------------
+
+QString TextureDocument::newSceneId() const
+{
+    for (;;) {
+        // Same alphabet and length rules as texture ids.
+        const QString id = QStringLiteral("scn_") + tlab::newTextureId().mid(4);
+        if (!sceneById(id))
+            return id;
+    }
+}
+
+void TextureDocument::ensureScene()
+{
+    if (scenes.isEmpty())
+        scenes.append(ScenePtr::create(PresentationScene::preview()));
+    QSet<QString> taken;
+    for (const auto& scene : scenes) {
+        if (scene->id.isEmpty() || taken.contains(scene->id) ||
+            !tlab::isValidTextureId(scene->id))
+            scene->id = newSceneId();
+        taken.insert(scene->id);
+    }
+    if (!activeScene || !scenes.contains(activeScene))
+        activeScene = scenes.first();
+}
+
+ScenePtr TextureDocument::sceneById(const QString& id) const
+{
+    for (const auto& scene : scenes)
+        if (scene->id == id)
+            return scene;
+    return {};
+}
+
+QString TextureDocument::uniqueSceneName(const QString& base, const ScenePtr& except) const
+{
+    const QString trimmed = base.trimmed().isEmpty() ? QStringLiteral("Scene") : base.trimmed();
+    auto taken = [&](const QString& name) {
+        return std::any_of(scenes.begin(), scenes.end(), [&](const auto& s) {
+            return s != except && s->name.compare(name, Qt::CaseInsensitive) == 0;
+        });
+    };
+    if (!taken(trimmed))
+        return trimmed;
+    for (int n = 2;; ++n) {
+        const QString candidate = QStringLiteral("%1 %2").arg(trimmed).arg(n);
+        if (!taken(candidate))
+            return candidate;
+    }
+}
+
+QList<ScenePtr> TextureDocument::savedScenes() const
+{
+    QList<ScenePtr> list;
+    for (const auto& scene : scenes)
+        if (!scene->implicit)
+            list.append(scene);
+    return list;
+}
+
+void TextureDocument::insertScene(int index, const ScenePtr& scene)
+{
+    scenes.insert(qBound(0, index, int(scenes.size())), scene);
+    emit scenesChanged();
+}
+
+void TextureDocument::removeScene(const ScenePtr& scene)
+{
+    if (!scenes.removeOne(scene))
+        return;
+    const bool wasActive = activeScene == scene;
+    ensureScene();
+    emit scenesChanged();
+    if (wasActive)
+        emit activeSceneChanged();
+}
+
+void TextureDocument::setSceneData(const ScenePtr& scene, const PresentationScene& data)
+{
+    const QString id = scene->id;
+    *scene = data;
+    scene->id = id;
+    emit sceneChanged(scene);
+}
+
+void TextureDocument::setActiveScene(const ScenePtr& scene)
+{
+    if (!scene || scene == activeScene || !scenes.contains(scene))
+        return;
+    activeScene = scene;
+    emit activeSceneChanged();
 }

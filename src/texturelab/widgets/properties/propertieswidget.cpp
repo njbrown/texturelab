@@ -595,6 +595,8 @@ void PropertiesWidget::refreshFromModel()
 void PropertiesWidget::clearSelection()
 {
     displayMode = PropertyDisplayMode::None;
+    shownScene.clear();
+    sceneDocument.clear();
     selectedNode.clear();
     selectedFrame.clear();
     selectedComment.clear();

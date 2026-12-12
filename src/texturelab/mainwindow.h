@@ -28,6 +28,7 @@ class ExportDialog;
 class LauncherWindow;
 class LayoutManager;
 class ProjectPanel;
+class ScenePanel;
 
 class TextureProject;
 typedef QSharedPointer<TextureProject> TextureProjectPtr;
@@ -99,6 +100,13 @@ protected:
     void captureLauncherThumbnail(int source);
 
     void passTextureChannelsToViewer3D();
+    // The texture the active scene's object shows: a fixed one, or the
+    // texture being edited.
+    TextureProjectPtr sceneTexture() const;
+    // Pushes the active scene into the 3D view.
+    void applySceneToViewer();
+    // The Presentation layout's default arrangement (spec §C5.1).
+    void arrangePresentationLayout();
     void syncChannelLabelsToScene();
 
     // Opens `document`: a fresh renderer and undo history, on its entry
@@ -183,6 +191,12 @@ private:
     ProjectPanel* projectPanel = nullptr;
     QTimer* projectPanelRefresh = nullptr;
     ads::CDockWidget* projectDock = nullptr;
+    ScenePanel* scenePanel = nullptr;
+    ads::CDockWidget* sceneDock = nullptr;
+    // The texture whose channels the 3D view has bound.
+    TextureProjectPtr boundSceneTexture;
+    // After the saved layout was put back at startup.
+    bool layoutsRestored = false;
 
     // Created lazily on first show; owned by this window so it survives being
     // hidden and reopened from the Home button.

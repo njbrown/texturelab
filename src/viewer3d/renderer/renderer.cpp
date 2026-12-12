@@ -64,6 +64,9 @@ void Renderer::init(QOpenGLFunctions* gl)
     shaderCache->addShaderFile("punctual.glsl", ":assets/punctual.glsl");
     shaderCache->addShaderFile("textures.glsl", ":assets/textures.glsl");
     shaderCache->addShaderFile("tonemapping.glsl", ":assets/tonemapping.glsl");
+    shaderCache->addShaderFile("fullscreen.vert", ":assets/fullscreen.vert");
+    shaderCache->addShaderFile("background.frag", ":assets/background.frag");
+    shaderCache->addShaderFile("post.frag", ":assets/post.frag");
 
     // init ibls
     iblSampler = new IblSampler();
@@ -140,10 +143,9 @@ void Renderer::updateMaterial(Material* material)
     // flags << "HAS_EMISSIVE_MAP 1";
     flags << "MATERIAL_METALLICROUGHNESS 1"; // MR mode
 
-    // Enable punctual lighting (matches Three.js) - toggleable
-    if (this->usePunctualLights) {
+    if (!lights.isEmpty()) {
         flags << "USE_PUNCTUAL 1";
-        flags << "LIGHT_COUNT 3";
+        flags << QString("LIGHT_COUNT %1").arg(lights.size());
     }
 
     // blending
@@ -152,9 +154,9 @@ void Renderer::updateMaterial(Material* material)
     flags << "ALPHAMODE_BLEND 2";
     flags << "ALPHAMODE ALPHAMODE_BLEND";
 
-    // tone mapping (match 3js as much as we can)
-    flags << "TONEMAP_ACES_HILL 1";
-    flags << "TONEMAP_ACES_HILL_EXPOSURE_BOOST 1";
+    // Linear HDR out: the post pass tonemaps the model and the background
+    // together (spec §C4), with exposure.
+    flags << "LINEAR_OUTPUT 1";
 
     // build shader
     auto vertShader =
@@ -432,44 +434,23 @@ void Renderer::renderGltfMesh(Mesh* mesh, Material* material,
     shader->setUniformValue("u_MipCount", iblSampler->mipmapLevels);
 
     shader->setUniformValue("u_EnvRotation", envRotationMatrix());
-    shader->setUniformValue("u_EnvIntensity", 1.0f);
+    shader->setUniformValue("u_EnvIntensity", envIntensity);
 
-    // Setup punctual lights (matches Three.js setupLighting) - conditional
-    if (this->usePunctualLights) {
-        // Three.js uses brightness = 2 multiplier
-        // Back light: 0.225 * 2 = 0.45 at (2.6, 1, 3)
-        shader->setUniformValue("u_Lights[0].direction", QVector3D(0, 0, 0));
-        shader->setUniformValue("u_Lights[0].range", -1.0f); // unlimited
-        shader->setUniformValue("u_Lights[0].color",
-                                QVector3D(1, 1, 1)); // white
-        shader->setUniformValue("u_Lights[0].intensity", 0.45f);
-        shader->setUniformValue("u_Lights[0].position",
-                                QVector3D(2.6f, 1.0f, 3.0f));
-        shader->setUniformValue("u_Lights[0].innerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[0].outerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[0].type", 0); // Directional
-
-        // Key light: 0.375 * 2 = 0.75 at (-2, -1, 0)
-        shader->setUniformValue("u_Lights[1].direction", QVector3D(0, 0, 0));
-        shader->setUniformValue("u_Lights[1].range", -1.0f);
-        shader->setUniformValue("u_Lights[1].color", QVector3D(1, 1, 1));
-        shader->setUniformValue("u_Lights[1].intensity", 0.75f);
-        shader->setUniformValue("u_Lights[1].position",
-                                QVector3D(-2.0f, -1.0f, 0.0f));
-        shader->setUniformValue("u_Lights[1].innerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[1].outerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[1].type", 0);
-
-        // Fill light: 0.75 * 2 = 1.5 at (3, 3, 2)
-        shader->setUniformValue("u_Lights[2].direction", QVector3D(0, 0, 0));
-        shader->setUniformValue("u_Lights[2].range", -1.0f);
-        shader->setUniformValue("u_Lights[2].color", QVector3D(1, 1, 1));
-        shader->setUniformValue("u_Lights[2].intensity", 1.5f);
-        shader->setUniformValue("u_Lights[2].position",
-                                QVector3D(3.0f, 3.0f, 2.0f));
-        shader->setUniformValue("u_Lights[2].innerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[2].outerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[2].type", 0);
+    for (int i = 0; i < lights.size(); ++i) {
+        const ViewLight& light = lights[i];
+        const QString n = QString("u_Lights[%1].").arg(i);
+        auto set = [&](const char* field, const auto& value) {
+            shader->setUniformValue((n + field).toLatin1().constData(), value);
+        };
+        set("direction", light.direction.normalized());
+        // The shader's "unlimited" is a negative range.
+        set("range", light.range > 0.0f ? light.range : -1.0f);
+        set("color", light.color);
+        set("intensity", light.intensity);
+        set("position", light.position);
+        set("innerConeCos", 0.0f);
+        set("outerConeCos", 0.0f);
+        set("type", int(light.type));
     }
 
     // render mesh
@@ -531,58 +512,115 @@ bool loadGltfModel(tinygltf::Model& model, const QString& filename)
     return res;
 }
 
-void Renderer::renderSkybox(Mesh* mesh, const QMatrix4x4& viewMatrix,
-                            const QMatrix4x4& projMatrix)
+static QOpenGLShaderProgram* buildProgram(ShaderCache* cache, const QString& vert,
+                                          const QString& frag, const QStringList& flags)
 {
-    // Create skybox shader if it doesn't exist
-    if (!skyboxShader) {
-        skyboxShader = new QOpenGLShaderProgram();
+    auto* program = new QOpenGLShaderProgram();
+    program->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                                     cache->generateShaderSource(vert, flags));
+    program->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                                     cache->generateShaderSource(frag, flags));
+    if (!program->link())
+        qWarning() << "viewer3d: shader link failed:" << frag << program->log();
+    return program;
+}
 
-        QFile vertFile(":assets/skybox.vert");
-        QFile fragFile(":assets/skybox.frag");
+void Renderer::renderBackground(const ViewSettings& settings,
+                                const QMatrix4x4& viewMatrix,
+                                const QMatrix4x4& projMatrix)
+{
+    if (!settings.hasEnvironmentBackground() || !iblSampler)
+        return;
+    if (!backgroundShader)
+        backgroundShader =
+            buildProgram(shaderCache, "fullscreen.vert", "background.frag", {});
 
-        if (vertFile.open(QIODevice::ReadOnly) &&
-            fragFile.open(QIODevice::ReadOnly)) {
-            QString vertSource = vertFile.readAll();
-            QString fragSource = fragFile.readAll();
+    const bool blurred = settings.background == ViewSettings::Background::Blurred;
+    const GLuint cubemap = blurred ? iblSampler->ggxTextureID : iblSampler->cubemapTextureID;
+    const float maxLod = qMax(0, iblSampler->mipmapLevels - 1);
+    const float lod = blurred ? qBound(0.0f, settings.backgroundBlur, 1.0f) * maxLod : 0.0f;
 
-            skyboxShader->addShaderFromSourceCode(QOpenGLShader::Vertex,
-                                                  vertSource);
-            skyboxShader->addShaderFromSourceCode(QOpenGLShader::Fragment,
-                                                  fragSource);
-            skyboxShader->bindAttributeLocation("a_position",
-                                                (int)VertexUsage::Position);
-            skyboxShader->link();
-        }
+    // The view's rotation only: the sky is infinitely far away.
+    QMatrix4x4 rotation(viewMatrix.toGenericMatrix<3, 3>());
+    const QMatrix4x4 invViewProj = (projMatrix * rotation).inverted();
+
+    backgroundShader->bind();
+    backgroundShader->setUniformValue("u_invViewProj", invViewProj);
+    backgroundShader->setUniformValue("u_envRotation", envRotationMatrix());
+    backgroundShader->setUniformValue("u_lod", lod);
+    backgroundShader->setUniformValue("u_intensity", settings.environmentIntensity);
+    backgroundShader->setUniformValue("u_environmentMap", 0);
+    gl->glActiveTexture(GL_TEXTURE0);
+    gl->glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
+
+    gl->glDisable(GL_DEPTH_TEST);
+    gl->glDepthMask(GL_FALSE);
+    gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+    gl->glDepthMask(GL_TRUE);
+    gl->glEnable(GL_DEPTH_TEST);
+    backgroundShader->release();
+}
+
+QOpenGLShaderProgram* Renderer::postShader(ViewSettings::Tonemapper tonemapper)
+{
+    auto& program = postShaders[int(tonemapper)];
+    if (program)
+        return program;
+    QStringList flags;
+    switch (tonemapper) {
+    case ViewSettings::Tonemapper::Aces:
+        // What the model always used, now for the background too.
+        flags << "TONEMAP_ACES_HILL_EXPOSURE_BOOST 1";
+        break;
+    case ViewSettings::Tonemapper::Neutral:
+        flags << "TONEMAP_KHR_PBR_NEUTRAL 1";
+        break;
+    case ViewSettings::Tonemapper::None:
+        flags << "TONEMAP_NONE 1";
+        break;
+    }
+    program = buildProgram(shaderCache, "fullscreen.vert", "post.frag", flags);
+    return program;
+}
+
+static QVector3D displayColor(const QColor& c)
+{
+    return QVector3D(c.redF(), c.greenF(), c.blueF());
+}
+
+void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, bool checker)
+{
+    auto* program = postShader(settings.tonemapper);
+    int mode = 0;
+    switch (settings.background) {
+    case ViewSettings::Background::Color:
+        mode = 1;
+        break;
+    case ViewSettings::Background::Gradient:
+        mode = 2;
+        break;
+    case ViewSettings::Background::Transparent:
+        mode = 3;
+        break;
+    default:
+        break;
     }
 
-    if (!skyboxShader || !iblSampler || !mesh)
-        return;
-
-    skyboxShader->bind();
-
-    // Set uniforms
-    QMatrix4x4 modelMatrix;
-    modelMatrix.setToIdentity();
-
-    skyboxShader->setUniformValue("u_modelMatrix", modelMatrix);
-    skyboxShader->setUniformValue("u_viewMatrix", viewMatrix);
-    skyboxShader->setUniformValue("u_projectionMatrix", projMatrix);
-    skyboxShader->setUniformValue("u_envRotation", envRotationMatrix());
-
-    // Bind environment cubemap
+    program->bind();
+    program->setUniformValue("u_scene", 0);
+    program->setUniformValue("u_background", mode);
+    program->setUniformValue("u_color", displayColor(settings.backgroundColor));
+    program->setUniformValue("u_gradientTop", displayColor(settings.gradientTop));
+    program->setUniformValue("u_gradientBottom", displayColor(settings.gradientBottom));
+    program->setUniformValue("u_checker", checker);
+    program->setUniformValue("u_Exposure", float(std::pow(2.0, settings.exposure)));
     gl->glActiveTexture(GL_TEXTURE0);
-    gl->glBindTexture(GL_TEXTURE_CUBE_MAP, iblSampler->cubemapTextureID);
-    skyboxShader->setUniformValue("u_environmentMap", 0);
+    gl->glBindTexture(GL_TEXTURE_2D, sceneTexture);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    // Render the skybox mesh
-    mesh->vao->bind();
-    reassertAttribArrays(gl, mesh);
-    mesh->indexBuffer->bind();
-
-    gl->glDrawElements(mesh->primitiveMode, mesh->numElements, mesh->indexType,
-                       BUFFER_OFFSET(mesh->indexByteOffset));
-
-    mesh->vao->release();
-    skyboxShader->release();
+    gl->glDisable(GL_DEPTH_TEST);
+    gl->glDisable(GL_BLEND);
+    gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+    program->release();
 }

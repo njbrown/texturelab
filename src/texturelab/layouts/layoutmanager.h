@@ -13,6 +13,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <functional>
 
 class QAction;
 class QActionGroup;
@@ -29,9 +30,13 @@ public:
     explicit LayoutManager(ads::CDockManager* dockManager,
                            QObject* parent = nullptr);
 
-    // Registers a layout. Its shortcut is Ctrl+<n> in registration order.
-    // The first one registered is the startup default.
-    void addLayout(const QString& id, const QString& title);
+    // Registers a layout. Its shortcut is Ctrl+<shortcutNumber>, or the next
+    // number in registration order when 0. The first one registered is the
+    // startup default, arranged as the docks were built; the others give an
+    // `arrange` that moves the docks into theirs (captureDefaultsAndRestore
+    // records the result as the layout's default).
+    void addLayout(const QString& id, const QString& title, int shortcutNumber = 0,
+                   std::function<void()> arrange = {});
 
     // Once the window is shown and laid out: records the current dock state
     // as the default of the current layout, then applies the user's saved
@@ -59,7 +64,8 @@ public:
     // would leave hidden). Saved state from another version is discarded
     // rather than half-applied.
     // 2: the Project panel (M2).
-    static constexpr int kStateVersion = 2;
+    // 3: the Scene panel and the Presentation layout (M3).
+    static constexpr int kStateVersion = 3;
 
 signals:
     void layoutChanged(const QString& id);
@@ -70,6 +76,7 @@ private:
         QString title;
         QByteArray defaultState;
         QAction* action = nullptr;
+        std::function<void()> arrange;
     };
     Layout* find(const QString& id);
 

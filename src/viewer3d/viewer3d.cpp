@@ -1,7 +1,5 @@
 #include "viewer3d.h"
 #include "rendersync.h"
-#include "thememanager.h"
-#include "tokens.h"
 #include <QMatrix4x4>
 #include <QOpenGLWindow>
 #include <QQuaternion>
@@ -9,10 +7,14 @@
 
 #include <QFile>
 #include <QImage>
+#include <QKeyEvent>
 #include <QMouseEvent>
+#include <QtMath>
+#include <cmath>
 #include <QOpenGLBuffer>
 #include <QOpenGLContext>
 #include <QOpenGLDebugLogger>
+#include <QOpenGLFramebufferObject>
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
@@ -56,7 +58,33 @@ Viewer3D::Viewer3D() : QOpenGLWidget()
     material = new Material();
 }
 
+Viewer3D::~Viewer3D()
+{
+    if (isValid()) {
+        makeCurrent();
+        viewTargets.release();
+        doneCurrent();
+    }
+}
+
+void Viewer3D::Targets::release()
+{
+    delete scene;
+    delete resolve;
+    scene = nullptr;
+    resolve = nullptr;
+    size = QSize();
+}
+
 void Viewer3D::reRender() { this->update(); }
+
+void Viewer3D::setViewSettings(const ViewSettings& newSettings)
+{
+    if (settings == newSettings)
+        return;
+    settings = newSettings;
+    update();
+}
 
 void Viewer3D::initializeGL()
 {
@@ -97,8 +125,7 @@ void Viewer3D::initializeGL()
     // gltfMesh = loadMeshFromRc(":assets/cube.gltf");
     gltfMesh = createSphere(this->gl, 2, 1000, 1000);
 
-    // Create skydome for rendering environment
-    skydomeMesh = createSkydome(this->gl, 100, 32, 16);
+    gl->glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
 
     // setup matrices
     worldMatrix.setToIdentity();
@@ -117,10 +144,18 @@ void Viewer3D::initializeGL()
 
     renderer = new Renderer();
     renderer->init(this->gl);
-    if (!defaultEnvPath.isEmpty())
-        renderer->loadEnvironment(defaultEnvPath, defaultEnvRotation);
-    else
-        renderer->loadEnvironment(kFallbackEnvPath, kFallbackEnvRotation);
+    renderer->lights = pendingLights;
+    // A model picked before the first paint.
+    if (currentModelType != QLatin1String("sphere")) {
+        const QString type = currentModelType;
+        currentModelType.clear();
+        doneCurrent();
+        setModel(type);
+        makeCurrent();
+    }
+    loadedEnvPath = defaultEnvPath.isEmpty() ? QString(kFallbackEnvPath) : defaultEnvPath;
+    renderer->loadEnvironment(loadedEnvPath,
+                              defaultEnvPath.isEmpty() ? kFallbackEnvRotation : defaultEnvRotation);
 }
 
 void Viewer3D::setDefaultEnvironment(const QString path, float rotation)
@@ -129,89 +164,162 @@ void Viewer3D::setDefaultEnvironment(const QString path, float rotation)
     this->defaultEnvRotation = rotation;
 }
 
-void Viewer3D::paintGL()
+#ifndef GL_TEXTURE_CUBE_MAP_SEAMLESS
+#define GL_TEXTURE_CUBE_MAP_SEAMLESS 0x884F
+#endif
+
+bool Viewer3D::ensureTargets(Targets& targets, const QSize& size)
+{
+    const int samples = settings.msaaSamples > 1 ? qMin(settings.msaaSamples, maxSamples) : 0;
+    if (targets.scene && targets.size == size && targets.samples == samples)
+        return true;
+    targets.release();
+
+    QOpenGLFramebufferObjectFormat format;
+    format.setAttachment(QOpenGLFramebufferObject::Depth);
+    format.setInternalTextureFormat(GL_RGBA16F);
+    format.setSamples(samples);
+    targets.scene = new QOpenGLFramebufferObject(size, format);
+
+    QOpenGLFramebufferObjectFormat resolveFormat;
+    resolveFormat.setInternalTextureFormat(GL_RGBA16F);
+    targets.resolve = new QOpenGLFramebufferObject(size, resolveFormat);
+
+    targets.size = size;
+    targets.samples = samples;
+    if (!targets.scene->isValid() || !targets.resolve->isValid()) {
+        targets.release();
+        return false;
+    }
+    return true;
+}
+
+QMatrix4x4 Viewer3D::projectionFor(const QSize& size) const
+{
+    QMatrix4x4 proj;
+    // Near and far follow the distance, so zooming in doesn't clip.
+    const float nearPlane = qMax(0.01f, (zoom - meshRadius * 2.0f) * 0.5f);
+    proj.perspective(fov, size.width() / float(qMax(1, size.height())), qMin(nearPlane, 1.0f),
+                     zoom * 20.0f + 1000.0f);
+    return proj;
+}
+
+void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
 {
     // The material textures come from the texture render worker on another
     // context; wait (GPU side) for its latest commands before sampling them.
     rendersync::waitOnCurrentContext();
 
     buildView();
+    renderer->envIntensity =
+        settings.environmentLighting ? settings.environmentIntensity : 0.0f;
 
-    // this is already done by QOpenGLWidget
-    // also, the supplied width and height are incorrect
-    // gl->glViewport(0, 0, this->width(), this->height());
+    targets.scene->bind();
+    gl->glViewport(0, 0, targets.size.width(), targets.size.height());
     gl->glClearDepthf(1.0);
-    // Themed clear color; read each frame so it follows --dev-theme hot-reload.
-    const QColor clear = ThemeManager::instance().theme().color(Tokens::View3dClear);
-    gl->glClearColor(clear.redF(), clear.greenF(), clear.blueF(), 1);
+    // Alpha 0: whatever the model doesn't cover is background, which is
+    // either drawn next (environment) or composited by post.
+    gl->glClearColor(0, 0, 0, 0);
     gl->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    gl->glEnable(GL_DEPTH_TEST);
-    gl->glDisable(GL_CULL_FACE);
+    gl->glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
 
     vao->bind();
+    renderer->renderBackground(settings, viewMatrix, proj);
 
-    // Render skydome first (as background)
-    if (skydomeMesh) {
-        gl->glDepthFunc(GL_LEQUAL);
-        renderer->renderSkybox(skydomeMesh, viewMatrix, projMatrix);
-        gl->glDepthFunc(GL_LESS);
-    }
+    gl->glEnable(GL_DEPTH_TEST);
+    gl->glDepthFunc(GL_LESS);
 
     // render gltf mesh, double-sided: draw the back faces first and the
-    // front faces second so alpha-blended fragments composite back-to-front
-    gl->glEnable(GL_BLEND);
-    gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // front faces second so alpha-blended fragments composite back-to-front.
+    // Alpha accumulates as coverage, so the result is premultiplied over a
+    // transparent background. Only blend with an alpha map: blending under
+    // MSAA made captures differ by a bit between runs (NVIDIA), and an
+    // opaque surface doesn't need it.
+    const bool blend = material->alphaMapId != 0 || material->albedo.w() < 1.0f;
+    if (blend) {
+        gl->glEnable(GL_BLEND);
+        QOpenGLContext::currentContext()->extraFunctions()->glBlendFuncSeparate(
+            GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
     gl->glEnable(GL_CULL_FACE);
 
-    if (gltfMesh) {
+    if (gltfMesh && meshVisible) {
         gl->glCullFace(GL_FRONT);
-        renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix,
-                                 viewMatrix, projMatrix);
+        renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix, viewMatrix, proj);
 
         gl->glCullFace(GL_BACK);
-        renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix,
-                                 viewMatrix, projMatrix);
+        renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix, viewMatrix, proj);
     }
 
     gl->glDisable(GL_CULL_FACE);
     gl->glDisable(GL_BLEND);
-
-    // test several in a row
-    // int totalSpheres = 6;
-    // float roughness = 0;
-    // float rinc = 1.0 / (totalSpheres - 1);
-    // float x = -12;
-    // material->metalness = 1;
-    // material->roughness = 0;
-    // for (int i = 0; i < totalSpheres; i++) {
-
-    //     worldMatrix.setColumn(3, QVector4D(x, 0, 0, 1));
-    //     x += 4;
-
-    //     material->roughness = roughness * roughness;
-    //     renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix,
-    //                              viewMatrix, projMatrix);
-
-    //     roughness += rinc;
-    // }
-
     vao->bind();
+
+    // MSAA resolve (a plain copy when there's no multisampling).
+    QOpenGLFramebufferObject::blitFramebuffer(targets.resolve, targets.scene);
 }
 
-void Viewer3D::resizeGL(int w, int h)
+void Viewer3D::paintGL()
 {
-    // Calculate aspect ratio
-    qreal aspect = qreal(w) / qreal(h ? h : 1);
+    const QSize size = (QSizeF(this->size()) * devicePixelRatioF()).toSize();
+    if (size.isEmpty() || !ensureTargets(viewTargets, size))
+        return;
 
-    // Set near plane to 3.0, far plane to 7.0, field of view 45 degrees
-    const qreal zNear = 1.0, zFar = 1000.0, fov = 45.0;
+    renderScene(viewTargets, projectionFor(size));
 
-    // Reset projection
-    projMatrix.setToIdentity();
+    // Present: tonemap into the widget.
+    gl->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
+    gl->glViewport(0, 0, size.width(), size.height());
+    vao->bind();
+    renderer->renderPost(settings, viewTargets.resolve->texture(), true);
+}
 
-    // Set perspective projection
-    projMatrix.perspective(fov, aspect, zNear, zFar);
+QImage Viewer3D::renderImage(const QSize& outSize, int supersampling, bool opaque)
+{
+    if (!renderer || outSize.isEmpty())
+        return QImage();
+    supersampling = qBound(1, supersampling, 4);
+    const QSize size = outSize * supersampling;
+
+    makeCurrent();
+    const ViewSettings saved = settings;
+    if (opaque && settings.background == ViewSettings::Background::Transparent)
+        settings.background = ViewSettings::Background::Color;
+
+    QImage image;
+    Targets targets;
+    if (ensureTargets(targets, size)) {
+        renderScene(targets, projectionFor(size));
+
+        QOpenGLFramebufferObject output(size); // RGBA8
+        output.bind();
+        gl->glViewport(0, 0, size.width(), size.height());
+        vao->bind();
+        renderer->renderPost(settings, targets.resolve->texture(), false);
+
+        image = QImage(size, QImage::Format_RGBA8888);
+        gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        gl->glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE,
+                         image.bits());
+        image = image.mirrored();
+        output.release();
+    }
+    targets.release();
+    settings = saved;
+    doneCurrent();
+
+    if (!image.isNull() && supersampling > 1) {
+        // Average in premultiplied space so transparent edges don't darken.
+        image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied)
+                    .scaled(outSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                    .convertToFormat(QImage::Format_RGBA8888);
+    }
+    return image;
+}
+
+void Viewer3D::resizeGL(int, int)
+{
+    // The projection and the targets follow the size each frame.
 }
 
 void Viewer3D::mousePressEvent(QMouseEvent* e)
@@ -255,25 +363,91 @@ void Viewer3D::mouseMoveEvent(QMouseEvent* e)
         if (renderer) {
             renderer->setEnvironmentRotation(renderer->envRotation +
                                              diff.x() * dragSpeed);
-            this->repaint();
+            emit environmentRotated(renderer->envRotation);
+            this->update();
         }
         return;
     }
 
     if (leftMouseDown) {
         yaw += -diff.x() * dragSpeed;
-        pitch += diff.y() * dragSpeed;
-
-        this->repaint();
+        pitch = qBound(-89.0f, pitch + diff.y() * dragSpeed, 89.0f);
+        emit cameraChanged();
+        this->update();
+    }
+    else if (middleMouseDown) {
+        // Pan: move the target in the view plane, as far as the pointer
+        // moved at the target's depth.
+        const float perPixel =
+            2.0f * zoom * std::tan(qDegreesToRadians(fov) / 2.0f) / qMax(1, height());
+        const auto rotation = QQuaternion::fromEulerAngles(pitch, yaw, 0);
+        const QVector3D right = rotation.rotatedVector(QVector3D(-1, 0, 0));
+        const QVector3D up = rotation.rotatedVector(QVector3D(0, 1, 0));
+        center += (-right * diff.x() + up * diff.y()) * perPixel;
+        emit cameraChanged();
+        this->update();
     }
 }
 
 void Viewer3D::wheelEvent(QWheelEvent* e)
 {
-    auto dir = e->angleDelta().y() > 0 ? -1 : 1;
-    zoom += dir * zoomSpeed;
+    // Proportional, so it feels the same near and far; clamped so the
+    // camera can't pass through the model or lose it.
+    const float steps = e->angleDelta().y() / 120.0f;
+    zoom = qBound(meshRadius * 1.1f, zoom * std::pow(0.9f, steps), meshRadius * 40.0f);
+    emit cameraChanged();
+    this->update();
+}
 
-    this->repaint();
+void Viewer3D::keyPressEvent(QKeyEvent* e)
+{
+    if (e->key() == Qt::Key_F && e->modifiers() == Qt::NoModifier) {
+        frameModel();
+        return;
+    }
+    QOpenGLWidget::keyPressEvent(e);
+}
+
+Viewer3D::Camera Viewer3D::camera() const
+{
+    return {yaw, pitch, zoom, center, fov};
+}
+
+void Viewer3D::setCamera(const Camera& camera)
+{
+    yaw = camera.yaw;
+    pitch = qBound(-89.0f, camera.pitch, 89.0f);
+    zoom = qMax(0.01f, camera.distance);
+    center = camera.target;
+    fov = qBound(5.0f, camera.fov, 120.0f);
+    update();
+}
+
+void Viewer3D::frameModel()
+{
+    center = QVector3D(0, 0, 0);
+    // Fit the bounding sphere, with a little room.
+    zoom = meshRadius / std::sin(qDegreesToRadians(fov) / 2.0f) * 1.1f;
+    emit cameraChanged();
+    update();
+}
+
+void Viewer3D::setLights(const QList<ViewLight>& lights)
+{
+    if (!renderer) {
+        pendingLights = lights;
+        return;
+    }
+    if (lights.size() != renderer->lights.size())
+        material->needsUpdate = true;
+    renderer->lights = lights;
+    update();
+}
+
+void Viewer3D::setModelVisible(bool visible)
+{
+    meshVisible = visible;
+    update();
 }
 
 void Viewer3D::buildView()
@@ -548,11 +722,17 @@ void Viewer3D::resetCamera()
     yaw = 0;
     pitch = 0;
     center = QVector3D(0, 0, 0);
-    this->repaint();
+    emit cameraChanged();
+    this->update();
 }
 
 void Viewer3D::loadEnvironment(const QString path, float rotation)
 {
+    // Filtering an environment takes a while: only when it changes.
+    if (renderer && path == loadedEnvPath) {
+        setEnvironmentRotation(rotation);
+        return;
+    }
     if (!renderer) {
         // Not initialised yet: initializeGL loads the default instead.
         setDefaultEnvironment(path, rotation);
@@ -561,20 +741,40 @@ void Viewer3D::loadEnvironment(const QString path, float rotation)
     // IBL filtering issues GL calls; they must hit this widget's context.
     makeCurrent();
     renderer->loadEnvironment(path, rotation);
+    loadedEnvPath = path;
     doneCurrent();
     this->update();
 }
 
 void Viewer3D::setEnvironmentRotation(float rotation)
 {
+    if (!renderer)
+        defaultEnvRotation = rotation;
     if (renderer) {
         renderer->setEnvironmentRotation(rotation);
-        this->repaint();
+        this->update();
     }
 }
 
-void Viewer3D::setModel(const QString& modelType)
+void Viewer3D::setModel(const QString& requested)
 {
+    const QString modelType = requested.isEmpty() ? QStringLiteral("sphere") : requested;
+    if (modelType == currentModelType)
+        return;
+    currentModelType = modelType;
+    // Bounding radii, for framing and the zoom range.
+    if (modelType.startsWith("plane"))
+        meshRadius = 2.83f;
+    else if (modelType == "cube")
+        meshRadius = 1.74f;
+    else if (modelType == "cylinder")
+        meshRadius = 1.42f;
+    else
+        meshRadius = 2.0f;
+    // Before the first paint: initializeGL builds it.
+    if (!renderer)
+        return;
+
     // Bind OpenGL context
     makeCurrent();
 
@@ -622,5 +822,5 @@ void Viewer3D::setModel(const QString& modelType)
     // Release OpenGL context
     doneCurrent();
 
-    this->repaint();
+    this->update();
 }

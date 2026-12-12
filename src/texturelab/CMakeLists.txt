@@ -178,6 +178,8 @@ set(CORE_SOURCES
     ./package/tlab.cpp
     ./document.h
     ./document.cpp
+    ./scene.h
+    ./scene.cpp
     ./exportnames.h
     ./exportnames.cpp
     ./undo/documentcommands.h
@@ -253,6 +255,7 @@ set(PROJECT_SOURCES
         ./widgets/nodesearchpopup.cpp
         ./widgets/properties/propertieswidget.h
         ./widgets/properties/propertieswidget.cpp
+        ./widgets/properties/sceneproperties.cpp
         ./widgets/properties/propwidgets.h
         ./widgets/properties/propwidgets.cpp
         ./widgets/themedicon.h
@@ -265,6 +268,10 @@ set(PROJECT_SOURCES
         ./widgets/properties/accordionwidget.cpp
         ./widgets/view2dwidget.h
         ./widgets/view2dwidget.cpp
+        ./widgets/toast.h
+        ./widgets/scenepanel.h
+        ./widgets/scenepanel.cpp
+        ./widgets/toast.cpp
         ./widgets/view3dwidget.h
         ./widgets/view3dwidget.cpp
         ./undo/undocommands.h

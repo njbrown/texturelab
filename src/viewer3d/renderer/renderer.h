@@ -7,6 +7,8 @@
 #include <QVector3D>
 #include <map>
 
+#include "../viewsettings.h"
+
 class QOpenGLVertexArrayObject;
 class QOpenGLBuffer;
 class Material;
@@ -101,13 +103,19 @@ public:
     IblSampler* iblSampler;
     ShaderCache* shaderCache;
     QOpenGLFunctions* gl;
-    QOpenGLShaderProgram* skyboxShader = nullptr;
-    bool usePunctualLights = true; // Toggle punctual lighting (Three.js style)
+    QOpenGLShaderProgram* backgroundShader = nullptr;
+    // One post program per tonemapper, built on first use.
+    std::map<int, QOpenGLShaderProgram*> postShaders;
+    // Punctual lights. The shader is built for their count, so changing the
+    // count needs Material::needsUpdate (Viewer3D::setLights does that).
+    QList<ViewLight> lights;
 
     // Yaw applied to the environment about the up axis, in degrees. Several
     // HDRIs face their darkest quarter at the default camera, so each sky
     // carries a rotation that turns its bright side towards the viewer.
     float envRotation = 0.0f;
+    // Scales the image based lighting (0 turns it off).
+    float envIntensity = 1.0f;
 
     void init(QOpenGLFunctions* gl);
     void loadEnvironment(const QString& path, float rotationDegrees = 0.0f);
@@ -124,8 +132,20 @@ public:
                         const QMatrix4x4& viewMatrix,
                         const QMatrix4x4& projMatrix);
 
-    void renderSkybox(Mesh* mesh, const QMatrix4x4& viewMatrix,
-                      const QMatrix4x4& projMatrix);
+    // The environment behind the model, into the bound (HDR) target. Draws
+    // nothing for the flat and transparent modes, which post composites.
+    void renderBackground(const ViewSettings& settings,
+                          const QMatrix4x4& viewMatrix,
+                          const QMatrix4x4& projMatrix);
+
+    // Tonemaps the resolved HDR texture into the bound target, compositing a
+    // flat background. checker: a transparent background shows a
+    // checkerboard (on screen) instead of writing alpha (captures).
+    void renderPost(const ViewSettings& settings, GLuint sceneTexture,
+                    bool checker);
+
+private:
+    QOpenGLShaderProgram* postShader(ViewSettings::Tonemapper tonemapper);
 };
 
 Mesh* loadMeshFromRc(const QString& path);

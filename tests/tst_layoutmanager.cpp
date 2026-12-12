@@ -2,6 +2,8 @@
 // across sessions, reset, per-layout state, and discarding saved state from
 // another layout version (spec M0 item 5, §B4.2).
 
+#include <functional>
+#include <QMap>
 #include "layouts/layoutmanager.h"
 
 #include "DockManager.h"
@@ -28,7 +30,8 @@ struct Window {
     ads::CDockManager* docks = nullptr;
     LayoutManager* layouts = nullptr;
 
-    Window(const QStringList& layoutIds = {"graph"})
+    Window(const QStringList& layoutIds = {"graph"},
+           const QMap<QString, std::function<void(ads::CDockManager*)>>& arrange = {})
     {
         docks = new ads::CDockManager(window);
         auto add = [&](const QString& name, ads::DockWidgetArea area) {
@@ -40,8 +43,12 @@ struct Window {
         add("2D View", ads::LeftDockWidgetArea);
         add("Properties", ads::RightDockWidgetArea);
         layouts = new LayoutManager(docks, window);
-        for (const auto& id : layoutIds)
-            layouts->addLayout(id, id);
+        for (const auto& id : layoutIds) {
+            std::function<void()> f;
+            if (arrange.contains(id))
+                f = [this, a = arrange.value(id)]() { a(docks); };
+            layouts->addLayout(id, id, 0, f);
+        }
         window->resize(1200, 800);
         window->show();
         QCoreApplication::processEvents();
@@ -66,6 +73,7 @@ private slots:
     void resetGoesBackToTheDefault();
     void eachLayoutKeepsItsOwnArrangement();
     void ignoresStateFromAnotherVersion();
+    void arrangedLayoutStartsArranged();
 };
 
 void TestLayoutManager::defaultsWithNothingSaved()
@@ -136,6 +144,27 @@ void TestLayoutManager::ignoresStateFromAnotherVersion()
     QSettings().setValue("layouts/version", LayoutManager::kStateVersion + 1);
     Window next;
     QVERIFY(next.visible("2D View"));
+}
+
+void TestLayoutManager::arrangedLayoutStartsArranged()
+{
+    // Presentation-style: its default comes from code, not from the docks
+    // as built, and building it leaves the startup layout as it was.
+    auto present = [](ads::CDockManager* docks) {
+        docks->findDockWidget("Graph")->toggleView(false);
+        docks->findDockWidget("2D View")->toggleView(false);
+    };
+    Window w({"graph", "presentation"}, {{"presentation", present}});
+    QCOMPARE(w.layouts->currentLayout(), QString("graph"));
+    QVERIFY(w.visible("Graph") && w.visible("2D View"));
+
+    w.layouts->switchTo("presentation");
+    QVERIFY(!w.visible("Graph"));
+    QVERIFY(!w.visible("2D View"));
+    QVERIFY(w.visible("Properties"));
+
+    w.layouts->switchTo("graph");
+    QVERIFY(w.visible("Graph") && w.visible("2D View"));
 }
 
 int main(int argc, char** argv)
