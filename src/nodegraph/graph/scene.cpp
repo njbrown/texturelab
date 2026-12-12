@@ -701,7 +701,7 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
         const int bw = bfm.horizontalAdvance(badge) + 6;
         QRectF badgeRect(rect.right() - bw - 3, rect.bottom() - 17, bw, 14);
         painter->setPen(Qt::NoPen);
-        painter->setBrush(badgeError ? QColor(200, 50, 50, 230)
+        painter->setBrush(badgeError ? ntColor(Tokens::DiagError, 230)
                                      : ntColor(Tokens::NodeBorder, 200));
         painter->drawRoundedRect(badgeRect, 3, 3);
         painter->setPen(ntColor(Tokens::NodeTitle, 230));
@@ -828,7 +828,7 @@ void Port::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
     painter->fillPath(bgPath, QBrush(ntColor(Tokens::SocketFill)));
 
     // draw border; a missing port (its shader input is gone) in red
-    painter->setPen(QPen(missing ? QColor(220, 60, 60) : ntColor(Tokens::NodeBorder), 3));
+    painter->setPen(QPen(missing ? ntColor(Tokens::DiagError) : ntColor(Tokens::NodeBorder), 3));
     painter->drawRoundedRect(rect, rect.width() / 2, rect.height() / 2);
 }
 

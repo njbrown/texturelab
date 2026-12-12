@@ -6,8 +6,8 @@
 // Built on ADS perspectives. Each layout has a default arrangement, captured
 // from the docks as the app builds them, and the user's own version of it,
 // saved when they leave the layout or quit and restored next session. Reset
-// Layout goes back to the default. M0 ships one layout, Graph (today's
-// arrangement); Shader (M4) and Presentation (M3) add theirs here.
+// Layout goes back to the default. Graph is today's arrangement; Shader
+// (M4) and Presentation (M3) arrange the same docks their way.
 
 #include <QByteArray>
 #include <QList>
@@ -65,7 +65,8 @@ public:
     // rather than half-applied.
     // 2: the Project panel (M2).
     // 3: the Scene panel and the Presentation layout (M3).
-    static constexpr int kStateVersion = 3;
+    // 4: the Shader Editor panel and the Shader layout (M4).
+    static constexpr int kStateVersion = 4;
 
 signals:
     void layoutChanged(const QString& id);

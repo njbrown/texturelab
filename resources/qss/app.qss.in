@@ -561,3 +561,52 @@ QPushButton[size="small"] {
     font-size: 12px;
 }
 #launcherUpdateButton:hover { background: {{accent.hover}}; }
+
+/* Shader nodes: a warning about interface drift in Properties */
+#PropWarning {
+    color: {{diag.warning}};
+    padding: 2px 0;
+}
+
+/* Shader editor (spec §B5) */
+#ShaderEditorHeader {
+    background: {{bg.panel}};
+    border-bottom: 1px solid {{border.subtle}};
+}
+#ShaderEditorContext, #ShaderEditorHint, #ShaderInterfaceNote, #ProblemsSummary,
+#ShaderInterfaceBudget {
+    color: {{text.secondary}};
+}
+#ShaderEditorHint { font-style: italic; }
+#ShaderEditorDeclarationsToggle {
+    text-align: left;
+    color: {{text.secondary}};
+    font-family: {{font.mono.family}};
+    padding: 3px 8px;
+    border: none;
+    border-bottom: 1px solid {{border.subtle}};
+}
+#ShaderEditorDeclarations, #CodeEditor {
+    background: {{editor.bg}};
+    border: none;
+}
+#ShaderInterfaceError { color: {{diag.error}}; }
+/* The Problems section under the code: a header that folds the list */
+#ProblemsHeader {
+    background: {{bg.panel}};
+    border-top: 1px solid {{border.subtle}};
+}
+#ProblemsToggle, #ProblemsToggle:checked, #ProblemsToggle:hover {
+    color: {{text.primary}};
+    background: transparent;
+    font-weight: bold;
+    border: none;
+    padding: 2px 4px;
+}
+#ProblemsSummary[severity="error"] { color: {{diag.error}}; }
+#ProblemsSummary[severity="warning"] { color: {{diag.warning}}; }
+#ShaderEditorSplitter::handle, #ShaderEditorColumns::handle {
+    background: {{border.subtle}};
+}
+#ShaderEditorColumns::handle { width: 2px; }
+#ShaderEditorSplitter::handle { height: 2px; }

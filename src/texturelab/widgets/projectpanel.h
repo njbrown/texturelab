@@ -22,6 +22,8 @@ class ProjectPanel : public QWidget {
 public:
     // Drag payload of an image item: its asset id.
     static constexpr const char* kAssetMime = "application/x-texturelab-asset";
+    // A shader texture dragged into a graph: its texture id.
+    static constexpr const char* kShaderMime = "application/x-texturelab-shader";
 
     explicit ProjectPanel(QWidget* parent = nullptr);
 
@@ -59,6 +61,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    bool canDelete(const TextureProjectPtr& texture) const;
     void showContextMenu(const QPoint& pos);
     void applyFilter();
     void onItemChanged(QTreeWidgetItem* item, int column);

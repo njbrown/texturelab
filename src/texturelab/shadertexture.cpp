@@ -543,6 +543,10 @@ static QList<ShaderProblem> toProblems(const glsl::Result& r, int codeLine,
             (d.message.contains(QLatin1String("GL_EXT_spec_constant_composites")) ||
              d.message.startsWith(QLatin1String("The following extension must be enabled"))))
             continue;
+        // glslang's closing "'' : compilation terminated" after the first
+        // error repeats nothing useful.
+        if (d.message.contains(QLatin1String("compilation terminated")))
+            continue;
         ShaderProblem p;
         p.severity = d.severity == glsl::Diagnostic::Error ? ShaderProblem::Error
                                                            : ShaderProblem::Warning;

@@ -6,7 +6,10 @@
 class Library;
 class QLineEdit;
 
-enum class PopupItemType { Node, Frame, Comment };
+// Shader: a @texture node using an existing shader texture (the item name
+// is its texture id). NewShader: "Custom Shader", a new shader texture and a
+// node using it.
+enum class PopupItemType { Node, Frame, Comment, Shader, NewShader };
 
 class NodeSearchPopup : public QFrame {
     Q_OBJECT
@@ -15,6 +18,9 @@ public:
     NodeSearchPopup(QWidget* parent = nullptr);
 
     void setLibrary(Library* lib);
+    // The document's shader textures, as (texture id, name), listed after
+    // "Custom Shader". Rebuilds the list.
+    void setShaderTextures(const QList<QPair<QString, QString>>& shaders);
     void show(const QPoint& pos);
     void hide();
 
@@ -28,7 +34,8 @@ private:
     QString getSelectedItemName() const;
     PopupItemType getSelectedItemType() const;
 
-    Library* library;
+    Library* library = nullptr;
+    QList<QPair<QString, QString>> shaders;
     QLineEdit* searchInput;
     QListWidget* itemList;
     QPoint showPosition;

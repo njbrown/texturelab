@@ -60,6 +60,19 @@ public:
     // view on it.
     void selectNode(const QString& nodeId);
 
+    // Brings the graph nodes using shader `shaderId`, in every texture's
+    // scene, in line with their shader: ports, labels, the error badge.
+    void syncShaderNodes(const QString& shaderId, bool error);
+    // Adds a @texture node using `shader` at `scenePos` (one undo step).
+    // `isNew`: the shader texture is new and goes into the document with it.
+    void addShaderNode(const TextureProjectPtr& shader, bool isNew,
+                       const QPointF& scenePos);
+    // "Custom Shader": a new shader texture from the filter template and a
+    // node using it.
+    void addCustomShader(const QPointF& scenePos);
+    // Where a node goes when it isn't placed by the mouse.
+    QPointF viewCenter() const;
+
     nodegraph::NodeGraph* graph;
     // Library* library;
     nodegraph::ScenePtr scene;
@@ -122,4 +135,7 @@ signals:
     void nodeDoubleClicked(const TextureNodePtr& node);
     void frameSelectionChanged(const FramePtr& frame);
     void commentSelectionChanged(const CommentPtr& comment);
+    // A @texture node was added; `isNew`: with a new shader texture.
+    void shaderNodeAdded(const TextureProjectPtr& shader, const QString& nodeId,
+                         bool isNew);
 };

@@ -79,7 +79,21 @@
     "launcher.badge": "@warn",
     "launcher.pip.off": "@gray.650",
     "launcher.pip.on": "@gray.200",
-    "launcher.open.dot": "@ok"
+    "launcher.open.dot": "@ok",
+    "syntax.keyword": "#C586C0",
+    "syntax.type": "#4EC9B0",
+    "syntax.builtin": "#DCDCAA",
+    "syntax.function": "#DCDCAA",
+    "syntax.number": "#B5CEA8",
+    "syntax.comment": "#6A9955",
+    "syntax.preprocessor": "#9B9B9B",
+    "syntax.declared": "#9CDCFE",
+    "editor.bg": "@gray.850",
+    "editor.gutter": "@gray.900",
+    "editor.gutterText": "@gray.400",
+    "editor.currentLine": "#2A2D2E",
+    "diag.error": "@danger",
+    "diag.warning": "@warn"
   },
   "palette": {
     "window": "@bg.window",

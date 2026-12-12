@@ -27,6 +27,7 @@ namespace {
 enum Role {
     KindRole = Qt::UserRole + 1, // "texture" / "image" / "section"
     IdRole,                      // texture id / asset id
+    ShaderRole,                  // true on shader textures
     UnusedRole,
 };
 
@@ -72,9 +73,19 @@ public:
     bool isEditing() const { return state() == EditingState; }
 
 protected:
-    QStringList mimeTypes() const override { return {ProjectPanel::kAssetMime}; }
+    QStringList mimeTypes() const override
+    {
+        return {ProjectPanel::kAssetMime, ProjectPanel::kShaderMime};
+    }
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
     {
+        // A shader texture: a node using it.
+        if (items.size() == 1 && items.first()->data(0, ShaderRole).toBool()) {
+            auto* data = new QMimeData();
+            data->setData(ProjectPanel::kShaderMime,
+                          items.first()->data(0, IdRole).toString().toUtf8());
+            return data;
+        }
         QStringList ids;
         for (auto* item : items)
             if (item->data(0, KindRole).toString() == "image")
@@ -250,6 +261,21 @@ void ProjectPanel::refresh()
         item->setData(0, KindRole, "texture");
         item->setData(0, IdRole, t->textureId);
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+        if (t->isShader()) {
+            item->setData(0, ShaderRole, true);
+            item->setFlags(item->flags() | Qt::ItemIsDragEnabled);
+            item->setIcon(0, themedToolIcon(":/icons/code.svg"));
+            const int uses = int(document->shaderInstances(t->textureId).size());
+            item->setToolTip(0, QStringLiteral("%1\nShader texture, used by %2 node%3")
+                                    .arg(t->name)
+                                    .arg(uses)
+                                    .arg(uses == 1 ? "" : "s"));
+            if (selected.contains("texture:" + t->textureId))
+                item->setSelected(true);
+            if (current == "texture:" + t->textureId)
+                restoreCurrent = item;
+            continue;
+        }
         const QImage thumb = thumbnails.value(t->textureId);
         item->setIcon(0, thumb.isNull() ? themedToolIcon(":/icons/layers.svg")
                                         : squareIcon(thumb));
@@ -403,6 +429,12 @@ void ProjectPanel::onItemChanged(QTreeWidgetItem* item, int)
     }
 }
 
+bool ProjectPanel::canDelete(const TextureProjectPtr& t) const
+{
+    // A document keeps one graph; shader textures can all go.
+    return t && (t->isShader() || document->graphTextureCount() > 1);
+}
+
 void ProjectPanel::showContextMenu(const QPoint& pos)
 {
     auto* item = tree->itemAt(pos);
@@ -417,10 +449,10 @@ void ProjectPanel::showContextMenu(const QPoint& pos)
         menu.addAction("Duplicate", [this, t]() { emit duplicateTextureRequested(t); });
         auto* entry = menu.addAction("Set as Entry Texture",
                                      [this, t]() { emit entryTextureRequested(t); });
-        entry->setEnabled(document->entryTexture() != t);
+        entry->setEnabled(!t->isShader() && document->entryTexture() != t);
         menu.addSeparator();
         auto* del = menu.addAction("Delete", [this, t]() { emit deleteTextureRequested(t); });
-        del->setEnabled(document->textures.size() > 1);
+        del->setEnabled(canDelete(t));
     }
     else if (const QString id = assetFor(item); !id.isEmpty()) {
         QStringList ids = selectedAssetIds();
@@ -457,7 +489,7 @@ bool ProjectPanel::eventFilter(QObject* watched, QEvent* event)
         if (key->key() == Qt::Key_Delete || key->key() == Qt::Key_Backspace) {
             auto* item = tree->currentItem();
             if (auto t = textureFor(item)) {
-                if (document->textures.size() > 1)
+                if (canDelete(t))
                     emit deleteTextureRequested(t);
                 return true;
             }

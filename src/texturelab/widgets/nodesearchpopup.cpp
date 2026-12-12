@@ -1,6 +1,7 @@
 #include "nodesearchpopup.h"
 #include "../utils.h"
 #include "./libraries/library.h"
+#include "themedicon.h"
 
 #include <QIcon>
 #include <QKeyEvent>
@@ -67,6 +68,19 @@ void NodeSearchPopup::setLibrary(Library* lib)
     commentItem->setData((int)Roles::LibraryItemName, "Comment");
     itemList->addItem(commentItem);
 
+    // Shader textures: a new one, then the document's.
+    auto newShader = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), "Custom Shader");
+    newShader->setData(Qt::UserRole, (int)PopupItemType::NewShader);
+    newShader->setData((int)Roles::LibraryItemName, "shader");
+    itemList->addItem(newShader);
+    for (const auto& [id, name] : shaders) {
+        auto item = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), name);
+        item->setData(Qt::UserRole, (int)PopupItemType::Shader);
+        item->setData((int)Roles::LibraryItemName, id);
+        item->setToolTip("Shader texture");
+        itemList->addItem(item);
+    }
+
     if (lib) {
         for (auto& libraryItem : lib->items) {
             QListWidgetItem* item = new QListWidgetItem;
@@ -83,6 +97,14 @@ void NodeSearchPopup::setLibrary(Library* lib)
     if (itemList->count() > 0) {
         itemList->setCurrentRow(0);
     }
+}
+
+void NodeSearchPopup::setShaderTextures(const QList<QPair<QString, QString>>& list)
+{
+    if (list == shaders)
+        return;
+    shaders = list;
+    setLibrary(library);
 }
 
 void NodeSearchPopup::show(const QPoint& pos)

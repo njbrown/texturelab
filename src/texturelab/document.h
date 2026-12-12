@@ -86,6 +86,8 @@ public:
 
     // How many textures are graphs (a document always keeps one).
     int graphTextureCount() const;
+    // The textures that are graphs, in order.
+    QList<TextureProjectPtr> graphTextures() const;
 
     // --- shader textures (spec Part B) ---------------------------------
 

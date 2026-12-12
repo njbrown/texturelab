@@ -6,6 +6,10 @@
 #include "../clipboard.h"
 #include "../undo/undocommands.h"
 #include "../graphnodes.h"
+#include "../document.h"
+#include "../project.h"
+#include "../shaderinstancenode.h"
+#include "../shadertexture.h"
 #include <QAction>
 #include <QCursor>
 #include <QDragEnterEvent>
@@ -494,7 +498,8 @@ void GraphWidget::dragEnterEvent(QDragEnterEvent* evt)
     // dragged in from the OS — must be left ignored so Qt forwards it up
     // to MainWindow's dragEnterEvent instead of it being swallowed here.
     if (evt->mimeData()->hasFormat(LIBRARY_ITEM_MIME_FORMAT) ||
-        evt->mimeData()->hasFormat(ProjectPanel::kAssetMime))
+        evt->mimeData()->hasFormat(ProjectPanel::kAssetMime) ||
+        evt->mimeData()->hasFormat(ProjectPanel::kShaderMime))
         evt->acceptProposedAction();
     else
         evt->ignore();
@@ -503,7 +508,8 @@ void GraphWidget::dragEnterEvent(QDragEnterEvent* evt)
 void GraphWidget::dragMoveEvent(QDragMoveEvent* evt)
 {
     if (evt->mimeData()->hasFormat(LIBRARY_ITEM_MIME_FORMAT) ||
-        evt->mimeData()->hasFormat(ProjectPanel::kAssetMime))
+        evt->mimeData()->hasFormat(ProjectPanel::kAssetMime) ||
+        evt->mimeData()->hasFormat(ProjectPanel::kShaderMime))
         evt->acceptProposedAction();
     else
         evt->ignore();
@@ -512,6 +518,18 @@ void GraphWidget::dragMoveEvent(QDragMoveEvent* evt)
 void GraphWidget::dropEvent(QDropEvent* evt)
 {
     auto mimeData = evt->mimeData();
+
+    // A shader texture from the Project panel: a node using it.
+    if (mimeData->hasFormat(ProjectPanel::kShaderMime) && project && project->document) {
+        const QString id = QString::fromUtf8(mimeData->data(ProjectPanel::kShaderMime));
+        auto shader = project->document->textureById(id);
+        if (shader && shader->isShader()) {
+            addShaderNode(shader, false,
+                          graph->mapToScene(evt->position().toPoint()));
+            evt->acceptProposedAction();
+        }
+        return;
+    }
 
     // Images from the Project panel: an image node per image, using the
     // asset (spec §A8), as one undo step.
@@ -718,6 +736,12 @@ void GraphWidget::keyPressEvent(QKeyEvent* event)
     if (event->key() == Qt::Key_Space) {
         // Show the search popup at the current mouse cursor position
         QPoint globalPos = QCursor::pos();
+        QList<QPair<QString, QString>> shaders;
+        if (project && project->document)
+            for (const auto& t : project->document->textures)
+                if (t->isShader())
+                    shaders.append({t->textureId, t->name});
+        searchPopup->setShaderTextures(shaders);
         searchPopup->show(globalPos);
         event->accept();
     }
@@ -895,6 +919,16 @@ void GraphWidget::addItemFromSearch(const QString& name, PopupItemType type,
     QPoint localPos = graph->mapFromGlobal(position);
     auto scenePos = graph->mapToScene(localPos);
 
+    if (type == PopupItemType::NewShader) {
+        addCustomShader(scenePos);
+        return;
+    }
+    if (type == PopupItemType::Shader) {
+        if (project && project->document)
+            if (auto shader = project->document->textureById(name))
+                addShaderNode(shader, false, scenePos);
+        return;
+    }
     if (type == PopupItemType::Frame) {
         QString frameId = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (undoStack)
@@ -946,6 +980,55 @@ void GraphWidget::addItemFromSearch(const QString& name, PopupItemType type,
         }
     }
 }
+void GraphWidget::syncShaderNodes(const QString& shaderId, bool error)
+{
+    for (auto it = scenes.begin(); it != scenes.end(); ++it) {
+        const auto& texture = it.key();
+        const auto& cached = it.value().scene;
+        if (!cached)
+            continue;
+        for (const auto& node : texture->nodes) {
+            if (!node->isShaderInstance() ||
+                static_cast<ShaderInstanceNode*>(node.data())->refTextureId != shaderId)
+                continue;
+            if (auto gnode = cached->getNodeById(node->id))
+                syncGraphNode(gnode, node, error);
+        }
+    }
+}
+
+QPointF GraphWidget::viewCenter() const
+{
+    return graph->mapToScene(graph->viewport()->rect().center());
+}
+
+void GraphWidget::addShaderNode(const TextureProjectPtr& shader, bool isNew,
+                                const QPointF& scenePos)
+{
+    if (!project || !project->document || !shader || !undoStack)
+        return;
+    auto* add = new AddNodeCommand(project, scene, renderer,
+                                   QLatin1String(ShaderInstanceNode::kTypeName),
+                                   QVector2D(scenePos));
+    add->useShader(project->document, shader, isNew);
+    const QString nodeId = add->nodeId();
+    undoStack->push(add);
+    selectNode(nodeId);
+    emit shaderNodeAdded(shader, nodeId, isNew);
+}
+
+void GraphWidget::addCustomShader(const QPointF& scenePos)
+{
+    if (!project || !project->document)
+        return;
+    auto shader = Project::createShaderTexture(
+        shadersource::filterTemplateDefinition().toJson(),
+        shadersource::filterTemplateCode());
+    shader->name = project->document->uniqueTextureName("Custom Shader");
+    shader->filePath = project->filePath;
+    addShaderNode(shader, true, scenePos);
+}
+
 void GraphWidget::selectNode(const QString& nodeId)
 {
     if (!scene)

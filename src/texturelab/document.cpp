@@ -58,6 +58,15 @@ int TextureDocument::graphTextureCount() const
     return n;
 }
 
+QList<TextureProjectPtr> TextureDocument::graphTextures() const
+{
+    QList<TextureProjectPtr> graphs;
+    for (const auto& t : textures)
+        if (!t->isShader())
+            graphs.append(t);
+    return graphs;
+}
+
 void TextureDocument::ensureTextureIds()
 {
     QSet<QString> taken;

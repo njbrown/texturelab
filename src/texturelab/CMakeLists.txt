@@ -229,6 +229,16 @@ set(PROJECT_SOURCES
         ./main.cpp
         ./graphnodes.h
         ./graphnodes.cpp
+        ./widgets/shader/codeeditor.h
+        ./widgets/shader/codeeditor.cpp
+        ./widgets/shader/glslhighlighter.h
+        ./widgets/shader/glslhighlighter.cpp
+        ./widgets/shader/shadereditorwidget.h
+        ./widgets/shader/shadereditorwidget.cpp
+        ./widgets/shader/problemswidget.h
+        ./widgets/shader/problemswidget.cpp
+        ./widgets/shader/shaderinterfacewidget.h
+        ./widgets/shader/shaderinterfacewidget.cpp
         ./catalogservice.h
         ./catalogservice.cpp
         ./launcher/launcherwindow.h
