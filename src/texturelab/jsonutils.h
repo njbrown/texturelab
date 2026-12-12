@@ -33,9 +33,16 @@ inline float getFloat(const QJsonValue& val, float defaultValue = 0.0f)
     return (float)getDouble(val, (double)defaultValue);
 }
 
+// Int props, enum indices and variables. A fractional value only occurs in a
+// file saved by the old Electron app, whose slider could store 4.72 for an
+// int; it passed that straight to gl.uniform1i, which truncates. Truncating
+// here keeps those files looking the way they were made (Grenade's polygon has
+// sides "4.72" and was designed with 4), and matches the web runtime's
+// getTruncatedInt. The desktop always saves ints as whole numbers, so the
+// fraction is gone after the first save.
 inline long getLong(const QJsonValue& val, long defaultValue = 0)
 {
-    return (long)std::llround(getDouble(val, (double)defaultValue));
+    return (long)std::trunc(getDouble(val, (double)defaultValue));
 }
 
 inline int getInt(const QJsonValue& val, int defaultValue = 0)

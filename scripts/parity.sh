@@ -13,7 +13,12 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 build="${1:-build}"
 [ $# -gt 0 ] && shift
-if [ $# -gt 0 ]; then files=("$@"); else files=("$root"/public/assets/examples/*.texture); fi
+if [ $# -gt 0 ]; then
+    # Absolute paths: the web half runs from inside web/.
+    files=(); for f in "$@"; do files+=("$(realpath "$f")"); done
+else
+    files=("$root"/public/assets/examples/*.texture)
+fi
 
 render="$root/$build/src/texturelab/texturelab-render"
 [ -x "$render" ] || { echo "no texturelab-render in $build (cmake --build $build --target texturelab-render)"; exit 2; }
@@ -33,16 +38,8 @@ echo "== web"
 (cd "$root/web" && node tests/parity.ts --out "$out/web" --res="$res" "${files[@]}")
 
 echo "== compare"
-# Known, deliberate differences (see notes/TEXTURELAB_NEXT_SPEC.md, M0):
-# polygon "sides" saved as fractional strings (Grenade 4.72, Screws 8.4) are
-# rounded by the desktop (jsonutils::getLong) and truncated by the web runtime
-# (getTruncatedInt, matching the Electron app). Reported, not failed, until
-# one side changes.
-#
 # --bad-pct 2.5: per-pixel hash noise (Copper's roughness) lands a percent or
 # so of pixels in a different bucket across GPUs (Mesa llvmpipe in CI vs
 # SwiftShader); the mean error stays far under the 2.0 limit. A wrong node
 # shifts tens of percent.
-python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web" --bad-pct 2.5 \
-    --allow Grenade/albedo --allow Grenade/height --allow Grenade/normal \
-    --allow Grenade/roughness --allow Screws/normal --allow Screws/roughness
+python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web" --bad-pct 2.5
