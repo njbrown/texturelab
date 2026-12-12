@@ -69,6 +69,9 @@ protected:
     void saveProject();
     void saveProjectAs();
     bool saveProjectTo(const QString& filePath);
+    void exportLegacyTexture();
+    // The 3D view, small, as PNG: the package's thumbnail.png.
+    QByteArray grabPackageThumbnail();
     void showExportDialog();
     void directExport();
     void handleExport(const QString& destination, const QString& pattern);

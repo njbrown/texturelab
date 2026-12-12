@@ -1,0 +1,548 @@
+#include "tlab.h"
+
+#include "libraries/libversion.h"
+#include "package/assetstore.h"
+#include "package/zipguard.h"
+#include "project.h"
+
+#include <QFile>
+#include <QHash>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUuid>
+
+#include <miniz.h>
+
+#include <memory>
+#include <optional>
+
+namespace tlab {
+
+QStringList knownFeatures()
+{
+    return {};
+}
+
+FileKind sniff(const QByteArray& head)
+{
+    if (head.startsWith("PK\x03\x04"))
+        return FileKind::Package;
+    int i = head.startsWith("\xEF\xBB\xBF") ? 3 : 0;
+    while (i < head.size() && QChar::isSpace(uchar(head[i])))
+        ++i;
+    return i < head.size() && head[i] == '{' ? FileKind::LegacyJson
+                                             : FileKind::Unknown;
+}
+
+QString newTextureId()
+{
+    return QStringLiteral("tex_") +
+           QUuid::createUuid().toString(QUuid::Id128).left(8).toLower();
+}
+
+void collectAssetRefs(const QJsonValue& value, QSet<QString>& ids)
+{
+    if (value.isString()) {
+        const QString id = AssetStore::idFromRef(value.toString());
+        if (!id.isEmpty())
+            ids.insert(id);
+    }
+    else if (value.isArray()) {
+        for (const auto& item : value.toArray())
+            collectAssetRefs(item, ids);
+    }
+    else if (value.isObject()) {
+        const auto obj = value.toObject();
+        for (auto it = obj.begin(); it != obj.end(); ++it)
+            collectAssetRefs(it.value(), ids);
+    }
+}
+
+QJsonValue inlineAssets(const QJsonValue& value)
+{
+    if (value.isString()) {
+        const QString id = AssetStore::idFromRef(value.toString());
+        if (id.isEmpty())
+            return value;
+        return AssetStore::instance().dataUri(id); // "" when missing
+    }
+    if (value.isArray()) {
+        QJsonArray out;
+        for (const auto& item : value.toArray())
+            out.append(inlineAssets(item));
+        return out;
+    }
+    if (value.isObject()) {
+        QJsonObject out;
+        const auto obj = value.toObject();
+        for (auto it = obj.begin(); it != obj.end(); ++it)
+            out.insert(it.key(), inlineAssets(it.value()));
+        return out;
+    }
+    return value;
+}
+
+// --- reading -----------------------------------------------------------------
+
+namespace {
+
+ReadResult fail(const QString& error)
+{
+    ReadResult r;
+    r.error = error;
+    return r;
+}
+
+const QString kDamaged =
+    QStringLiteral("This file is damaged or isn't a TextureLab file, so it "
+                   "can't be opened.");
+
+QString damaged(const QString& detail)
+{
+    return kDamaged + QStringLiteral("\n\n(") + detail + QStringLiteral(")");
+}
+
+QString newer(const QString& detail)
+{
+    return QStringLiteral("This file needs a newer version of TextureLab (%1).\n\n"
+                          "Update TextureLab to open it.")
+        .arg(detail);
+}
+
+bool isFlatName(const QString& name)
+{
+    return zipguard::isSafeEntryName(name.toStdString());
+}
+
+QByteArray toBytes(const std::vector<uint8_t>& data)
+{
+    return QByteArray(reinterpret_cast<const char*>(data.data()), qsizetype(data.size()));
+}
+
+ReadResult readLegacy(const QByteArray& bytes)
+{
+    QJsonParseError parseError;
+    auto doc = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+        return fail(damaged(parseError.errorString()));
+    ReadResult r;
+    r.ok = true;
+    r.graph = doc.object();
+    return r;
+}
+
+ReadResult readPackage(const QByteArray& bytes)
+{
+    std::vector<zipguard::Entry> entries;
+    const auto verdict = zipguard::readAll(
+        reinterpret_cast<const uint8_t*>(bytes.constData()), size_t(bytes.size()),
+        entries);
+    if (verdict != zipguard::Verdict::Ok)
+        return fail(damaged(QString::fromLatin1(zipguard::toString(verdict))));
+
+    // mimetype first and STORED, so `file` and the like can identify it
+    // without inflating anything.
+    if (entries.empty() || entries[0].name != "mimetype" || !entries[0].stored ||
+        toBytes(entries[0].data) != QByteArray(kMimeType))
+        return fail(damaged(QStringLiteral("not a TextureLab project package")));
+
+    QHash<QString, const zipguard::Entry*> byName;
+    for (const auto& e : entries)
+        byName.insert(QString::fromStdString(e.name), &e);
+
+    auto entryBytes = [&](const QString& name) -> std::optional<QByteArray> {
+        if (!isFlatName(name) || !byName.contains(name))
+            return std::nullopt;
+        return toBytes(byName.value(name)->data);
+    };
+
+    // manifest.json
+    const auto manifestBytes = entryBytes(QStringLiteral("manifest.json"));
+    if (!manifestBytes)
+        return fail(damaged(QStringLiteral("no manifest")));
+    QJsonParseError parseError;
+    const auto manifestDoc = QJsonDocument::fromJson(*manifestBytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !manifestDoc.isObject())
+        return fail(damaged(QStringLiteral("unreadable manifest")));
+    QJsonObject manifest = manifestDoc.object();
+
+    if (manifest.value("format").toString() != QLatin1String(kFormatName))
+        return fail(damaged(QStringLiteral("unknown format")));
+    const int formatVersion = manifest.value("formatVersion").toInt(0);
+    if (formatVersion < 1)
+        return fail(damaged(QStringLiteral("no format version")));
+    if (formatVersion > kFormatVersion)
+        return fail(newer(QStringLiteral("format version %1").arg(formatVersion)));
+
+    // The feature gate (spec §A4.1): never partially load a file that uses
+    // something this version doesn't know.
+    QStringList unknownFeatures;
+    const QStringList known = knownFeatures();
+    for (const auto& f : manifest.value("requiredFeatures").toArray()) {
+        const QString name = f.toString();
+        if (!known.contains(name))
+            unknownFeatures << (name.isEmpty() ? QStringLiteral("?") : name);
+    }
+    if (!unknownFeatures.isEmpty())
+        return fail(newer(QStringLiteral("features: ") + unknownFeatures.join(", ")));
+
+    const QString maxLib = manifest.value("maxLibraryVersion").toString();
+    if (!maxLib.isEmpty() && !isKnownLibVersionString(maxLib))
+        return fail(newer(QStringLiteral("node library %1").arg(maxLib)));
+
+    ReadResult r;
+    PackageState& pkg = r.package;
+    pkg.fromPackage = true;
+
+    // Textures: the entry texture is opened, the others kept as they are.
+    const QJsonArray textures = manifest.value("textures").toArray();
+    if (textures.isEmpty())
+        return fail(damaged(QStringLiteral("no textures")));
+    QString entryId = manifest.value("entryTexture").toString();
+    if (entryId.isEmpty())
+        entryId = textures.first().toObject().value("id").toString();
+    bool foundEntry = false;
+    QSet<QString> textureIds;
+    for (const auto& item : textures) {
+        const QJsonObject entry = item.toObject();
+        const QString id = entry.value("id").toString();
+        const QString path = entry.value("path").toString();
+        if (id.isEmpty() || textureIds.contains(id))
+            return fail(damaged(QStringLiteral("bad texture id")));
+        textureIds.insert(id);
+        const auto graphBytes = entryBytes(path);
+        if (!graphBytes)
+            return fail(damaged(QStringLiteral("missing texture %1").arg(path)));
+
+        if (id != entryId || foundEntry) {
+            pkg.otherTextures.append({entry, *graphBytes});
+            continue;
+        }
+        foundEntry = true;
+        const auto graphDoc = QJsonDocument::fromJson(*graphBytes, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !graphDoc.isObject())
+            return fail(damaged(QStringLiteral("unreadable texture %1").arg(path)));
+        r.graph = graphDoc.object();
+        pkg.textureId = id;
+        r.name = entry.value("name").toString(r.graph.value("name").toString());
+        QJsonObject extra = entry;
+        extra.remove("id");
+        extra.remove("name");
+        extra.remove("path");
+        pkg.textureEntryExtra = extra;
+    }
+    if (!foundEntry)
+        return fail(damaged(QStringLiteral("the entry texture is missing")));
+
+    // The graph's own id/name are the manifest's; keep them out of the
+    // loader's unknown keys.
+    r.graph.remove("id");
+    r.graph.remove("name");
+
+    // Every node has the one output "output" until multi-output (§A7.2,
+    // behind a required feature), so the default says nothing. Dropping it
+    // keeps connections the loader holds verbatim (to unknown nodes) the
+    // same as the rest.
+    QJsonArray connections;
+    for (const auto& item : r.graph.value("connections").toArray()) {
+        QJsonObject con = item.toObject();
+        if (con.value("leftNodeOutput").toString() == QLatin1String("output"))
+            con.remove("leftNodeOutput");
+        connections.append(con);
+    }
+    if (r.graph.contains("connections"))
+        r.graph.insert("connections", connections);
+
+    // Export settings live in the manifest (spec §A4); the loader reads them
+    // from the graph JSON.
+    if (manifest.value("export").isObject())
+        r.graph.insert("export", manifest.value("export"));
+
+    // Assets: verified, then into the store.
+    for (const auto& item : manifest.value("assets").toArray()) {
+        const QJsonObject entry = item.toObject();
+        const QString id = entry.value("id").toString();
+        const QString path = entry.value("path").toString();
+        const QString kind = entry.value("kind").toString();
+        if (kind != QLatin1String("image"))
+            return fail(newer(QStringLiteral("%1 assets").arg(kind)));
+        const auto data = entryBytes(path);
+        if (!data)
+            return fail(damaged(QStringLiteral("missing asset %1").arg(path)));
+        if (AssetStore::idForBytes(*data) != id)
+            return fail(damaged(QStringLiteral("asset %1 doesn't match its hash").arg(path)));
+        const QString mime = entry.value("mime").toString();
+        if (AssetStore::sniffImageMime(*data) != mime)
+            return fail(damaged(QStringLiteral("asset %1 isn't a %2").arg(path, mime)));
+        QString error;
+        if (AssetStore::instance().addImageBytes(*data, &error) != id)
+            return fail(damaged(QStringLiteral("asset %1: %2").arg(path, error)));
+        pkg.assetEntries.insert(id, entry);
+        pkg.sourceAssetNames.insert(id, path);
+    }
+
+    static const QSet<QString> written = {
+        "format", "formatVersion", "appVersion", "maxLibraryVersion",
+        "requiredFeatures", "entryTexture", "textures", "assets", "export"};
+    for (auto it = manifest.begin(); it != manifest.end(); ++it)
+        if (!written.contains(it.key()))
+            pkg.manifestExtra.insert(it.key(), it.value());
+
+    r.ok = true;
+    return r;
+}
+
+} // namespace
+
+ReadResult readBytes(const QByteArray& bytes)
+{
+    switch (sniff(bytes.left(64))) {
+    case FileKind::Package:
+        return readPackage(bytes);
+    case FileKind::LegacyJson:
+        return readLegacy(bytes);
+    case FileKind::Unknown:
+        break;
+    }
+    return fail(kDamaged);
+}
+
+ReadResult readFile(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return fail(QStringLiteral("The file can't be read: %1").arg(file.errorString()));
+    ReadResult r = readBytes(file.readAll());
+    if (r.ok && r.package.fromPackage) {
+        const QFileInfo info(path);
+        r.package.sourcePath = info.absoluteFilePath();
+        r.package.sourceSize = info.size();
+        r.package.sourceModified = info.lastModified();
+    }
+    return r;
+}
+
+// --- writing -----------------------------------------------------------------
+
+namespace {
+
+// The source package, mapped, while it's still the file the assets came from.
+struct RawSource {
+    QFile file;
+    uchar* map = nullptr;
+    mz_zip_archive zip = {};
+    bool open = false;
+
+    explicit RawSource(const PackageState& pkg)
+    {
+        if (pkg.sourcePath.isEmpty() || pkg.sourceAssetNames.isEmpty())
+            return;
+        const QFileInfo info(pkg.sourcePath);
+        if (!info.exists() || info.size() != pkg.sourceSize ||
+            info.lastModified() != pkg.sourceModified)
+            return; // moved, replaced or edited since: use the store's bytes
+        file.setFileName(pkg.sourcePath);
+        if (!file.open(QIODevice::ReadOnly))
+            return;
+        map = file.map(0, file.size());
+        if (!map)
+            return;
+        open = mz_zip_reader_init_mem(&zip, map, size_t(file.size()), 0);
+    }
+    ~RawSource()
+    {
+        if (open)
+            mz_zip_reader_end(&zip);
+        if (map)
+            file.unmap(map);
+    }
+};
+
+LibVersion maxVersion(LibVersion a, LibVersion b)
+{
+    return int(a) >= int(b) ? a : b;
+}
+
+} // namespace
+
+WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailPng,
+                  const QString& appVersion)
+{
+    WriteResult result;
+    PackageState& pkg = texture->package;
+    if (pkg.textureId.isEmpty() || !isFlatName(pkg.textureId))
+        pkg.textureId = newTextureId();
+
+    // The graph: today's .texture schema minus the file-level keys (§A5).
+    QJsonObject graph = Project::saveTextureJson(texture);
+    const QJsonValue exportSettings = graph.take("export");
+    graph.insert("id", pkg.textureId);
+    graph.insert("name", texture->name);
+
+    // Connections name the output they leave from; every node has one,
+    // "output", until multi-output (§A7.2).
+    QJsonArray connections;
+    for (const auto& item : graph.value("connections").toArray()) {
+        QJsonObject con = item.toObject();
+        if (!con.contains("leftNodeOutput"))
+            con.insert("leftNodeOutput", QStringLiteral("output"));
+        connections.append(con);
+    }
+    graph.insert("connections", connections);
+
+    // Channels as {node, port}.
+    QJsonObject editor = graph.value("editor").toObject();
+    QJsonObject channels;
+    const QJsonObject legacyChannels = editor.value("textureChannels").toObject();
+    for (auto it = legacyChannels.begin(); it != legacyChannels.end(); ++it) {
+        if (it.value().isString())
+            channels.insert(it.key(), QJsonObject{{"node", it.value().toString()},
+                                                  {"port", QStringLiteral("output")}});
+        else
+            channels.insert(it.key(), it.value());
+    }
+    editor.insert("textureChannels", channels);
+    graph.insert("editor", editor);
+
+    const QString graphName = pkg.textureId + QStringLiteral(".graph.json");
+    const QByteArray graphBytes = QJsonDocument(graph).toJson(QJsonDocument::Indented);
+
+    // Which assets go in: everything referenced by any texture, plus the
+    // ones the user imported into the project (origin "project").
+    QSet<QString> used;
+    collectAssetRefs(graph, used);
+    LibVersion maxLib = libVersionFromString(texture->libraryVersion);
+    for (const auto& other : pkg.otherTextures) {
+        const auto doc = QJsonDocument::fromJson(other.graph);
+        collectAssetRefs(doc.object(), used);
+        const QString v = doc.object().value("libraryVersion").toString();
+        if (!v.isEmpty())
+            maxLib = maxVersion(maxLib, libVersionFromString(v));
+    }
+    for (auto it = pkg.assetEntries.begin(); it != pkg.assetEntries.end(); ++it)
+        if (it.value().value("origin").toString() == QLatin1String("project"))
+            used.insert(it.key());
+
+    QStringList assetIds(used.begin(), used.end());
+    assetIds.sort(); // stable manifest order
+
+    // Manifest.
+    QJsonObject manifest = pkg.manifestExtra;
+    manifest.insert("format", QLatin1String(kFormatName));
+    manifest.insert("formatVersion", kFormatVersion);
+    manifest.insert("appVersion", appVersion);
+    manifest.insert("maxLibraryVersion", libVersionToString(maxLib));
+    manifest.insert("requiredFeatures", QJsonArray()); // none exist yet
+    manifest.insert("entryTexture", pkg.textureId);
+
+    QJsonArray textures;
+    QJsonObject entry = pkg.textureEntryExtra;
+    entry.insert("id", pkg.textureId);
+    entry.insert("name", texture->name);
+    entry.insert("path", graphName);
+    textures.append(entry);
+    for (const auto& other : pkg.otherTextures)
+        textures.append(other.entry);
+    manifest.insert("textures", textures);
+
+    AssetStore& store = AssetStore::instance();
+    QJsonArray assets;
+    for (const auto& id : assetIds) {
+        if (!store.contains(id)) {
+            result.missingAssets << id;
+            continue;
+        }
+        const auto info = store.info(id);
+        const QString name = id.mid(7) + QLatin1Char('.') +
+                             AssetStore::extensionForMime(info.mime);
+        QJsonObject a = pkg.assetEntries.value(id);
+        a.insert("id", id);
+        a.insert("path", name);
+        a.insert("mime", info.mime);
+        a.insert("kind", info.kind);
+        a.insert("size", double(info.size));
+        a.insert("width", info.width);
+        a.insert("height", info.height);
+        a.insert("bitDepth", info.bitDepth);
+        if (!a.contains("origin"))
+            a.insert("origin", QStringLiteral("auto"));
+        assets.append(a);
+        result.assetNames.insert(id, name);
+    }
+    manifest.insert("assets", assets);
+    manifest.insert("export", exportSettings.isObject() ? exportSettings : QJsonObject());
+
+    const QByteArray manifestBytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
+
+    // The zip.
+    mz_zip_archive zip = {};
+    if (!mz_zip_writer_init_heap(&zip, 0, size_t(1) << 20)) {
+        result.error = QStringLiteral("out of memory");
+        return result;
+    }
+    bool ok = true;
+    auto add = [&](const QString& name, const QByteArray& data, bool compress) {
+        ok = ok && mz_zip_writer_add_mem(&zip, name.toLatin1().constData(),
+                                         data.constData(), size_t(data.size()),
+                                         compress ? MZ_DEFAULT_LEVEL : MZ_NO_COMPRESSION);
+    };
+    add(QStringLiteral("mimetype"), QByteArray(kMimeType), false);
+    add(QStringLiteral("manifest.json"), manifestBytes, true);
+    add(graphName, graphBytes, true);
+    for (const auto& other : pkg.otherTextures)
+        add(other.entry.value("path").toString(), other.graph, true);
+    if (!thumbnailPng.isEmpty())
+        add(QStringLiteral("thumbnail.png"), thumbnailPng, false);
+
+    RawSource source(pkg);
+    for (auto it = result.assetNames.begin(); ok && it != result.assetNames.end(); ++it) {
+        // Unchanged since it was read: copy the entry as it is.
+        if (source.open && pkg.sourceAssetNames.value(it.key()) == it.value()) {
+            const int index = mz_zip_reader_locate_file(
+                &source.zip, it.value().toLatin1().constData(), nullptr, 0);
+            if (index >= 0 &&
+                mz_zip_writer_add_from_zip_reader(&zip, &source.zip, mz_uint(index)))
+                continue;
+        }
+        // Images are already compressed.
+        add(it.value(), store.bytes(it.key()), false);
+    }
+
+    void* buffer = nullptr;
+    size_t size = 0;
+    ok = ok && mz_zip_writer_finalize_heap_archive(&zip, &buffer, &size);
+    if (ok)
+        result.bytes = QByteArray(static_cast<const char*>(buffer), qsizetype(size));
+    else
+        result.error = QString::fromLatin1(
+            mz_zip_get_error_string(mz_zip_get_last_error(&zip)));
+    if (buffer)
+        mz_free(buffer);
+    mz_zip_writer_end(&zip);
+    result.ok = ok;
+    return result;
+}
+
+void markSaved(PackageState& package, const QString& path, const WriteResult& result)
+{
+    const QFileInfo info(path);
+    package.fromPackage = true;
+    package.sourcePath = info.absoluteFilePath();
+    package.sourceSize = info.size();
+    package.sourceModified = info.lastModified();
+    package.sourceAssetNames = result.assetNames;
+    // What the file now records about each asset.
+    QMap<QString, QJsonObject> kept;
+    for (auto it = result.assetNames.begin(); it != result.assetNames.end(); ++it) {
+        QJsonObject a = package.assetEntries.value(it.key());
+        if (!a.contains("origin"))
+            a.insert("origin", QStringLiteral("auto"));
+        kept.insert(it.key(), a);
+    }
+    package.assetEntries = kept;
+}
+
+} // namespace tlab

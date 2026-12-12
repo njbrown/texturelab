@@ -2,6 +2,7 @@
 #define MODELS_H
 
 #include "gradient.h"
+#include "package/packagestate.h"
 #include "variables.h"
 #include <QEnableSharedFromThis>
 #include <QList>
@@ -107,6 +108,9 @@ public:
 
         bool isEmpty() const { return nodes.isEmpty() && keys.isEmpty() && sceneKeys.isEmpty(); }
     } preserved;
+
+    // The .tlab package this texture was read from, if any (package/tlab.h).
+    PackageState package;
 
     TextureNodePtr getNodeById(const QString& id);
     ConnectionPtr getConnectionById(const QString& id);

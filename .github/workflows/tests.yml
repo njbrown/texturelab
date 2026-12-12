@@ -74,7 +74,7 @@ jobs:
             src/thirdparty/miniz/miniz.c -o miniz.o
           clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
             -DTEXTURELAB_LIBFUZZER -Itests/fuzz -Isrc/thirdparty/miniz \
-            tests/fuzz/fuzz_zip.cpp tests/fuzz/zipinspect.cpp miniz.o -o fuzz_zip
+            -Isrc/texturelab tests/fuzz/fuzz_zip.cpp src/texturelab/package/zipguard.cpp miniz.o -o fuzz_zip
 
       - name: Seed corpus
         run: |
@@ -82,7 +82,7 @@ jobs:
           python3 - <<'EOF'
           import zipfile
           with zipfile.ZipFile("corpus/valid.zip", "w") as z:
-              z.writestr(zipfile.ZipInfo("mimetype"), "application/vnd.texturelab.package+zip")
+              z.writestr(zipfile.ZipInfo("mimetype"), "application/vnd.texturelab.project+zip")
               z.writestr("manifest.json", '{"format":1,"textures":[]}', zipfile.ZIP_DEFLATED)
               z.writestr("tex_a.graph.json", "{}" * 500, zipfile.ZIP_DEFLATED)
           with zipfile.ZipFile("corpus/bomb.zip", "w") as z:

@@ -69,6 +69,7 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS OpenGL)
 target_sources(tst_variables PRIVATE
     ${CMAKE_SOURCE_DIR}/src/texturelab/variables.cpp
     ${CMAKE_SOURCE_DIR}/src/texturelab/props.cpp
+    ${CMAKE_SOURCE_DIR}/src/texturelab/package/assetstore.cpp
     ${CMAKE_SOURCE_DIR}/src/texturelab/curve.cpp
     ${CMAKE_SOURCE_DIR}/src/colorpicker/gradient.cpp)
 target_include_directories(tst_variables PRIVATE
@@ -85,6 +86,13 @@ target_compile_definitions(tst_project PRIVATE
     TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
 
+# The .tlab package (M1): legacy import, refusals, assets, round trips.
+texturelab_add_test(tst_package)
+target_link_libraries(tst_package PRIVATE texturelab_core)
+target_compile_definitions(tst_package PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
+
 # M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
 texturelab_add_test(tst_dependencies)
 target_link_libraries(tst_dependencies PRIVATE texturelab_core)
@@ -92,7 +100,7 @@ target_link_libraries(tst_dependencies PRIVATE texturelab_core)
 # Zip fuzz harness (tests/fuzz) and adversarial zips through it.
 add_subdirectory(fuzz)
 texturelab_add_test(tst_zipfuzz)
-target_link_libraries(tst_zipfuzz PRIVATE zipinspect)
+target_link_libraries(tst_zipfuzz PRIVATE zipguard)
 
 # The renderer on a real GL context: retire list and render fences.
 texturelab_add_test(tst_renderer)

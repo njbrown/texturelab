@@ -332,7 +332,7 @@ QWidget* PropertiesWidget::createPropEditor(Prop* prop,
         auto widget = new ImagePropWidget();
         widget->setProp((ImageProp*)prop);
         propWidgets.append(widget);
-        connect(widget, &ImagePropWidget::valueChanged, [=](const QImage& value) {
+        connect(widget, &ImagePropWidget::valueChanged, [=](const QString& value) {
             QVariant oldVal = takePropBaseline(prop, value);
             node->setProp(prop->name, value);
             project->markNodeAsDirty(node);

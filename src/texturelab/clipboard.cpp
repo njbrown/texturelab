@@ -2,6 +2,8 @@
 #include "jsonutils.h"
 #include "libraries/library.h"
 #include "props.h"
+#include "package/assetstore.h"
+#include "package/tlab.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QJsonArray>
@@ -98,6 +100,22 @@ void Clipboard::copyItems(TextureProjectPtr project,
     }
     root["frames"] = frameArray;
 
+    // The images the copied nodes use travel with them, so pasting into
+    // another TextureLab (or after this one restarts) still has the bytes.
+    // Within one session the store already has them.
+    QSet<QString> assetIds;
+    tlab::collectAssetRefs(nodeArray, assetIds);
+    QJsonObject assets;
+    for (const auto& id : assetIds) {
+        const QByteArray bytes = AssetStore::instance().bytes(id);
+        if (!bytes.isEmpty())
+            assets[id] = QString::fromLatin1(bytes.toBase64());
+    }
+    if (!assets.isEmpty())
+        root["assets"] = assets;
+    // The same gate as files (spec §A4.1). Nothing needs a feature yet.
+    root["requiredFeatures"] = QJsonArray();
+
     QJsonDocument doc(root);
     QApplication::clipboard()->setText(PREFIX + doc.toJson(QJsonDocument::Compact));
 }
@@ -128,6 +146,23 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         return false;
 
     auto root = doc.object();
+
+    // Copied from a newer TextureLab using something this one doesn't know:
+    // refuse rather than paste half of it.
+    const QStringList known = tlab::knownFeatures();
+    for (const auto& f : root["requiredFeatures"].toArray())
+        if (!known.contains(f.toString()))
+            return false;
+
+    // Asset bytes that came along; each must hash to its id.
+    const QJsonObject assets = root["assets"].toObject();
+    for (auto it = assets.begin(); it != assets.end(); ++it) {
+        if (AssetStore::instance().contains(it.key()))
+            continue;
+        const QByteArray bytes = QByteArray::fromBase64(it.value().toString().toLatin1());
+        if (AssetStore::idForBytes(bytes) == it.key())
+            AssetStore::instance().addImageBytes(bytes);
+    }
 
     // Compute bounding box of all items in the clipboard to find their center
     double minX = std::numeric_limits<double>::max();

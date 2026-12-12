@@ -166,5 +166,6 @@ public:
     void setProp(ImageProp* prop);
     bool eventFilter(QObject* obj, QEvent* event) override;
 signals:
-    void valueChanged(QImage);
+    // "asset:<id>" of the new image (already in the AssetStore), or "".
+    void valueChanged(QString);
 };

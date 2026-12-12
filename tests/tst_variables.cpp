@@ -134,7 +134,7 @@ void TestVariables::roundTripsRichTypes()
     auto img = new ImageProp();
     QImage image(4, 2, QImage::Format_RGBA8888);
     image.fill(QColor(10, 20, 30));
-    img->value = image;
+    img->setValue(image); // into the AssetStore, as PNG
     vars.append(TextureVariable::createFromProp(img, "decal", "Decal"));
 
     auto str = new StringProp();
@@ -154,7 +154,10 @@ void TestVariables::roundTripsRichTypes()
     QCOMPARE(loaded[1]->value().value<Curve>().points.size(), 3);
 
     QCOMPARE(loaded[2]->type, VariableType::Image);
-    auto li = loaded[2]->value().value<QImage>();
+    // The value is the asset reference; the prop decodes it from the store.
+    QVERIFY(loaded[2]->value().toString().startsWith("asset:sha256:"));
+    QCOMPARE(loaded[2]->value(), vars[2]->value());
+    auto li = static_cast<ImageProp*>(loaded[2]->prop)->value;
     QCOMPARE(li.size(), QSize(4, 2));
     QCOMPARE(QColor(li.pixel(1, 1)).green(), 20);
     // The variable's copy never shares the node prop's GL texture.
