@@ -26,6 +26,8 @@
 #include <QOpenGLFunctions_3_2_Core>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
+#include "shaderconvert.h"
+#include "libraries/libversion.h"
 #include <QtTest>
 
 namespace {
@@ -104,6 +106,7 @@ private slots:
     void failedCompileKeepsTheLastGoodResult();
     void brokenShaderRendersTheErrorChecker();
     void everyParamTypeRendersOnTheDriver();
+    void convertedNodesMatchPixelForPixel();
 };
 
 void TestRenderer::initTestCase()
@@ -419,6 +422,99 @@ void TestRenderer::everyParamTypeRendersOnTheDriver()
     // and 1: still red.
     const QColor c = renderer.readNodeImage(s.node).pixelColor(32, 32);
     QCOMPARE(c.red(), 255);
+}
+
+// Convert to Custom Shader (spec §B3.5, M5 gate): for every single-pass
+// library node, a @texture node using the converted shader, fed the same
+// inputs and holding the same (non-default) values, renders the same pixels.
+void TestRenderer::convertedNodesMatchPixelForPixel()
+{
+    for (auto version : {LibVersion::V2, LibVersion::V3}) {
+        Library* lib = createLibraryForVersion(version);
+        auto graph = TextureProject::createEmpty(lib);
+        graph->textureWidth = graph->textureHeight = 128;
+        auto doc = TextureDocument::wrap(graph);
+
+        // Two different signals to feed inputs.
+        QList<TextureNodePtr> sources;
+        for (const QString& type : {QStringLiteral("gradientnoise"), QStringLiteral("cell")}) {
+            auto src = lib->createNode(type);
+            QVERIFY2(src, qPrintable(type));
+            src->id = "src_" + type;
+            graph->addNode(src);
+            sources.append(src);
+        }
+
+        QList<QPair<TextureNodePtr, TextureNodePtr>> pairs;
+        for (const auto& name : lib->items.keys()) {
+            auto node = lib->createNode(name);
+            if (!shaderconvert::unsupportedReason(node).isEmpty())
+                continue;
+            node->id = "lib_" + name;
+            node->randomSeed = 7;
+            // Off the defaults, so overrides carry them over.
+            for (auto* prop : node->props) {
+                if (prop->type == PropType::Float) {
+                    auto* f = static_cast<FloatProp*>(prop);
+                    f->value = f->minValue + 0.37 * (f->maxValue - f->minValue);
+                }
+                else if (prop->type == PropType::Int) {
+                    auto* i = static_cast<IntProp*>(prop);
+                    i->value = i->minValue + (i->maxValue - i->minValue) / 3;
+                }
+                else if (prop->type == PropType::Bool) {
+                    auto* b = static_cast<BoolProp*>(prop);
+                    b->value = !b->value;
+                }
+            }
+            graph->addNode(node);
+            for (int i = 0; i < node->inputs.size(); ++i)
+                graph->addConnection(sources[i % sources.size()], node, node->inputs[i]);
+
+            auto conversion = shaderconvert::fromNode(node, lib->createNode(name));
+            auto shader = Project::createShaderTexture(conversion.definition.toJson(),
+                                                       conversion.code);
+            shader->name = name;
+            doc->insertTexture(int(doc->textures.size()), shader);
+            auto instance = shaderconvert::makeInstance(conversion, node, shader->textureId);
+            instance->id = "shd_" + name;
+            graph->addNode(instance);
+            for (int i = 0; i < node->inputs.size(); ++i)
+                graph->addConnection(sources[i % sources.size()], instance,
+                                     conversion.inputIds.value(node->inputs[i]));
+            doc->bindInstance(graph, instance);
+            pairs.append({node, instance});
+        }
+        QVERIFY(pairs.size() > 20);
+
+        TextureRenderer renderer;
+        renderer.setTextures(doc->textures);
+        renderer.setProject(graph);
+        QVERIFY(renderToCompletion(renderer, 120000));
+
+        QStringList failures;
+        for (const auto& [node, instance] : pairs) {
+            if (!renderer.shaderCompiledOk(
+                    static_cast<ShaderInstanceNode*>(instance.data())->refTextureId)) {
+                failures << node->typeName + ": didn't compile";
+                continue;
+            }
+            const QImage a = renderer.readNodeImage(node);
+            const QImage b = renderer.readNodeImage(instance);
+            if (a.isNull() || a.size() != b.size()) {
+                failures << node->typeName + ": no image";
+                continue;
+            }
+            int differing = 0;
+            for (int y = 0; y < a.height(); ++y)
+                for (int x = 0; x < a.width(); ++x)
+                    differing += a.pixel(x, y) != b.pixel(x, y);
+            if (differing)
+                failures << QString("%1: %2 pixels differ").arg(node->typeName).arg(differing);
+        }
+        QVERIFY2(failures.isEmpty(),
+                 qPrintable(QString("v%1\n").arg(int(version)) + failures.join("\n")));
+    }
 }
 
 void TestRenderer::brokenShaderRendersTheErrorChecker()

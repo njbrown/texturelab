@@ -11,6 +11,8 @@
 #include "props.h"
 #include "shaderinstancenode.h"
 #include "shadertexture.h"
+#include "shaderconvert.h"
+#include "libraries/libversion.h"
 #include "undo/documentcommands.h"
 
 #include <QJsonArray>
@@ -127,6 +129,7 @@ private slots:
     void packageRequiresShaderFeatures();
     void invalidDefinitionIsKeptForTheSave();
     void deletingShaderLeavesNodesMissing();
+    void everySinglePassNodeConverts();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -612,6 +615,31 @@ void TestShaderTexture::deletingShaderLeavesNodesMissing()
     QVERIFY(f.node()->isBound());
     QVERIFY(!f.instance->isInputMissing("i_image"));
     QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 4.0);
+}
+
+void TestShaderTexture::everySinglePassNodeConverts()
+{
+    // Convert to Custom Shader (spec §B3.5, §B9): every single-pass library
+    // node's code is valid as a shader texture, on WebGL2 and desktop.
+    for (auto version : {LibVersion::V1, LibVersion::V2, LibVersion::V3}) {
+        QScopedPointer<Library> lib(createLibraryForVersion(version));
+        QStringList failures;
+        int converted = 0;
+        for (const auto& name : lib->items.keys()) {
+            auto node = lib->createNode(name);
+            if (!shaderconvert::unsupportedReason(node).isEmpty())
+                continue;
+            auto c = shaderconvert::fromNode(node, lib->createNode(name));
+            const auto defProblems = c.definition.validate();
+            const auto problems = shadersource::validate(c.definition, c.code);
+            for (const auto& p : defProblems + problems)
+                failures << QStringLiteral("%1 v%2: %3 (line %4)")
+                                .arg(name).arg(int(version)).arg(p.message).arg(p.line);
+            ++converted;
+        }
+        QVERIFY2(failures.isEmpty(), qPrintable(failures.join("\n")));
+        QVERIFY(converted > 20);
+    }
 }
 
 QTEST_MAIN(TestShaderTexture)

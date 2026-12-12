@@ -348,8 +348,9 @@ QList<ShaderProblem> ShaderDefinition::validate() const
         else if (ids.contains(id))
             error(id, QStringLiteral("Two items share the id \"%1\".").arg(id));
         ids.insert(id);
-        if (what == QLatin1String("output")) {
-            // Outputs are out_<name> in code: only the identifier rules.
+        if (what == QLatin1String("output") || what == QLatin1String("parameter")) {
+            // Outputs are out_<name> and parameters prop_<name> in code: only
+            // the identifier rules (a parameter may be called "precision").
             if (!isValidShaderIdentifier(name))
                 error(id, QStringLiteral("\"%1\" isn't a valid name.").arg(name));
             else if (glslNames.contains(glslName))

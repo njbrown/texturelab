@@ -103,6 +103,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         if (!this->project)
             return;
 
+        // Undoing a delete, or a Convert to Custom Shader, puts back a new
+        // node object under the same id: keep the 2D view on it.
+        if (auto shown = this->view2DWidget->selectedNode()) {
+            auto current = this->project->nodes.value(shown->id);
+            if (current && current != shown)
+                this->view2DWidget->setSelectedNode(current);
+        }
+
         // undo/redo changes prop values behind the properties panel's back
         this->propWidget->syncPropBaselines();
         // graph edits (deleting or pasting linked nodes) change variable links
@@ -289,6 +297,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         openShader(shader, node->id, true);
     };
     connect(propWidget, &PropertiesWidget::editShaderRequested, this, editShaderOf);
+    connect(graphWidget, &GraphWidget::editShaderRequested, this, editShaderOf);
     connect(graphWidget, &GraphWidget::shaderNodeAdded, this,
             [this, editShaderOf](const TextureProjectPtr& shader, const QString& nodeId,
                                  bool isNew) {
@@ -369,10 +378,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                 this->view3DWidget->reRender();
             });
 
-    connect(
-        this->propWidget, &PropertiesWidget::textureChannelUpdated,
+    // From the Properties panel or a node's context menu.
+    auto assignTextureChannel =
         [this](const TextureChannel& name, const TextureNodePtr& node) {
-            if (!this->project)
+            if (!this->project || !node)
                 return;
 
             auto syncViewer = [this]() {
@@ -409,7 +418,24 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                     undoStack->push(new TextureChannelAssignCommand(
                         this->project, name, oldNodeId, node->id, syncViewer));
             }
-        });
+            // The Properties panel shows the channel.
+            if (this->propWidget)
+                this->propWidget->refreshFromModel();
+        };
+    connect(this->propWidget, &PropertiesWidget::textureChannelUpdated, this,
+            assignTextureChannel);
+    connect(this->graphWidget, &GraphWidget::textureChannelRequested, this,
+            assignTextureChannel);
+    connect(this->graphWidget, &GraphWidget::saveImageRequested, this,
+            [this](const TextureNodePtr& node) {
+                this->view2DWidget->setSelectedNode(node);
+                this->view2DWidget->saveTextureAsImage();
+            });
+    connect(this->graphWidget, &GraphWidget::copyImageRequested, this,
+            [this](const TextureNodePtr& node) {
+                this->view2DWidget->setSelectedNode(node);
+                this->view2DWidget->copyTextureToClipboard();
+            });
 
     // set default empty project
     auto project = TextureProject::createEmpty();
@@ -2484,6 +2510,10 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
         shaderEditorDock->toggleView(true);
         shaderEditorDock->setAsCurrentTab();
         shaderEditor->focusCode();
+        // The compact graph keeps the context node in view (spec §B4.2),
+        // once the layout has given it its new size.
+        if (!nodeId.isEmpty())
+            QTimer::singleShot(0, this, [this, nodeId]() { graphWidget->centerOnNode(nodeId); });
     }
 }
 

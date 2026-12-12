@@ -182,6 +182,8 @@ set(CORE_SOURCES
     ./scene.cpp
     ./shadertexture.h
     ./shadertexture.cpp
+    ./shaderconvert.h
+    ./shaderconvert.cpp
     ./shaderinstancenode.h
     ./shaderinstancenode.cpp
     ./exportnames.h
@@ -296,6 +298,8 @@ set(PROJECT_SOURCES
         ./undo/addnodecommand.cpp
         ./undo/deleteitemscommand.h
         ./undo/deleteitemscommand.cpp
+        ./undo/convertshadercommand.h
+        ./undo/convertshadercommand.cpp
         ./undo/addconnectioncommand.h
         ./undo/addconnectioncommand.cpp
         ./undo/removeconnectioncommand.h

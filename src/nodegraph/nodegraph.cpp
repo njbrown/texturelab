@@ -23,6 +23,8 @@
 #include "graph/scene.h"
 #include "nodegraph.h"
 
+#include <QContextMenuEvent>
+
 namespace nodegraph {
 
 MouseButtonStates::MouseButtonStates() { reset(); }
@@ -63,6 +65,9 @@ NodeGraph::NodeGraph(QWidget* parent) : QGraphicsView(parent)
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    // Resizing (a layout switch, a dock moving) keeps what is in the middle
+    // of the view in the middle.
+    setResizeAnchor(QGraphicsView::AnchorViewCenter);
 
     // setCacheMode(QGraphicsView::CacheBackground);
     // setViewportUpdateMode(QGraphicsView::BoundingRectViewportUpdate);
@@ -279,6 +284,24 @@ void NodeGraph::mouseDoubleClickEvent(QMouseEvent* event)
         }
     }
     QGraphicsView::mouseDoubleClickEvent(event);
+}
+
+void NodeGraph::contextMenuEvent(QContextMenuEvent* event)
+{
+    const QPointF scenePos = mapToScene(event->pos());
+    auto node = (Node*)getNodeAtScenePos(scenePos.x(), scenePos.y());
+    if (!node) {
+        emit backgroundContextMenuRequested(event->globalPos());
+        event->accept();
+        return;
+    }
+    // The menu acts on this node: make it the selection, as a click would.
+    if (!node->isSelected()) {
+        _scene->clearSelection();
+        node->setSelected(true);
+    }
+    emit nodeContextMenuRequested(node->sharedFromThis(), event->globalPos());
+    event->accept();
 }
 
 void NodeGraph::drawBackground(QPainter* painter, const QRectF& r)
