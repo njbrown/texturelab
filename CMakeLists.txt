@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 
 # Workspace root. The app's version lives in src/texturelab/CMakeLists.txt.
-project(texturelab_workspace LANGUAGES CXX)
+project(texturelab_workspace LANGUAGES C CXX)
 
 # sentry-native (Crashpad backend for out-of-process crash capture)
 include(FetchContent)
@@ -25,6 +25,29 @@ else()
   set(SENTRY_TRANSPORT "curl" CACHE STRING "" FORCE)
 endif()
 FetchContent_MakeAvailable(sentry)
+
+# glslang: GLSL front end, to validate user shaders against the WebGL2 limits
+# before the driver sees them (spec Part B). Front end only: no SPIR-V
+# optimizer, HLSL, tools or tests.
+FetchContent_Declare(
+  glslang
+  GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+  GIT_TAG        16.7.0
+  GIT_SHALLOW    TRUE
+)
+set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
+set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+set(ENABLE_PCH OFF CACHE BOOL "" FORCE)
+set(ALLOW_EXTERNAL_SPIRV_TOOLS OFF CACHE BOOL "" FORCE)
+set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(glslang)
+
+# Vendored: miniz (zip), mikktspace (tangents)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/thirdparty)
 
 # Find Qt6 with GuiPrivate before adding subdirectories that need it
 find_package(Qt6 COMPONENTS Core Gui Widgets REQUIRED)

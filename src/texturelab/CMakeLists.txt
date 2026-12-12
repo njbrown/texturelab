@@ -194,6 +194,8 @@ set(CORE_SOURCES
     ./graphics/noderenderer.cpp
     ./graphics/renderworker.h
     ./graphics/renderworker.cpp
+    ./shaders/glslvalidator.h
+    ./shaders/glslvalidator.cpp
     ${LIBRARYV1}
     ${LIBRARYV2}
     ${LIBRARYV3}
@@ -313,6 +315,10 @@ target_link_libraries(texturelab_core PUBLIC
     colorpicker
     viewer3d
     sentry
+    glslang::glslang
+    glslang::glslang-default-resource-limits
+    miniz
+    mikktspace
 )
 target_include_directories(texturelab_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
