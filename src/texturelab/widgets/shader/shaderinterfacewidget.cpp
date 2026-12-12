@@ -319,35 +319,7 @@ void ShaderInterfaceWidget::addParam(PropType::Value type)
     if (!current)
         return;
     auto def = current->shader->definition;
-    ShaderParam p;
-    p.id = def.newId("p");
-    p.type = type;
-    const QString base = type == PropType::Color      ? "color"
-                         : type == PropType::Gradient ? "gradient"
-                         : type == PropType::Curve    ? "curve"
-                         : type == PropType::Image    ? "image"
-                         : type == PropType::Enum     ? "mode"
-                         : type == PropType::Bool     ? "enabled"
-                         : type == PropType::String   ? "text"
-                                                      : "amount";
-    p.name = def.uniqueName(base);
-    p.label = p.name.left(1).toUpper() + p.name.mid(1);
-    if (type == PropType::Float) {
-        p.hasMin = p.hasMax = p.hasStep = true;
-        p.min = 0;
-        p.max = 1;
-        p.step = 0.01;
-        p.defaultValue = 0.5;
-    }
-    else if (type == PropType::Int) {
-        p.hasMin = p.hasMax = true;
-        p.min = 0;
-        p.max = 10;
-        p.defaultValue = 1;
-    }
-    else if (type == PropType::Enum) {
-        p.options = {"A", "B"};
-    }
+    ShaderParam p = def.newParam(type);
     def.params.append(p);
     formItemId = p.id;
     if (apply(def, "Add Shader Parameter"))
@@ -478,8 +450,31 @@ void ShaderInterfaceWidget::rebuildForm()
         const QString v = name->text().trimmed();
         if (v == nameText)
             return;
-        edit("Rename in Shader Interface", QString(),
-             [&](ShaderDefinition& d) { setName(d, v); });
+        if (!current)
+            return;
+        // The code follows the rename, in the same undo step: a generated
+        // name the code already uses mustn't turn into an error.
+        const auto before = current->shader->definition;
+        auto after = before;
+        setName(after, v);
+        const QString code = current->shader->code;
+        const QString renamed = shadersource::renameInCode(code, before, after);
+        bool renamedOk = false;
+        if (renamed == code || !after.validate().isEmpty()) {
+            renamedOk = apply(after, "Rename in Shader Interface");
+        }
+        else {
+            stack->beginMacro("Rename in Shader Interface");
+            renamedOk = apply(after, "Rename in Shader Interface");
+            if (renamedOk)
+                stack->push(new ShaderCodeCommand(document, current, code, renamed));
+            stack->endMacro();
+        }
+        // The "In code" hint names the new name. (An invalid name keeps
+        // what was typed, and the reason, instead.)
+        if (renamedOk)
+            QMetaObject::invokeMethod(this, &ShaderInterfaceWidget::rebuildForm,
+                                      Qt::QueuedConnection);
     });
     connect(label, &QLineEdit::textEdited, this, [=](const QString& v) {
         edit("Relabel in Shader Interface", "label",
@@ -722,7 +717,10 @@ void ShaderInterfaceWidget::rebuildForm()
         w->setParent(form);
         formLayout->addRow(w);
     }
-    auto* note = new QLabel(QStringLiteral("In code: prop_%1").arg(param.name), form);
+    auto* note = new QLabel(param.type == PropType::String
+                                ? QStringLiteral("Not available in code: text has no uniform.")
+                                : QStringLiteral("In code: prop_%1").arg(param.name),
+                            form);
     note->setObjectName("ShaderInterfaceNote");
     formLayout->addRow(QString(), note);
 }

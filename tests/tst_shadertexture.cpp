@@ -113,6 +113,8 @@ private slots:
     void budgetsFollowWebGL2();
     void declarationsMatchBuiltInNodes();
     void templateCompilesEverywhere();
+    void everyNewParamCompiles();
+    void interfaceRenamesFollowInTheCode();
     void errorsLandOnTheEditorLine();
     void desktopOnlyGlslIsAnError();
     void driverLogsAreParsed();
@@ -143,6 +145,84 @@ void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
     QVERIFY(problems.isEmpty());
     QCOMPARE(back.toJson(), json);
     QVERIFY(back.isValid());
+}
+
+// Adding a parameter of any type from the Interface panel must leave the
+// shader compiling: the generated declarations are ours, not the user's.
+void TestShaderTexture::everyNewParamCompiles()
+{
+    const QList<PropType::Value> types = {
+        PropType::Float, PropType::Int,      PropType::Bool,  PropType::Color, PropType::Enum,
+        PropType::Gradient, PropType::Curve, PropType::Image, PropType::String};
+    auto all = shadersource::filterTemplateDefinition();
+    for (auto type : types) {
+        auto def = shadersource::filterTemplateDefinition();
+        def.params.append(def.newParam(type));
+        all.params.append(all.newParam(type));
+        for (const auto& d : {def}) {
+            const auto problems = d.validate() +
+                                  shadersource::validate(d, shadersource::filterTemplateCode());
+            QStringList text;
+            for (const auto& p : problems)
+                text << QString("%1: %2").arg(p.line).arg(p.message);
+            QVERIFY2(problems.isEmpty(),
+                     qPrintable(QString("type %1:\n%2\n%3")
+                                    .arg(int(type))
+                                    .arg(text.join("\n"), d.declarations())));
+        }
+    }
+    // And all of them together.
+    const auto problems = all.validate() +
+                          shadersource::validate(all, shadersource::filterTemplateCode());
+    QStringList text;
+    for (const auto& p : problems)
+        text << QString("%1: %2").arg(p.line).arg(p.message);
+    QVERIFY2(problems.isEmpty(), qPrintable(text.join("\n") + "\n" + all.declarations()));
+
+    // Code using every one of them, the way the Interface panel says to.
+    const QString code = QStringLiteral(
+        "vec4 process(vec2 uv)\n"
+        "{\n"
+        "    vec4 c = texture(image, uv) * prop_scale * prop_tint;\n"
+        "    c.rgb += vec3(prop_amount) + vec3(float(prop_amount2));\n"
+        "    if (prop_enabled) c *= prop_color;\n"
+        "    if (prop_mode == 1) c.r = 0.0;\n"
+        "    c.rgb *= sampleGradient(prop_gradient, uv.x);\n"
+        "    c.g *= evalCurve(prop_curve, uv.y);\n"
+        "    c += texture(prop_image2, uv);\n"
+        "    return c;\n"
+        "}\n");
+    const auto used = shadersource::validate(all, code);
+    text.clear();
+    for (const auto& p : used)
+        text << QString("%1: %2").arg(p.line).arg(p.message);
+    QVERIFY2(used.isEmpty(), qPrintable(text.join("\n")));
+}
+
+void TestShaderTexture::interfaceRenamesFollowInTheCode()
+{
+    // Whole identifiers only, comments untouched.
+    QCOMPARE(shadersource::renameIdentifier(
+                 "float a = prop_scale * prop_scale2; // prop_scale\n/* prop_scale */ x(prop_scale)",
+                 "prop_scale", "prop_size"),
+             QString("float a = prop_size * prop_scale2; // prop_scale\n/* prop_scale */ x(prop_size)"));
+
+    // The template, its input and a parameter renamed: still compiles.
+    const auto before = shadersource::filterTemplateDefinition();
+    auto after = before;
+    after.inputs[0].name = "source";
+    for (auto& p : after.params)
+        if (p.name == "scale")
+            p.name = "size";
+    const QString code =
+        shadersource::renameInCode(shadersource::filterTemplateCode(), before, after);
+    QVERIFY(code.contains("texture(source, uv)"));
+    QVERIFY(code.contains("source_connected"));
+    QVERIFY(code.contains("prop_size"));
+    QVERIFY(!code.contains("prop_scale"));
+    QVERIFY(shadersource::validate(after, code).isEmpty());
+    // Unchanged names leave the code as it is.
+    QCOMPARE(shadersource::renameInCode(code, after, after), code);
 }
 
 void TestShaderTexture::validationRejectsBadInterfaces()

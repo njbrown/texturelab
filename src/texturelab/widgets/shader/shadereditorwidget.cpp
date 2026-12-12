@@ -103,7 +103,10 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     declarationsToggle->setCheckable(true);
     declarationsToggle->setAutoRaise(true);
     declarationsToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    declarationsToggle->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    // A long list of names is cut, not allowed to widen the code column
+    // (and squeeze the Interface pane); the full list is the tooltip.
+    declarationsToggle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    declarationsToggle->setMinimumWidth(0);
     declarations = new QPlainTextEdit(this);
     declarations->setObjectName("ShaderEditorDeclarations");
     declarations->setReadOnly(true);
@@ -287,6 +290,9 @@ void ShaderEditorWidget::refreshDeclarations()
         declared << in.name << in.name + QStringLiteral("_connected");
     }
     for (const auto& p : def.params) {
+        // Text parameters have no uniform: nothing to use in code.
+        if (p.type == PropType::String || p.type == PropType::Unknown)
+            continue;
         names << QStringLiteral("prop_") + p.name;
         declared << QStringLiteral("prop_") + p.name;
     }
@@ -297,6 +303,7 @@ void ShaderEditorWidget::refreshDeclarations()
         (declarationsToggle->isChecked() ? QStringLiteral("▾ generated: ")
                                          : QStringLiteral("▸ generated: ")) +
         summary);
+    declarationsToggle->setToolTip(names.join("\n"));
     if (declarations->isVisible())
         declarations->setPlainText(
             QStringLiteral("// Generated from the Interface panel (read-only).\n"

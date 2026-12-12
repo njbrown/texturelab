@@ -126,6 +126,9 @@ struct ShaderDefinition {
     QString newId(const QString& prefix) const;
     // `base`, `base2`, `base3`… unused as a GLSL name here.
     QString uniqueName(const QString& base) const;
+    // A parameter of `type` as the Interface panel adds it: a fresh id, an
+    // unused name and usable defaults. Not added to the definition.
+    ShaderParam newParam(PropType::Value type) const;
 
     bool operator==(const ShaderDefinition& o) const;
     bool operator!=(const ShaderDefinition& o) const { return !(*this == o); }
@@ -169,6 +172,16 @@ QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code);
 // formats), mapped to code lines; a single unplaced problem holding the log
 // when nothing matches.
 QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine);
+
+// `code` with every use of the identifier `from` renamed to `to`. Whole
+// identifiers only; comments are left as they are.
+QString renameIdentifier(const QString& code, const QString& from, const QString& to);
+
+// `code` following a rename in the interface of `before` to `after`: every
+// input, parameter and output whose name changed is renamed where the code
+// uses it (`name`, `name_connected`, `prop_name`, `out_name`).
+QString renameInCode(const QString& code, const ShaderDefinition& before,
+                     const ShaderDefinition& after);
 
 // The starting point for a new shader: one color input, a scale and tint.
 ShaderDefinition filterTemplateDefinition();

@@ -2,6 +2,7 @@
 #include "shaderinstancenode.h"
 #include "widgets/shader/shadereditorwidget.h"
 
+#include <utility>
 #include <vector>
 
 #include <QCoreApplication>
@@ -694,20 +695,15 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
     // Shader textures (spec Part B). An edit recompiles the shader; the
     // nodes using it follow the compile (shaderCompiled).
+    // Compiled once the edit is done: a rename changes the interface and the
+    // code in one undo step, and compiling between the two would report an
+    // error the user never made.
     connect(d, &TextureDocument::shaderChanged, this,
             [this](const TextureProjectPtr& shader, bool interfaceChanged) {
-                if (!renderer)
-                    return;
-                renderer->compileShader(shader);
-                if (interfaceChanged) {
-                    graphWidget->syncShaderNodes(
-                        shader->textureId, !renderer->shaderCompiledOk(shader->textureId));
-                    // Properties may show one of its nodes.
-                    propWidget->refreshFromModel();
-                }
-                renderer->update();
-                view2DWidget->reRenderNode();
-                view3DWidget->reRender();
+                const bool first = pendingShaderCompiles.isEmpty();
+                pendingShaderCompiles[shader] |= interfaceChanged;
+                if (first)
+                    QTimer::singleShot(0, this, &MainWindow::compilePendingShaders);
             });
     connect(renderer, &TextureRenderer::shaderCompiled, this,
             [this](const QString& id, bool ok, const QList<ShaderProblem>&) {
@@ -2489,6 +2485,28 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
         shaderEditorDock->setAsCurrentTab();
         shaderEditor->focusCode();
     }
+}
+
+void MainWindow::compilePendingShaders()
+{
+    const auto pending = std::exchange(pendingShaderCompiles, {});
+    if (!renderer || !document)
+        return;
+    for (auto it = pending.begin(); it != pending.end(); ++it) {
+        const auto& shader = it.key();
+        if (!document->textures.contains(shader))
+            continue;
+        renderer->compileShader(shader);
+        if (it.value()) {
+            graphWidget->syncShaderNodes(shader->textureId,
+                                         !renderer->shaderCompiledOk(shader->textureId));
+            // Properties may show one of its nodes.
+            propWidget->refreshFromModel();
+        }
+    }
+    renderer->update();
+    view2DWidget->reRenderNode();
+    view3DWidget->reRender();
 }
 
 void MainWindow::showShaderProblems(const QString& shaderId)

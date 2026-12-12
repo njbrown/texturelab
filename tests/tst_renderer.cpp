@@ -103,6 +103,7 @@ private slots:
     void rendersAShaderInstance();
     void failedCompileKeepsTheLastGoodResult();
     void brokenShaderRendersTheErrorChecker();
+    void everyParamTypeRendersOnTheDriver();
 };
 
 void TestRenderer::initTestCase()
@@ -380,6 +381,44 @@ void TestRenderer::failedCompileKeepsTheLastGoodResult()
     QVERIFY(renderToCompletion(renderer));
     QVERIFY(renderer.shaderCompiledOk(s.shader->textureId));
     QCOMPARE(renderer.readNodeImage(s.node).pixelColor(8, 8), QColor(0, 255, 0));
+}
+
+// Each parameter type the Interface panel adds, used in code, compiles and
+// links on the real driver, not only in glslang.
+void TestRenderer::everyParamTypeRendersOnTheDriver()
+{
+    auto s = makeShaderScene("vec4 process(vec2 uv) { return prop_tint; }");
+    auto def = s.shader->shader->definition;
+    for (auto type : {PropType::Float, PropType::Int, PropType::Bool, PropType::Enum,
+                      PropType::Gradient, PropType::Curve, PropType::Image, PropType::String})
+        def.params.append(def.newParam(type));
+    s.doc->setShaderDefinition(s.shader, def);
+    s.doc->setShaderCode(
+        s.shader,
+        "vec4 process(vec2 uv)\n"
+        "{\n"
+        "    vec4 c = prop_tint;\n"
+        "    c.rgb *= vec3(prop_amount) * 2.0 * float(prop_amount2);\n"
+        "    if (prop_enabled) c.b = 1.0;\n"
+        "    if (prop_mode == 1) c.g = 1.0;\n"
+        "    c.rgb *= sampleGradient(prop_gradient, 1.0) * evalCurve(prop_curve, 1.0);\n"
+        "    c.a = 1.0 - texture(prop_image, uv).a * 0.0;\n"
+        "    return c;\n"
+        "}\n");
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(compiled.size(), 1);
+    QStringList text;
+    for (const auto& p : compiled[0][2].value<QList<ShaderProblem>>())
+        text << QString("%1: %2").arg(p.line).arg(p.message);
+    QVERIFY2(compiled[0][1].toBool(), qPrintable(text.join("\n")));
+    // Red tint, amount 0.5 * 2 * 1, default gradient and curve end at white
+    // and 1: still red.
+    const QColor c = renderer.readNodeImage(s.node).pixelColor(32, 32);
+    QCOMPARE(c.red(), 255);
 }
 
 void TestRenderer::brokenShaderRendersTheErrorChecker()

@@ -477,6 +477,40 @@ QString ShaderDefinition::newId(const QString& prefix) const
     }
 }
 
+ShaderParam ShaderDefinition::newParam(PropType::Value type) const
+{
+    ShaderParam p;
+    p.id = newId("p");
+    p.type = type;
+    const QString base = type == PropType::Color      ? "color"
+                         : type == PropType::Gradient ? "gradient"
+                         : type == PropType::Curve    ? "curve"
+                         : type == PropType::Image    ? "image"
+                         : type == PropType::Enum     ? "mode"
+                         : type == PropType::Bool     ? "enabled"
+                         : type == PropType::String   ? "text"
+                                                      : "amount";
+    p.name = uniqueName(base);
+    p.label = p.name.left(1).toUpper() + p.name.mid(1);
+    if (type == PropType::Float) {
+        p.hasMin = p.hasMax = p.hasStep = true;
+        p.min = 0;
+        p.max = 1;
+        p.step = 0.01;
+        p.defaultValue = 0.5;
+    }
+    else if (type == PropType::Int) {
+        p.hasMin = p.hasMax = true;
+        p.min = 0;
+        p.max = 10;
+        p.defaultValue = 1;
+    }
+    else if (type == PropType::Enum) {
+        p.options = {"A", "B"};
+    }
+    return p;
+}
+
 QString ShaderDefinition::uniqueName(const QString& base) const
 {
     QSet<QString> used;
@@ -620,6 +654,75 @@ QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine)
         problems.append({ShaderProblem::Error, ShaderProblem::Compiler, 0,
                          log.trimmed(), QString()});
     return problems;
+}
+
+QString renameIdentifier(const QString& code, const QString& from, const QString& to)
+{
+    if (from.isEmpty() || from == to)
+        return code;
+    auto isIdent = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_'); };
+    QString out;
+    out.reserve(code.size());
+    const int n = int(code.size());
+    int i = 0;
+    while (i < n) {
+        const QChar c = code[i];
+        // Comments are copied untouched.
+        if (c == QLatin1Char('/') && i + 1 < n && code[i + 1] == QLatin1Char('/')) {
+            int end = int(code.indexOf(QLatin1Char('\n'), i));
+            if (end < 0)
+                end = n;
+            out += QStringView(code).mid(i, end - i);
+            i = end;
+            continue;
+        }
+        if (c == QLatin1Char('/') && i + 1 < n && code[i + 1] == QLatin1Char('*')) {
+            int end = int(code.indexOf(QLatin1String("*/"), i + 2));
+            end = end < 0 ? n : end + 2;
+            out += QStringView(code).mid(i, end - i);
+            i = end;
+            continue;
+        }
+        if (isIdent(c)) {
+            int end = i;
+            while (end < n && isIdent(code[end]))
+                ++end;
+            const QStringView word = QStringView(code).mid(i, end - i);
+            // A number ("1e5", "0x1f") isn't an identifier.
+            if (!c.isDigit() && word == from)
+                out += to;
+            else
+                out += word;
+            i = end;
+            continue;
+        }
+        out += c;
+        ++i;
+    }
+    return out;
+}
+
+QString renameInCode(const QString& code, const ShaderDefinition& before,
+                     const ShaderDefinition& after)
+{
+    QString result = code;
+    for (const auto& b : before.inputs)
+        if (const auto* a = after.input(b.id); a && a->name != b.name) {
+            result = renameIdentifier(result, b.name, a->name);
+            result = renameIdentifier(result, b.name + QStringLiteral("_connected"),
+                                      a->name + QStringLiteral("_connected"));
+        }
+    for (const auto& b : before.params)
+        for (const auto& a : after.params)
+            if (a.id == b.id && a.name != b.name)
+                result = renameIdentifier(result, QStringLiteral("prop_") + b.name,
+                                          QStringLiteral("prop_") + a.name);
+    for (const auto& b : before.outputs)
+        for (const auto& a : after.outputs)
+            if (a.id == b.id && a.name != b.name)
+                result = renameIdentifier(result, QStringLiteral("out_") + b.name,
+                                          QStringLiteral("out_") + a.name);
+    return result;
 }
 
 ShaderDefinition filterTemplateDefinition()

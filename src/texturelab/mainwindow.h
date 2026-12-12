@@ -120,6 +120,8 @@ protected:
                     bool switchLayout);
     // The shader panels follow a compile of the shader they show.
     void showShaderProblems(const QString& shaderId);
+    // Compiles the shaders edited since the last call (see shaderChanged).
+    void compilePendingShaders();
     void syncChannelLabelsToScene();
 
     // Opens `document`: a fresh renderer and undo history, on its entry
@@ -208,6 +210,8 @@ private:
     ads::CDockWidget* sceneDock = nullptr;
     ShaderEditorWidget* shaderEditor = nullptr;
     ads::CDockWidget* shaderEditorDock = nullptr;
+    // Shaders edited in this event, and whether their interface changed.
+    QHash<TextureProjectPtr, bool> pendingShaderCompiles;
     // The texture whose channels the 3D view has bound.
     TextureProjectPtr boundSceneTexture;
     // After the saved layout was put back at startup.
