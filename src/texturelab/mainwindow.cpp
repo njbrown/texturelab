@@ -593,16 +593,8 @@ void MainWindow::setupMenus()
         QString displayName = example;
         displayName.replace(".texture", "");
 
-        examplesMenu->addAction(displayName, [this, example]() {
-            if (!promptSaveIfDirty())
-                return;
-            auto project = Project::loadTexture(":examples/" + example);
-            if (!project)
-                return;
-            QString projectName = example;
-            projectName.replace(".texture", "");
-            project->name = projectName;
-            setProject(project);
+        examplesMenu->addAction(displayName, [this, displayName]() {
+            openExample(displayName);
         });
     }
 
@@ -931,6 +923,18 @@ static QString lookChangeNote(const LibraryVersionMigrator& migrator)
     return QString("\n\nThese nodes will look different after upgrading and "
                    "may need adjusting: %1.")
         .arg(nodes.join(", "));
+}
+
+bool MainWindow::openExample(const QString& name)
+{
+    if (!promptSaveIfDirty())
+        return false;
+    auto project = Project::loadTexture(":examples/" + name + ".texture");
+    if (!project)
+        return false;
+    project->name = name;
+    setProject(project);
+    return true;
 }
 
 void MainWindow::openProjectFromPath(const QString& filePath)

@@ -41,6 +41,14 @@ public:
     // is ever shown) and from the Home button in the status bar.
     void showLauncher();
 
+    // Shared by the Open dialog, recent-files menu, and drag-and-drop:
+    // prompts to save if dirty, reads the file, offers the
+    // version-upgrade dialog if needed, then loads it.
+    void openProjectFromPath(const QString& filePath);
+    // Loads a bundled example by display name ("Copper"), as the Examples
+    // menu does. False if there's no such example or the user cancelled.
+    bool openExample(const QString& name);
+
 protected:
     void setupToolbar();
     void setupMenus();
@@ -55,10 +63,6 @@ protected:
     // menu callbacks
     void openProject();
 
-    // Shared by the Open dialog, recent-files menu, and drag-and-drop:
-    // prompts to save if dirty, reads the file, offers the
-    // version-upgrade dialog if needed, then loads it.
-    void openProjectFromPath(const QString& filePath);
     void newProject();
     void saveProject();
     void saveProjectAs();
