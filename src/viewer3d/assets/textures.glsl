@@ -5,9 +5,13 @@ uniform int u_MipCount;
 uniform samplerCube u_LambertianEnvSampler;
 uniform samplerCube u_GGXEnvSampler;
 uniform sampler2D u_GGXLUT;
+#ifdef MATERIAL_SHEEN
+// Sheen IBL (Charlie). No TextureLab material sets MATERIAL_SHEEN, so the
+// app no longer builds these maps (IblSampler) or binds them.
 uniform samplerCube u_CharlieEnvSampler;
 uniform sampler2D u_CharlieLUT;
 uniform sampler2D u_SheenELUT;
+#endif
 uniform mat3 u_EnvRotation;
 
 

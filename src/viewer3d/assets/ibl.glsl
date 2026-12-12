@@ -16,12 +16,14 @@ vec4 getSpecularSample(vec3 reflection, float lod)
 }
 
 
+#ifdef MATERIAL_SHEEN
 vec4 getSheenSample(vec3 reflection, float lod)
 {
     vec4 textureSample =  textureLod(u_CharlieEnvSampler, u_EnvRotation * reflection, lod);
     textureSample.rgb *= u_EnvIntensity;
     return textureSample;
 }
+#endif
 
 vec3 getIBLGGXFresnel(vec3 n, vec3 v, float roughness, vec3 F0, float specularWeight)
 {
@@ -145,6 +147,7 @@ vec3 getIBLRadianceAnisotropy(vec3 n, vec3 v, float roughness, float anisotropy,
 #endif
 
 
+#ifdef MATERIAL_SHEEN
 vec3 getIBLRadianceCharlie(vec3 n, vec3 v, float sheenRoughness, vec3 sheenColor)
 {
     float NdotV = clampedDot(n, v);
@@ -158,3 +161,4 @@ vec3 getIBLRadianceCharlie(vec3 n, vec3 v, float sheenRoughness, vec3 sheenColor
     vec3 sheenLight = sheenSample.rgb;
     return sheenLight * sheenColor * brdf;
 }
+#endif

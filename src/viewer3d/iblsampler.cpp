@@ -77,8 +77,7 @@ void IblSampler::releaseResources()
     inputTexture = nullptr;
 
     for (GLuint* id : {&cubemapTextureID, &lambertianTextureID, &ggxTextureID,
-                       &sheenTextureID, &ggxLutTextureID,
-                       &charlieLutTextureID}) {
+                       &ggxLutTextureID}) {
         if (*id) {
             gl->glDeleteTextures(1, id);
             *id = 0;
@@ -165,27 +164,18 @@ void IblSampler::init(const QString& panoramaPath)
     // cubemapTexture = this->createCubemap(true);
     // lambertianTexture = this->createCubemap(false);
     // ggxTexture = this->createCubemap(true);
-    // sheenTexture = this->createCubemap(true);
 
     // ggxLutTexture = this->createLut();
-    // charlieLutTexture = this->createLut();
 
     cubemapTextureID = this->createCubemap(true);
     lambertianTextureID = this->createCubemap(false);
     ggxTextureID = this->createCubemap(true);
-    sheenTextureID = this->createCubemap(true);
 
     ggxLutTextureID = this->createLut();
-    charlieLutTextureID = this->createLut();
 
     // ggxTexture->bind();
     // ggxTexture->generateMipMaps(0);
-    // sheenTexture->bind();
-    // sheenTexture->generateMipMaps(0);
-    // sheenTexture->release();
     // gl->glBindTexture(GL_TEXTURE_CUBE_MAP, ggxTexture->textureId());
-    // gl->glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
-    // gl->glBindTexture(GL_TEXTURE_CUBE_MAP, sheenTexture->textureId());
     // gl->glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
 }
 
@@ -194,10 +184,11 @@ void IblSampler::filterAll()
     this->panoramaToCubemap();
     this->cubeMapToLambertian();
     this->cubeMapToGGX();
-    this->cubeMapToSheen();
 
     this->sampleGGXLut();
-    this->sampleCharlieLut();
+    // No Charlie (sheen) cubemap or LUT: no material uses sheen, and they
+    // cost a full mip-chained cubemap per environment, filtered on the GUI
+    // thread at load.
 }
 
 // stbi_loadf_from_memory
@@ -507,16 +498,6 @@ void IblSampler::cubeMapToGGX()
                           this->ggxSampleCount);
     }
 }
-void IblSampler::cubeMapToSheen()
-{
-    for (auto currentMipLevel = 0; currentMipLevel < this->mipmapLevels;
-         ++currentMipLevel) {
-        auto roughness = ((float)currentMipLevel) / (this->mipmapLevels - 1.0);
-        this->applyFilter(2, roughness, currentMipLevel, this->sheenTextureID,
-                          this->sheenSamplCount);
-    }
-}
-
 void IblSampler::sampleLut(int distribution, int targetTextureId,
                            int currentTextureSize)
 {
@@ -577,7 +558,3 @@ void IblSampler::sampleGGXLut()
     this->sampleLut(1, this->ggxLutTextureID, this->lutResolution);
 }
 
-void IblSampler::sampleCharlieLut()
-{
-    this->sampleLut(2, this->charlieLutTextureID, this->lutResolution);
-}

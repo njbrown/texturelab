@@ -224,8 +224,10 @@ void Viewer3D::mousePressEvent(QMouseEvent* e)
     if (e->button() == Qt::MiddleButton) {
         middleMouseDown = true;
     }
+    // Ctrl + right drag spins the environment, as the 0.4.1 changelog says;
+    // Shift + right drag, which shipped first, keeps working.
     if (e->button() == Qt::RightButton &&
-        (e->modifiers() & Qt::ShiftModifier)) {
+        (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
         envDragActive = true;
     }
 }

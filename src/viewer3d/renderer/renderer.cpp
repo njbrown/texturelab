@@ -426,14 +426,8 @@ void Renderer::renderGltfMesh(Mesh* mesh, Material* material,
     // iblSampler->ggxLutTexture->bind(10);
     gl->glActiveTexture(GL_TEXTURE0 + 10);
     gl->glBindTexture(GL_TEXTURE_2D, iblSampler->ggxLutTextureID);
-    shader->setUniformValue("u_CharlieEnvSampler", 11);
-    // iblSampler->sheenTexture->bind(11);
-    gl->glActiveTexture(GL_TEXTURE0 + 11);
-    gl->glBindTexture(GL_TEXTURE_CUBE_MAP, iblSampler->sheenTextureID);
-    shader->setUniformValue("u_CharlieLUT", 12);
-    // iblSampler->charlieLutTexture->bind(12);
-    gl->glActiveTexture(GL_TEXTURE0 + 12);
-    gl->glBindTexture(GL_TEXTURE_2D, iblSampler->charlieLutTextureID);
+    // Units 11 and 12 used to hold the Charlie (sheen) maps, which no
+    // material reads. Free for shadow maps (spec §C4).
 
     shader->setUniformValue("u_MipCount", iblSampler->mipmapLevels);
 

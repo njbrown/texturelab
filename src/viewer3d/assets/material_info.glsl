@@ -446,7 +446,9 @@ MaterialInfo getAnisotropyInfo(MaterialInfo info, NormalInfo normalInfo)
 #endif
 
 
+#ifdef MATERIAL_SHEEN
 float albedoSheenScalingLUT(float NdotV, float sheenRoughnessFactor)
 {
     return texture(u_SheenELUT, vec2(NdotV, sheenRoughnessFactor)).r;
 }
+#endif
