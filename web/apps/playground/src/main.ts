@@ -96,6 +96,15 @@ const status: PlaygroundStatus = { state: "idle", warnings: [], channels: [] };
         await requestRender({ preview: false, showProgress: false });
     },
     presetModified: () => ui.presetModified.textContent === "•",
+    /** A channel's RGBA8 pixels as base64, GL row order (desktop/web parity check). */
+    channelPixels: (channel: TextureChannel) => {
+        const px = result?.readUint8(channel);
+        if (!px) return null;
+        let binary = "";
+        for (let i = 0; i < px.data.length; i += 0x8000)
+            binary += String.fromCharCode(...px.data.subarray(i, i + 0x8000));
+        return { width: px.width, height: px.height, data: btoa(binary) };
+    },
     /** FNV-1a hash of a channel's pixels, to tell whether a render changed (smoke test). */
     channelHash: (channel: TextureChannel) => {
         const px = result?.readUint8(channel);
