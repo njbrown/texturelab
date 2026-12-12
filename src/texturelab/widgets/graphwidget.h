@@ -77,7 +77,8 @@ public:
                        const QPointF& scenePos);
     // "Custom Shader": a new shader texture from the filter template and a
     // node using it.
-    void addCustomShader(const QPointF& scenePos);
+    void addCustomShader(const QPointF& scenePos,
+                         const QString& templateId = QStringLiteral("filter"));
     // Convert to Custom Shader (spec §B3.5): the library node becomes a
     // @texture node using a new shader texture holding its code. One undo
     // step. Does nothing for nodes that can't be converted.

@@ -233,6 +233,8 @@ set(PROJECT_SOURCES
         ./graphnodes.cpp
         ./widgets/shader/codeeditor.h
         ./widgets/shader/codeeditor.cpp
+        ./widgets/shader/findbar.h
+        ./widgets/shader/findbar.cpp
         ./widgets/shader/glslhighlighter.h
         ./widgets/shader/glslhighlighter.cpp
         ./widgets/shader/shadereditorwidget.h

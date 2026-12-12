@@ -187,4 +187,18 @@ QString renameInCode(const QString& code, const ShaderDefinition& before,
 ShaderDefinition filterTemplateDefinition();
 QString filterTemplateCode();
 
+// Starting points offered by Add Custom Shader and the editor's Templates
+// menu (spec §B5): Generator, Filter, Blend, Normal from Height, Gradient
+// Map. Each validates and compiles everywhere.
+struct ShaderTemplate {
+    QString id;   // "filter"
+    QString name; // "Filter"
+    QString description;
+    ShaderDefinition definition;
+    QString code;
+};
+QList<ShaderTemplate> templates();
+// The template with `id`; Filter when there is none.
+ShaderTemplate shaderTemplate(const QString& id);
+
 } // namespace shadersource

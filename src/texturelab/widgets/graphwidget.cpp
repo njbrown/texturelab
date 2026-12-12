@@ -1115,11 +1115,15 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
                                 searchPopup->show(globalPos);
                             }),
              QKeySequence(Qt::Key_Space));
-    menu.addAction(themedToolIcon(":/icons/code.svg"), "Add Custom Shader", this,
-                   [this, globalPos]() {
-                       addItemFromSearch({}, PopupItemType::NewShader, globalPos);
-                   })
-        ->setEnabled(project->document);
+    auto* shaders = menu.addMenu(themedToolIcon(":/icons/code.svg"), "Add Custom Shader");
+    shaders->setEnabled(project->document);
+    shaders->setToolTipsVisible(true);
+    const QPointF scenePos = graph->mapToScene(graph->mapFromGlobal(globalPos));
+    for (const auto& t : shadersource::templates()) {
+        const QString id = t.id;
+        shaders->addAction(t.name, this, [this, scenePos, id]() { addCustomShader(scenePos, id); })
+            ->setToolTip(t.description);
+    }
     menu.addAction("Add Frame", this, [this, globalPos]() {
         addItemFromSearch({}, PopupItemType::Frame, globalPos);
     });
@@ -1212,13 +1216,12 @@ void GraphWidget::addShaderNode(const TextureProjectPtr& shader, bool isNew,
     emit shaderNodeAdded(shader, nodeId, isNew);
 }
 
-void GraphWidget::addCustomShader(const QPointF& scenePos)
+void GraphWidget::addCustomShader(const QPointF& scenePos, const QString& templateId)
 {
     if (!project || !project->document)
         return;
-    auto shader = Project::createShaderTexture(
-        shadersource::filterTemplateDefinition().toJson(),
-        shadersource::filterTemplateCode());
+    const auto t = shadersource::shaderTemplate(templateId);
+    auto shader = Project::createShaderTexture(t.definition.toJson(), t.code);
     shader->name = project->document->uniqueTextureName("Custom Shader");
     shader->filePath = project->filePath;
     addShaderNode(shader, true, scenePos);

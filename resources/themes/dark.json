@@ -92,6 +92,9 @@
     "editor.gutter": "@gray.900",
     "editor.gutterText": "@gray.400",
     "editor.currentLine": "#2A2D2E",
+    "editor.bracketMatch": "#3D5A4A",
+    "editor.findMatch": "#613F1F",
+    "editor.usage": "#3A4A63",
     "diag.error": "@danger",
     "diag.warning": "@warn"
   },

@@ -1,5 +1,7 @@
 #include "shadertexture.h"
 
+#include <QJsonDocument>
+
 #include "graphics/noderenderer.h"
 #include "shaders/glslvalidator.h"
 
@@ -776,6 +778,134 @@ QString filterTemplateCode()
         "    float checker = mod(cell.x + cell.y, 2.0);\n"
         "    return mix(base, base * prop_tint, checker);\n"
         "}\n");
+}
+
+static ShaderDefinition definitionFrom(const char* json)
+{
+    return ShaderDefinition::fromJson(QJsonDocument::fromJson(QByteArray(json)).object());
+}
+
+QList<ShaderTemplate> templates()
+{
+    QList<ShaderTemplate> list;
+
+    list.append({QStringLiteral("generator"), QStringLiteral("Generator"),
+                 QStringLiteral("No inputs: makes a pattern from uv."),
+                 definitionFrom(R"({
+  "inputs": [],
+  "params": [
+    {"id": "p_scale", "name": "scale", "label": "Scale", "type": "float",
+     "default": 6, "min": 1, "max": 32, "step": 0.1},
+    {"id": "p_colorA", "name": "colorA", "label": "Color A", "type": "color",
+     "default": {"r": 0.1, "g": 0.1, "b": 0.12, "a": 1}},
+    {"id": "p_colorB", "name": "colorB", "label": "Color B", "type": "color",
+     "default": {"r": 0.95, "g": 0.75, "b": 0.4, "a": 1}}
+  ],
+  "outputs": [{"id": "o_out", "name": "output", "label": "Output", "kind": "color"}]
+})"),
+                 QStringLiteral(
+                     "// A generator has no inputs: it makes a pattern from uv.\n"
+                     "// randomFloat(i) gives a random number per seed and index.\n"
+                     "vec4 process(vec2 uv)\n"
+                     "{\n"
+                     "    vec2 p = uv * prop_scale * 6.28318530718;\n"
+                     "    float waves = sin(p.x + sin(p.y * 0.5) * 2.0) * cos(p.y);\n"
+                     "    float t = waves * 0.5 + 0.5;\n"
+                     "    return mix(prop_colorA, prop_colorB, t);\n"
+                     "}\n")});
+
+    list.append({QStringLiteral("filter"), QStringLiteral("Filter"),
+                 QStringLiteral("One input, changed by its parameters."),
+                 filterTemplateDefinition(), filterTemplateCode()});
+
+    list.append({QStringLiteral("blend"), QStringLiteral("Blend"),
+                 QStringLiteral("Two inputs combined with a blend mode."),
+                 definitionFrom(R"({
+  "inputs": [
+    {"id": "i_fg", "name": "foreground", "label": "Foreground", "kind": "color"},
+    {"id": "i_bg", "name": "background", "label": "Background", "kind": "color"}
+  ],
+  "params": [
+    {"id": "p_mode", "name": "mode", "label": "Mode", "type": "enum",
+     "options": ["Mix", "Multiply", "Add", "Screen", "Overlay"], "default": 0},
+    {"id": "p_opacity", "name": "opacity", "label": "Opacity", "type": "float",
+     "default": 1, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "outputs": [{"id": "o_out", "name": "output", "label": "Output", "kind": "color"}]
+})"),
+                 QStringLiteral(
+                     "// Two inputs and a mode enum: prop_mode is the option's index.\n"
+                     "vec3 overlay(vec3 b, vec3 f)\n"
+                     "{\n"
+                     "    return mix(2.0 * b * f, 1.0 - 2.0 * (1.0 - b) * (1.0 - f), step(0.5, b));\n"
+                     "}\n"
+                     "\n"
+                     "vec4 process(vec2 uv)\n"
+                     "{\n"
+                     "    vec4 f = foreground_connected ? texture(foreground, uv) : vec4(1.0);\n"
+                     "    vec4 b = background_connected ? texture(background, uv) : vec4(0.0, 0.0, 0.0, 1.0);\n"
+                     "    vec3 c = f.rgb;\n"
+                     "    if (prop_mode == 1) c = b.rgb * f.rgb;\n"
+                     "    else if (prop_mode == 2) c = b.rgb + f.rgb;\n"
+                     "    else if (prop_mode == 3) c = 1.0 - (1.0 - b.rgb) * (1.0 - f.rgb);\n"
+                     "    else if (prop_mode == 4) c = overlay(b.rgb, f.rgb);\n"
+                     "    return vec4(mix(b.rgb, c, prop_opacity * f.a), b.a);\n"
+                     "}\n")});
+
+    list.append({QStringLiteral("normal"), QStringLiteral("Normal from Height"),
+                 QStringLiteral("A normal map from a height input, using _textureSize."),
+                 definitionFrom(R"({
+  "inputs": [{"id": "i_height", "name": "height", "label": "Height", "kind": "grayscale"}],
+  "params": [
+    {"id": "p_strength", "name": "strength", "label": "Strength", "type": "float",
+     "default": 4, "min": 0, "max": 32, "step": 0.1}
+  ],
+  "outputs": [{"id": "o_out", "name": "output", "label": "Normal", "kind": "color"}]
+})"),
+                 QStringLiteral(
+                     "// _textureSize is the texture's size in pixels: step one texel.\n"
+                     "float h(vec2 uv)\n"
+                     "{\n"
+                     "    return texture(height, uv).r;\n"
+                     "}\n"
+                     "\n"
+                     "vec4 process(vec2 uv)\n"
+                     "{\n"
+                     "    if (!height_connected)\n"
+                     "        return vec4(0.5, 0.5, 1.0, 1.0);\n"
+                     "    vec2 texel = 1.0 / _textureSize;\n"
+                     "    float dx = h(uv + vec2(texel.x, 0.0)) - h(uv - vec2(texel.x, 0.0));\n"
+                     "    float dy = h(uv + vec2(0.0, texel.y)) - h(uv - vec2(0.0, texel.y));\n"
+                     "    vec3 n = normalize(vec3(-dx * prop_strength, -dy * prop_strength, 1.0));\n"
+                     "    return vec4(n * 0.5 + 0.5, 1.0);\n"
+                     "}\n")});
+
+    list.append({QStringLiteral("gradientmap"), QStringLiteral("Gradient Map"),
+                 QStringLiteral("Colors an input's brightness with a gradient."),
+                 definitionFrom(R"({
+  "inputs": [{"id": "i_image", "name": "image", "label": "Image", "kind": "grayscale"}],
+  "params": [
+    {"id": "p_gradient", "name": "gradient", "label": "Gradient", "type": "gradient"}
+  ],
+  "outputs": [{"id": "o_out", "name": "output", "label": "Output", "kind": "color"}]
+})"),
+                 QStringLiteral(
+                     "// sampleGradient(g, t) reads a gradient parameter at t in 0-1.\n"
+                     "vec4 process(vec2 uv)\n"
+                     "{\n"
+                     "    float t = image_connected ? dot(texture(image, uv).rgb, vec3(0.299, 0.587, 0.114)) : uv.x;\n"
+                     "    return vec4(sampleGradient(prop_gradient, t), 1.0);\n"
+                     "}\n")});
+    return list;
+}
+
+ShaderTemplate shaderTemplate(const QString& id)
+{
+    const auto list = templates();
+    for (const auto& t : list)
+        if (t.id == id)
+            return t;
+    return list[1];
 }
 
 } // namespace shadersource

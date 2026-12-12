@@ -17,6 +17,7 @@
 #include <QWidget>
 
 class CodeEditor;
+class FindBar;
 class GlslHighlighter;
 class ProblemsWidget;
 class QScrollArea;
@@ -51,6 +52,9 @@ public:
 
     // Pushes the editor's text if it differs from the shader's code.
     void commit();
+    // Replaces the shader's code and interface with a template's (asks
+    // first; one undo step).
+    void applyTemplate(const QString& id);
 
 signals:
     void backToGraphRequested();
@@ -78,11 +82,13 @@ private:
     QLabel* hint;
     QToolButton* backButton;
     QToolButton* addButton;
+    QToolButton* templatesButton;
     QToolButton* autoButton;
     QToolButton* compileButton;
     QToolButton* declarationsToggle;
     QPlainTextEdit* declarations;
     CodeEditor* editor;
+    FindBar* findBar;
     QSplitter* splitter;
     QSplitter* columns;
     ShaderInterfaceWidget* interfacePanel;

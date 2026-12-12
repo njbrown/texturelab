@@ -130,6 +130,7 @@ private slots:
     void invalidDefinitionIsKeptForTheSave();
     void deletingShaderLeavesNodesMissing();
     void everySinglePassNodeConverts();
+    void everyTemplateCompilesEverywhere();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -640,6 +641,24 @@ void TestShaderTexture::everySinglePassNodeConverts()
         QVERIFY2(failures.isEmpty(), qPrintable(failures.join("\n")));
         QVERIFY(converted > 20);
     }
+}
+
+void TestShaderTexture::everyTemplateCompilesEverywhere()
+{
+    const auto list = shadersource::templates();
+    QCOMPARE(list.size(), 5);
+    QSet<QString> ids;
+    for (const auto& t : list) {
+        ids.insert(t.id);
+        QVERIFY2(!t.definition.outputs.isEmpty(), qPrintable(t.id));
+        QStringList text;
+        for (const auto& p : t.definition.validate() + shadersource::validate(t.definition, t.code))
+            text << QString("%1: %2").arg(p.line).arg(p.message);
+        QVERIFY2(text.isEmpty(), qPrintable(t.id + "\n" + text.join("\n")));
+        QCOMPARE(shadersource::shaderTemplate(t.id).id, t.id);
+    }
+    QCOMPARE(ids.size(), list.size());
+    QCOMPARE(shadersource::shaderTemplate("nope").id, QStringLiteral("filter"));
 }
 
 QTEST_MAIN(TestShaderTexture)

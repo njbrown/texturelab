@@ -1,6 +1,7 @@
 #include "shadereditorwidget.h"
 
 #include "codeeditor.h"
+#include "findbar.h"
 #include "glslhighlighter.h"
 #include "problemswidget.h"
 #include "shaderinterfacewidget.h"
@@ -11,6 +12,8 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -77,6 +80,21 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
             emit addToGraphRequested(current);
     });
     hl->addWidget(addButton);
+    templatesButton = headerButton(QString(), "Templates", "Start over from a template", header);
+    templatesButton->setPopupMode(QToolButton::InstantPopup);
+    auto* templatesMenu = new QMenu(templatesButton);
+    templatesMenu->setToolTipsVisible(true);
+    for (const auto& t : shadersource::templates()) {
+        const QString id = t.id;
+        auto* a = templatesMenu->addAction(t.name, this, [this, id]() { applyTemplate(id); });
+        a->setToolTip(t.description);
+    }
+    templatesMenu->addSeparator();
+    templatesMenu->addAction("From a Library Node: right-click it in the graph "
+                             "› Convert to Custom Shader")
+        ->setEnabled(false);
+    templatesButton->setMenu(templatesMenu);
+    hl->addWidget(templatesButton);
     autoButton = headerButton(QString(), "Auto", "Compile 400 ms after typing stops", header);
     autoButton->setCheckable(true);
     autoButton->setChecked(QSettings().value("shaderEditor/autoCompile", true).toBool());
@@ -134,6 +152,8 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     codeLayout->addWidget(declarations);
     editor = new CodeEditor(code);
     highlighter = new GlslHighlighter(editor->document());
+    findBar = new FindBar(editor, code);
+    codeLayout->addWidget(findBar);
     codeLayout->addWidget(editor, 1);
     problemsSection = new ProblemsWidget(splitter);
     splitter->addWidget(code);
@@ -187,6 +207,7 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
         debounce->start();
     });
     connect(editor, &CodeEditor::compileRequested, this, &ShaderEditorWidget::commit);
+    connect(editor, &CodeEditor::findRequested, findBar, &FindBar::open);
     connect(editor, &CodeEditor::focusLost, this, &ShaderEditorWidget::commit);
 
     clear();
@@ -261,6 +282,7 @@ void ShaderEditorWidget::clear()
     contextLabel->setText("Select a shader node, or add one with Add Custom Shader.");
     addButton->setVisible(false);
     compileButton->setEnabled(false);
+    templatesButton->setEnabled(false);
     declarationsToggle->setVisible(false);
     declarations->setVisible(false);
 }
@@ -281,6 +303,7 @@ void ShaderEditorWidget::showShader(const TextureProjectPtr& shader,
     nodeId = contextNode;
     editor->setReadOnly(false);
     compileButton->setEnabled(true);
+    templatesButton->setEnabled(true);
     declarationsToggle->setVisible(true);
     declarations->setVisible(declarationsToggle->isChecked());
     if (!sameShader) {
@@ -392,6 +415,30 @@ void ShaderEditorWidget::fitProblems(bool expanded)
 void ShaderEditorWidget::goToLine(int line)
 {
     editor->goToLine(line);
+}
+
+void ShaderEditorWidget::applyTemplate(const QString& id)
+{
+    if (!current || !current->shader || !document || !stack)
+        return;
+    const auto t = shadersource::shaderTemplate(id);
+    commit();
+    const auto& data = *current->shader;
+    if (data.code == t.code && data.definition == t.definition)
+        return;
+    const auto answer = QMessageBox::question(
+        this, "Use Template",
+        QString("Replace the code and interface of \"%1\" with the %2 template?\n\n"
+                "Every node using this shader changes. You can undo this.")
+            .arg(current->name, t.name));
+    if (answer != QMessageBox::Yes)
+        return;
+    stack->beginMacro(QString("Use %1 Template").arg(t.name));
+    stack->push(new ShaderDefinitionCommand(document, current, data.definition, t.definition,
+                                            QString("Use %1 Template").arg(t.name)));
+    stack->push(new ShaderCodeCommand(document, current, current->shader->code, t.code));
+    stack->endMacro();
+    editor->setFocus();
 }
 
 void ShaderEditorWidget::focusCode()

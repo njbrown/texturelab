@@ -42,6 +42,13 @@ CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent)
     connect(this, &QPlainTextEdit::blockCountChanged, this, [this]() { updateGutterWidth(); });
     connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::updateGutter);
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::updateSelections);
+    // Usages were found in the text as it was.
+    connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!usageRanges.isEmpty()) {
+            usageRanges.clear();
+            updateSelections();
+        }
+    });
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
             &CodeEditor::applyTheme);
     applyTheme();
@@ -175,6 +182,34 @@ void CodeEditor::updateSelections()
     currentLine.cursor.clearSelection();
     selections.append(currentLine);
 
+    // Highlighted words: find matches, then usages of an interface item.
+    auto addRanges = [&](const QList<QPair<int, int>>& ranges, const char* token) {
+        for (const auto& [start, length] : ranges) {
+            QTextEdit::ExtraSelection s;
+            s.format.setBackground(themeColor(token));
+            s.cursor = QTextCursor(document());
+            s.cursor.setPosition(start);
+            s.cursor.setPosition(start + length, QTextCursor::KeepAnchor);
+            selections.append(s);
+        }
+    };
+    addRanges(usageRanges, Tokens::EditorUsage);
+    addRanges(findRanges, Tokens::EditorFindMatch);
+
+    // The bracket at (or just before) the cursor and its partner.
+    const int match = matchingBracket();
+    if (match >= 0) {
+        const int at = bracketAtCursor();
+        for (int pos : {at, match}) {
+            QTextEdit::ExtraSelection s;
+            s.format.setBackground(themeColor(Tokens::EditorBracketMatch));
+            s.cursor = QTextCursor(document());
+            s.cursor.setPosition(pos);
+            s.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
+            selections.append(s);
+        }
+    }
+
     for (auto it = lineProblems.begin(); it != lineProblems.end(); ++it) {
         QTextBlock block = document()->findBlockByNumber(it.key() - 1);
         if (!block.isValid())
@@ -199,6 +234,54 @@ void CodeEditor::updateSelections()
     gutter->update();
 }
 
+static bool isBracket(QChar c)
+{
+    return c == QLatin1Char('(') || c == QLatin1Char(')') || c == QLatin1Char('[') ||
+           c == QLatin1Char(']') || c == QLatin1Char('{') || c == QLatin1Char('}');
+}
+
+int CodeEditor::bracketAtCursor() const
+{
+    const int pos = textCursor().position();
+    if (isBracket(document()->characterAt(pos)))
+        return pos;
+    if (pos > 0 && isBracket(document()->characterAt(pos - 1)))
+        return pos - 1;
+    return -1;
+}
+
+int CodeEditor::matchingBracket() const
+{
+    const int at = bracketAtCursor();
+    if (at < 0 || textCursor().hasSelection())
+        return -1;
+    const QString text = toPlainText();
+    const QChar c = text[at];
+    static const QString open = QStringLiteral("([{"), close = QStringLiteral(")]}");
+    const bool forward = open.contains(c);
+    const QChar partner = forward ? close[open.indexOf(c)] : open[close.indexOf(c)];
+    int depth = 0;
+    for (int i = at; i >= 0 && i < text.size(); i += forward ? 1 : -1) {
+        if (text[i] == c)
+            ++depth;
+        else if (text[i] == partner && --depth == 0)
+            return i;
+    }
+    return -1;
+}
+
+void CodeEditor::setUsageRanges(const QList<QPair<int, int>>& ranges)
+{
+    usageRanges = ranges;
+    updateSelections();
+}
+
+void CodeEditor::setFindRanges(const QList<QPair<int, int>>& ranges)
+{
+    findRanges = ranges;
+    updateSelections();
+}
+
 bool CodeEditor::event(QEvent* e)
 {
     if (e->type() == QEvent::ShortcutOverride) {
@@ -208,7 +291,8 @@ bool CodeEditor::event(QEvent* e)
         if (key == QKeySequence::Undo || key == QKeySequence::Redo ||
             ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
              (key->modifiers() & Qt::ControlModifier)) ||
-            (key->key() == Qt::Key_Slash && (key->modifiers() & Qt::ControlModifier))) {
+            (key->key() == Qt::Key_Slash && (key->modifiers() & Qt::ControlModifier)) ||
+            key == QKeySequence::Find) {
             e->accept();
             return true;
         }
@@ -319,6 +403,10 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
     }
     if (e->key() == Qt::Key_Slash && ctrl) {
         toggleComment();
+        return;
+    }
+    if (e == QKeySequence::Find) {
+        emit findRequested();
         return;
     }
     if (e->key() == Qt::Key_Backtab) {

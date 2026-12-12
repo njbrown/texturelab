@@ -610,3 +610,11 @@ QPushButton[size="small"] {
 }
 #ShaderEditorColumns::handle { width: 2px; }
 #ShaderEditorSplitter::handle { height: 2px; }
+
+/* Shader editor find and replace bar */
+#ShaderFindBar {
+    background: {{bg.panel}};
+    border-bottom: 1px solid {{border.subtle}};
+}
+#ShaderFindBar QLineEdit[noMatch="true"] { border: 1px solid {{diag.error}}; }
+#ShaderFindCount { color: {{text.secondary}}; }
