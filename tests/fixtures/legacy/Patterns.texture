@@ -1,0 +1,136 @@
+{
+    "connections": [
+        {
+            "leftNodeId": "2bad702d-ee21-4727-b297-64e5f2c65e41",
+            "rightNodeId": "b6b98a67-4ee1-4bc2-ac40-cfe9dab0dd9f",
+            "rightNodeInput": "image"
+        },
+        {
+            "leftNodeId": "b6b98a67-4ee1-4bc2-ac40-cfe9dab0dd9f",
+            "rightNodeId": "4a1097d8-734b-4831-99ff-ab9b08df1894",
+            "rightNodeInput": "image"
+        },
+        {
+            "leftNodeId": "660394c7-0154-4796-afeb-d5a61849c6fd",
+            "rightNodeId": "d79a90b7-37be-4ecc-ae4f-2e6b4a7a2860",
+            "rightNodeInput": "image"
+        }
+    ],
+    "editor": {
+        "textureChannels": {}
+    },
+    "export": {
+        "destination": "",
+        "filePattern": "${project}_${name}"
+    },
+    "nodes": [
+        {
+            "exportName": "",
+            "id": "2bad702d-ee21-4727-b297-64e5f2c65e41",
+            "properties": {
+                "angle": 0,
+                "gradient": 0.019999999552965164,
+                "radius": 0.5389999747276306,
+                "sides": 6
+            },
+            "randomSeed": 0,
+            "typeName": "polygon"
+        },
+        {
+            "exportName": "",
+            "id": "4a1097d8-734b-4831-99ff-ab9b08df1894",
+            "properties": {
+                "blendType": 0,
+                "columns": 8,
+                "intensityRand": 0,
+                "offset": 0.5,
+                "offset_axis": 0,
+                "offset_interval": 2,
+                "posRand": 0,
+                "rot": 0,
+                "rotRand": 0,
+                "rows": 8,
+                "scale": 1.2879999876022339,
+                "scaleRand": 0,
+                "sizeMode": 0,
+                "vector_influence": 1
+            },
+            "randomSeed": 0,
+            "typeName": "tilesampler"
+        },
+        {
+            "exportName": "",
+            "id": "660394c7-0154-4796-afeb-d5a61849c6fd",
+            "properties": {
+                "brickHeight": 0.902999997138977,
+                "brickWidth": 0.9570000171661377,
+                "columns": 5,
+                "heightBalance": 1,
+                "heightMax": 1,
+                "heightMin": 0,
+                "heightVariance": 0,
+                "offset": 0.5,
+                "rows": 15
+            },
+            "randomSeed": 0,
+            "typeName": "brickgenerator"
+        },
+        {
+            "exportName": "",
+            "id": "b6b98a67-4ee1-4bc2-ac40-cfe9dab0dd9f",
+            "properties": {
+                "clamp": true,
+                "rot": 90,
+                "scale": 2,
+                "scaleX": 0.9960000514984131,
+                "scaleY": 0.8559999465942383,
+                "translateX": 0,
+                "translateY": 0
+            },
+            "randomSeed": 0,
+            "typeName": "transform2d"
+        },
+        {
+            "exportName": "",
+            "id": "d79a90b7-37be-4ecc-ae4f-2e6b4a7a2860",
+            "properties": {
+                "clamp": false,
+                "rot": 45.29999923706055,
+                "scale": 1,
+                "scaleX": 1,
+                "scaleY": 1,
+                "translateX": 0,
+                "translateY": 0
+            },
+            "randomSeed": 0,
+            "typeName": "transform2d"
+        }
+    ],
+    "scene": {
+        "comments": [],
+        "frames": [],
+        "nodes": {
+            "2bad702d-ee21-4727-b297-64e5f2c65e41": {
+                "x": -523.2933959960938,
+                "y": 376.87066650390625
+            },
+            "4a1097d8-734b-4831-99ff-ab9b08df1894": {
+                "x": -182.3148193359375,
+                "y": 368.7886047363281
+            },
+            "660394c7-0154-4796-afeb-d5a61849c6fd": {
+                "x": -165.60000610351562,
+                "y": 33.12000274658203
+            },
+            "b6b98a67-4ee1-4bc2-ac40-cfe9dab0dd9f": {
+                "x": -372.4537048339844,
+                "y": 371.6435241699219
+            },
+            "d79a90b7-37be-4ecc-ae4f-2e6b4a7a2860": {
+                "x": 57.2511100769043,
+                "y": 34.33444595336914
+            }
+        }
+    },
+    "libraryVersion": "v3"
+}

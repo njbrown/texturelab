@@ -1018,9 +1018,10 @@ void MainWindow::openProjectFromPath(const QString& filePath)
         skippedTypes.removeDuplicates();
         QMessageBox::warning(
             dialogParent(), "Open Texture",
-            QString("Some nodes in this texture couldn't be loaded and were "
-                    "left out:\n\n%1\n\nSaving will remove them from the "
-                    "file. Use Save As to keep the original.")
+            QString("Some nodes in this texture aren't supported by this "
+                    "version of TextureLab:\n\n%1\n\nThey aren't shown or "
+                    "rendered, but they're kept: saving writes them back "
+                    "into the file unchanged.")
                 .arg(skippedTypes.join(", ")));
     }
 

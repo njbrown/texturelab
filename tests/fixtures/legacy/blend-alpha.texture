@@ -1,0 +1,125 @@
+{
+    "connections": [
+        {
+            "leftNodeId": "6a0e4764-70d1-468a-8d3b-82590abc7fc3",
+            "rightNodeId": "2a86d055-6090-4cc5-95f7-b010492bf0cb",
+            "rightNodeInput": "color"
+        },
+        {
+            "leftNodeId": "62a8ff77-be01-4d37-8d37-a27e97f760d1",
+            "rightNodeId": "119ffe47-7508-4b75-a33c-0a2dc9f17d1b",
+            "rightNodeInput": "image"
+        },
+        {
+            "leftNodeId": "119ffe47-7508-4b75-a33c-0a2dc9f17d1b",
+            "rightNodeId": "6a0e4764-70d1-468a-8d3b-82590abc7fc3",
+            "rightNodeInput": "colorB"
+        },
+        {
+            "leftNodeId": "d9b7e38b-ee73-48f2-a121-d74677deb0f1",
+            "rightNodeId": "6a0e4764-70d1-468a-8d3b-82590abc7fc3",
+            "rightNodeInput": "colorA"
+        }
+    ],
+    "editor": {
+        "textureChannels": {
+        }
+    },
+    "export": {
+        "destination": "",
+        "filePattern": "${project}_${name}"
+    },
+    "nodes": [
+        {
+            "exportName": "",
+            "id": "119ffe47-7508-4b75-a33c-0a2dc9f17d1b",
+            "properties": {
+                "clamp": true,
+                "rot": 64.08000183105469,
+                "scale": 1,
+                "scaleX": 1,
+                "scaleY": 1,
+                "translateX": 0,
+                "translateY": 0
+            },
+            "randomSeed": 0,
+            "typeName": "transform2d"
+        },
+        {
+            "exportName": "",
+            "id": "2a86d055-6090-4cc5-95f7-b010492bf0cb",
+            "properties": {
+                "in_max": 1,
+                "in_min": 0,
+                "out_max": 0.7929999828338623,
+                "out_min": 0
+            },
+            "randomSeed": 0,
+            "typeName": "maprange"
+        },
+        {
+            "exportName": "",
+            "id": "62a8ff77-be01-4d37-8d37-a27e97f760d1",
+            "properties": {
+                "bottomRadius": 0,
+                "gradient": 0,
+                "length": 0.6,
+                "radius": 0.2,
+                "topRadius": 0
+            },
+            "randomSeed": 0,
+            "typeName": "capsule"
+        },
+        {
+            "exportName": "",
+            "id": "6a0e4764-70d1-468a-8d3b-82590abc7fc3",
+            "properties": {
+                "opacity": 1,
+                "type": 0
+            },
+            "randomSeed": 0,
+            "typeName": "blend"
+        },
+        {
+            "exportName": "",
+            "id": "d9b7e38b-ee73-48f2-a121-d74677deb0f1",
+            "properties": {
+                "bottomRadius": 0,
+                "gradient": 0,
+                "length": 0.6,
+                "radius": 0.2,
+                "topRadius": 0
+            },
+            "randomSeed": 0,
+            "typeName": "capsule"
+        }
+    ],
+    "scene": {
+        "comments": [
+        ],
+        "frames": [
+        ],
+        "nodes": {
+            "119ffe47-7508-4b75-a33c-0a2dc9f17d1b": {
+                "x": -21,
+                "y": 83
+            },
+            "2a86d055-6090-4cc5-95f7-b010492bf0cb": {
+                "x": 332,
+                "y": -7
+            },
+            "62a8ff77-be01-4d37-8d37-a27e97f760d1": {
+                "x": -166,
+                "y": 145
+            },
+            "6a0e4764-70d1-468a-8d3b-82590abc7fc3": {
+                "x": 161,
+                "y": -5
+            },
+            "d9b7e38b-ee73-48f2-a121-d74677deb0f1": {
+                "x": -119,
+                "y": -94
+            }
+        }
+    }
+}
