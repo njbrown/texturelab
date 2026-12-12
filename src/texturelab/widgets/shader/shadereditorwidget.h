@@ -64,6 +64,7 @@ private:
     void refreshHeader();
     void refreshDeclarations();
     void fitProblems(bool expanded);
+    void fitInterfacePane();
     void onShaderChanged(const TextureProjectPtr& shader, bool interfaceChanged);
 
     TextureDocumentPtr document;

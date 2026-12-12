@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QEvent>
 #include <QStyle>
@@ -154,10 +155,10 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     interfaceScroll->setMinimumWidth(240);
     interfacePanel = new ShaderInterfaceWidget(interfaceScroll);
     interfaceScroll->setWidget(interfacePanel);
-    // Never narrower than the form (plus the scroll bar), or its right edge
-    // and padding would be cut off.
+    // Sized and padded to fit its form (fitInterfacePane).
     this->interfaceScroll = interfaceScroll;
     interfacePanel->installEventFilter(this);
+    interfaceScroll->verticalScrollBar()->installEventFilter(this);
     columns->addWidget(interfaceScroll);
     columns->setStretchFactor(0, 1);
     columns->setStretchFactor(1, 0);
@@ -193,12 +194,31 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
 
 bool ShaderEditorWidget::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == interfacePanel && event->type() == QEvent::LayoutRequest) {
-        const int bar = interfaceScroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-        interfaceScroll->setMinimumWidth(
-            qMax(240, interfacePanel->minimumSizeHint().width() + bar + 2));
-    }
+    const auto type = event->type();
+    if ((watched == interfacePanel && type == QEvent::LayoutRequest) ||
+        (watched == interfaceScroll->verticalScrollBar() &&
+         (type == QEvent::Show || type == QEvent::Hide)))
+        fitInterfacePane();
     return QWidget::eventFilter(watched, event);
+}
+
+void ShaderEditorWidget::fitInterfacePane()
+{
+    // The same gap either side of the fields: on the right the scroll bar,
+    // when it shows, is part of it.
+    constexpr int kPadding = 12;
+    auto* bar = interfaceScroll->verticalScrollBar();
+    const int barWidth = interfaceScroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const int right = bar->isVisible() ? qMax(2, kPadding - barWidth) : kPadding;
+    if (auto* layout = interfacePanel->layout()) {
+        const QMargins m = layout->contentsMargins();
+        if (m.right() != right || m.left() != kPadding)
+            layout->setContentsMargins(kPadding, m.top(), right, m.bottom());
+    }
+    // Never narrower than the form (and the scroll bar), or its right edge
+    // would be cut off.
+    interfaceScroll->setMinimumWidth(
+        qMax(240, interfacePanel->minimumSizeHint().width() + barWidth + 2));
 }
 
 void ShaderEditorWidget::setDocument(const TextureDocumentPtr& doc, QUndoStack* undoStack)
