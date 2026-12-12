@@ -23,16 +23,18 @@ LayoutManager::LayoutManager(ads::CDockManager* dockManager, QObject* parent)
     connect(resetAction, &QAction::triggered, this, &LayoutManager::resetCurrent);
 }
 
-void LayoutManager::addLayout(const QString& id, const QString& title)
+void LayoutManager::addLayout(const QString& id, const QString& title, int shortcutNumber,
+                              std::function<void()> arrange)
 {
     Layout layout;
     layout.id = id;
     layout.title = title;
+    layout.arrange = std::move(arrange);
     layout.action = new QAction(title + " Layout", this);
     layout.action->setCheckable(true);
     layout.action->setData(id);
     layout.action->setShortcut(QKeySequence(
-        QString("Ctrl+%1").arg(layouts.size() + 1)));
+        QString("Ctrl+%1").arg(shortcutNumber > 0 ? shortcutNumber : layouts.size() + 1)));
     // Window-wide, so it works whichever panel has focus.
     layout.action->setShortcutContext(Qt::ApplicationShortcut);
     actionGroup->addAction(layout.action);
@@ -71,8 +73,20 @@ void LayoutManager::captureDefaultsAndRestore()
     // The docks as setupDocks() arranged them are the current layout's
     // default. (Later layouts arrange their docks in code and capture theirs
     // the same way when registered with an arrangement.)
-    if (auto* layout = find(current))
+    QByteArray startState;
+    if (auto* layout = find(current)) {
         layout->defaultState = dockManager->saveState(kStateVersion);
+        startState = layout->defaultState;
+    }
+    // The other layouts arrange the same docks their way; record that, then
+    // put the startup arrangement back.
+    for (auto& layout : layouts) {
+        if (layout.id == current || !layout.arrange)
+            continue;
+        layout.arrange();
+        layout.defaultState = dockManager->saveState(kStateVersion);
+        dockManager->restoreState(startState, kStateVersion);
+    }
 
     QSettings settings;
     settings.beginGroup(kSettingsGroup);

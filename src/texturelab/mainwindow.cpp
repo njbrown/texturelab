@@ -54,6 +54,7 @@
 #include "widgets/exportdialog.h"
 #include "widgets/graphwidget.h"
 #include "widgets/projectpanel.h"
+#include "widgets/scenepanel.h"
 #include "undo/documentcommands.h"
 #include "widgets/librarywidget.h"
 #include "widgets/properties/propertieswidget.h"
@@ -133,10 +134,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) {
         if (!now || !projectPanel || !undoStack)
             return;
-        if (projectPanel->isAncestorOf(now))
-            undoGroup->setActiveStack(documentStack);
-        else if (this->isAncestorOf(now))
-            undoGroup->setActiveStack(undoStack);
+        // The texture's history in the panels that edit it; everywhere else
+        // in the window (Project and Scene panels, the 3D view, Properties
+        // showing a scene item) the document's.
+        if (!this->isAncestorOf(now))
+            return;
+        const bool textureEdit =
+            graphWidget->isAncestorOf(now) || graphWidget == now ||
+            view2DWidget->isAncestorOf(now) || variablesWidget->isAncestorOf(now) ||
+            libraryWidget->isAncestorOf(now) ||
+            (propWidget->isAncestorOf(now) && !propWidget->isShowingScene());
+        undoGroup->setActiveStack(textureEdit ? undoStack : documentStack);
     });
 
     this->setupToolbar();
@@ -225,6 +233,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     // Presentation layouts register here as they land (spec §B4.2, §C5).
     layouts = new LayoutManager(dockManager, this);
     layouts->addLayout("graph", "Graph");
+    // Ctrl+3: Ctrl+2 is kept for the Shader layout (M4).
+    layouts->addLayout("presentation", "Presentation", 3,
+                       [this]() { arrangePresentationLayout(); });
+    connect(layouts, &LayoutManager::layoutChanged, this, [this](const QString& id) {
+        // The user presenting, not the saved layout coming back at startup.
+        if (id == QLatin1String("presentation") && scenePanel && layoutsRestored)
+            scenePanel->ensurePresentationScene();
+    });
     toolBar->insertWidget(exportButtonAction, layouts->createSwitcher(toolBar));
 
     // After the docks: the Edit menu reuses the graph's clipboard actions.
@@ -371,15 +387,27 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     //     renderer->testRendering();
 }
 
+TextureProjectPtr MainWindow::sceneTexture() const
+{
+    if (document && document->activeScene && !document->activeScene->texture.isEmpty())
+        if (auto t = document->textureById(document->activeScene->texture))
+            return t;
+    return project;
+}
+
 void MainWindow::passTextureChannelsToViewer3D()
 {
     auto viewer = this->view3DWidget->viewer;
     viewer->clearTextures();
+    const auto texture = sceneTexture();
+    boundSceneTexture = texture;
+    if (!texture)
+        return;
 
-    for (auto channel : this->project->textureChannels.keys()) {
-        auto nodeId = this->project->textureChannels[channel];
+    for (auto channel : texture->textureChannels.keys()) {
+        auto nodeId = texture->textureChannels[channel];
 
-        auto node = this->project->getNodeById(nodeId);
+        auto node = texture->getNodeById(nodeId);
         if (!node)
             continue;
 
@@ -545,7 +573,10 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
     // Update view3D textures when a node's texture is updated
     connect(renderer, &TextureRenderer::thumbnailGenerated,
             [this](const QString& nodeId, GLuint texId, const QPixmap&) {
-                if (!this->project)
+                // Renders are of the texture being edited; node ids repeat
+                // across textures (a duplicate), so only follow them when
+                // the 3D view shows that texture.
+                if (!this->project || sceneTexture() != this->project)
                     return;
 
                 auto viewer = this->view3DWidget->viewer;
@@ -613,8 +644,24 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
                     renderer->update();
             });
 
+    // The 3D view shows the active scene; follow its edits and undos.
+    connect(d, &TextureDocument::sceneChanged, this, [this](const ScenePtr& scene) {
+        if (scene == document->activeScene)
+            applySceneToViewer();
+        propWidget->sceneChanged(scene);
+        updateWindowTitle();
+    });
+    connect(d, &TextureDocument::activeSceneChanged, this, [this]() {
+        applySceneToViewer();
+        if (propWidget->isShowingScene())
+            propWidget->clearSelection();
+    });
+
     projectPanel->setDocument(doc);
+    scenePanel->setDocument(doc, documentStack);
+    boundSceneTexture.reset();
     setActiveTexture(doc->entryTexture());
+    applySceneToViewer();
     documentStack->setClean();
     updateWindowTitle();
 }
@@ -937,6 +984,50 @@ void MainWindow::setupDocks()
     dockManager->addDockWidgetTabToArea(projectDock, libraryArea);
     libraryArea->setCurrentDockWidget(libraryDock);
     connectProjectPanel();
+
+    // The active presentation scene (spec §C5.2), tabbed with them too.
+    scenePanel = new ScenePanel();
+    sceneDock = dockManager->createDockWidget("Scene");
+    sceneDock->setWidget(scenePanel);
+    dockManager->addDockWidgetTabToArea(sceneDock, libraryArea);
+    libraryArea->setCurrentDockWidget(libraryDock);
+    connect(scenePanel, &ScenePanel::itemSelected, this,
+            [this](SceneItemKind kind, const QString& id) {
+                if (!document)
+                    return;
+                propWidget->setSceneItem(document, document->activeScene, kind, id,
+                                         documentStack);
+                propertiesDock->setAsCurrentTab();
+                undoGroup->setActiveStack(documentStack);
+            });
+
+    auto* viewer = view3DWidget->viewer;
+    // Orbiting, panning and zooming move the scene's camera. Not an undo
+    // step, and not a change worth asking to save for.
+    connect(viewer, &Viewer3D::cameraChanged, this, [this, viewer]() {
+        if (!document || !document->activeScene)
+            return;
+        const auto c = viewer->camera();
+        auto& camera = document->activeScene->camera;
+        camera.yaw = c.yaw;
+        camera.pitch = c.pitch;
+        camera.distance = c.distance;
+        camera.target = c.target;
+    });
+    // Turning the environment is an edit (one step per drag).
+    connect(viewer, &Viewer3D::environmentRotated, this, [this](float rotation) {
+        if (!document || !document->activeScene)
+            return;
+        const auto scene = document->activeScene;
+        PresentationScene after = *scene;
+        after.environmentRotation = std::remainder(rotation, 360.0f);
+        documentStack->push(new SceneEditCommand(document, scene, *scene, after,
+                                                 "Rotate Environment",
+                                                 scene->id + "envRotation"));
+    });
+    connect(view3DWidget, &View3DWidget::presentRequested, this,
+            [this]() { layouts->switchTo("presentation"); });
+
     setWidgetRatiosInArea(leftArea, {0.5f, 0.5f});
     setWidgetRatiosInArea(rightArea, {0.5f, 0.5f});
 
@@ -1888,6 +1979,7 @@ void MainWindow::showEvent(QShowEvent* event)
     if (!layouts->isReady())
         QTimer::singleShot(0, this, [this]() {
             layouts->captureDefaultsAndRestore();
+            layoutsRestored = true;
         });
 }
 
@@ -2153,4 +2245,71 @@ void MainWindow::exportImage(const QString& assetId)
         !file.commit())
         QMessageBox::warning(this, "Export Image",
                              QString("Could not write:\n%1\n\n%2").arg(path, file.errorString()));
+}
+
+void MainWindow::applySceneToViewer()
+{
+    if (!document || !document->activeScene)
+        return;
+    const PresentationScene& scene = *document->activeScene;
+    auto* viewer = view3DWidget->viewer;
+
+    viewer->setViewSettings(scene.view);
+    const auto* env = PresentationScene::findEnvironment(scene.environment);
+    if (!env)
+        env = PresentationScene::findEnvironment(PresentationScene().environment);
+    if (env)
+        viewer->loadEnvironment(env->resourcePath, scene.environmentRotation);
+    const auto* mesh = PresentationScene::findMesh(scene.mesh);
+    viewer->setModel(mesh ? mesh->modelType : QStringLiteral("sphere"));
+    viewer->setModelVisible(scene.objectVisible);
+    viewer->setHeightScale(scene.heightScale);
+
+    QList<ViewLight> lights;
+    for (const auto& l : scene.lights) {
+        if (!l.visible)
+            continue;
+        ViewLight v;
+        v.type = l.type == SceneLight::Type::Point ? ViewLight::Type::Point
+                                                   : ViewLight::Type::Directional;
+        v.direction = l.direction;
+        v.position = l.position;
+        v.color = l.color;
+        v.intensity = l.intensity;
+        v.range = l.range;
+        lights.append(v);
+    }
+    viewer->setLights(lights);
+
+    // Set quietly: the camera signal is for the user moving it.
+    {
+        QSignalBlocker block(viewer);
+        viewer->setCamera({scene.camera.yaw, scene.camera.pitch, scene.camera.distance,
+                           scene.camera.target, scene.camera.fov});
+    }
+
+    if (boundSceneTexture != sceneTexture())
+        passTextureChannelsToViewer3D();
+    view3DWidget->reRender();
+}
+
+void MainWindow::arrangePresentationLayout()
+{
+    // Centre: the 3D view. Left: Scene over Project. Right: Properties.
+    // The graph, 2D view, Library and Variables are closed (Window ›
+    // Panels brings them back).
+    auto dock = [this](const QString& title) { return dockManager->findDockWidget(title); };
+    for (const QString& title : {"Graph", "2D View", "Library", "Variables"})
+        if (auto* d = dock(title))
+            d->toggleView(false);
+
+    auto* view3d = dock("3D View");
+    auto* centre = dockManager->addDockWidget(ads::CenterDockWidgetArea, view3d);
+    auto* left = dockManager->addDockWidget(ads::LeftDockWidgetArea, sceneDock, centre);
+    dockManager->addDockWidget(ads::BottomDockWidgetArea, projectDock, left);
+    auto* right = dockManager->addDockWidget(ads::RightDockWidgetArea, propertiesDock, centre);
+    for (auto* d : {view3d, sceneDock, projectDock, propertiesDock})
+        d->toggleView(true);
+    setWidgetRatiosInArea(centre, {1.0f / 5, 3.0f / 5, 1.0f / 5});
+    Q_UNUSED(right);
 }

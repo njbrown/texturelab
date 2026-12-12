@@ -2,6 +2,18 @@
 
 #include <QColor>
 #include <QString>
+#include <QVector3D>
+
+// A punctual light, as the PBR shader takes it (KHR_lights_punctual).
+struct ViewLight {
+    enum class Type { Directional = 0, Point = 1 };
+    Type type = Type::Directional;
+    QVector3D direction = {0, -1, 0}; // directional: the way it travels
+    QVector3D position;               // point
+    QVector3D color = {1, 1, 1};      // linear
+    float intensity = 1.0f;
+    float range = 0.0f; // point: 0 is unlimited
+};
 
 // How the 3D view looks: background, environment and post settings (spec
 // §C3 "environment" and "post"). Plain data; Viewer3D renders whatever it's

@@ -21,6 +21,8 @@
 
 namespace tlab {
 
+const char* const kScenesFeature = "presentationScenes";
+
 QStringList knownFeatures()
 {
     return {};
@@ -296,13 +298,41 @@ ReadResult readPackage(const QByteArray& bytes)
         pkg.sourceAssetNames.insert(id, path);
     }
 
+    // Presentation scenes (spec §C3). Optional: one that can't be read is
+    // left out rather than failing the file, since scenes never change what
+    // the textures render.
+    QSet<QString> sceneIds;
+    for (const auto& item : manifest.value("scenes").toArray()) {
+        QJsonObject entry = item.toObject();
+        const QString id = entry.value("id").toString();
+        if (!isValidTextureId(id) || sceneIds.contains(id))
+            continue;
+        const auto bytes = entryBytes(entry.value("path").toString());
+        if (!bytes)
+            continue;
+        const auto sceneDoc = QJsonDocument::fromJson(*bytes, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !sceneDoc.isObject())
+            continue;
+        auto scene = ScenePtr::create(PresentationScene::fromJson(sceneDoc.object()));
+        scene->id = id;
+        scene->name = entry.value("name").toString(scene->name);
+        entry.remove("id");
+        entry.remove("name");
+        entry.remove("path");
+        scene->manifestEntry = entry;
+        sceneIds.insert(id);
+        r.scenes.append(scene);
+    }
+    r.activeSceneId = manifest.value("activeScene").toString();
+
     if (const auto thumb = entryBytes(QStringLiteral("thumbnail.png"));
         thumb && AssetStore::sniffImageMime(*thumb) == QLatin1String("image/png"))
         pkg.thumbnail = *thumb;
 
     static const QSet<QString> written = {
         "format", "formatVersion", "appVersion", "maxLibraryVersion",
-        "requiredFeatures", "entryTexture", "textures", "assets", "export"};
+        "requiredFeatures", "entryTexture", "textures", "assets", "export",
+        "scenes", "activeScene"};
     for (auto it = manifest.begin(); it != manifest.end(); ++it)
         if (!written.contains(it.key()))
             pkg.manifestExtra.insert(it.key(), it.value());
@@ -501,6 +531,36 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     manifest.insert("assets", assets);
     manifest.insert("export", exportSettings);
 
+    // Presentation scenes: an optional feature (§A4.1), so a reader that
+    // doesn't know them still opens the file.
+    QList<QPair<QString, QByteArray>> sceneFiles;
+    QJsonArray sceneEntries;
+    for (const auto& scene : document.savedScenes()) {
+        const QString name = scene->id + QStringLiteral(".scene.json");
+        QJsonObject json = scene->toJson();
+        json.remove("name"); // the manifest's
+        sceneFiles.append({name, QJsonDocument(json).toJson(QJsonDocument::Indented)});
+        QJsonObject entry = scene->manifestEntry;
+        entry.insert("id", scene->id);
+        entry.insert("name", scene->name);
+        entry.insert("path", name);
+        sceneEntries.append(entry);
+    }
+    QJsonArray optional;
+    for (const auto& f : manifest.value("optionalFeatures").toArray())
+        if (f.toString() != QLatin1String(kScenesFeature))
+            optional.append(f);
+    if (!sceneEntries.isEmpty()) {
+        optional.append(QLatin1String(kScenesFeature));
+        manifest.insert("scenes", sceneEntries);
+        if (document.activeScene && !document.activeScene->implicit)
+            manifest.insert("activeScene", document.activeScene->id);
+    }
+    if (optional.isEmpty())
+        manifest.remove("optionalFeatures");
+    else
+        manifest.insert("optionalFeatures", optional);
+
     const QByteArray manifestBytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
 
     // The zip.
@@ -518,6 +578,8 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     add(QStringLiteral("mimetype"), QByteArray(kMimeType), false);
     add(QStringLiteral("manifest.json"), manifestBytes, true);
     for (const auto& [name, bytes] : graphs)
+        add(name, bytes, true);
+    for (const auto& [name, bytes] : sceneFiles)
         add(name, bytes, true);
     result.thumbnail = thumbnailPng.isEmpty() ? pkg.thumbnail : thumbnailPng;
     if (!result.thumbnail.isEmpty())

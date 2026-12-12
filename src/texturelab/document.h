@@ -10,6 +10,7 @@
 
 #include "models.h"
 #include "package/packagestate.h"
+#include "scene.h"
 
 #include <QObject>
 #include <QSet>
@@ -108,7 +109,36 @@ public:
     // Emits assetRefsChanged once per call.
     void setRefs(const QList<AssetRefSite>& sites, const QStringList& refs);
 
+    // --- presentation scenes (spec §C3) --------------------------------
+
+    // In Scene picker order. Never empty once ensureScene() has run: a
+    // document without scenes gets an implicit Preview, saved only once
+    // it's edited.
+    QList<ScenePtr> scenes;
+    // What the 3D view shows.
+    ScenePtr activeScene;
+
+    // Adds the implicit Preview when there are no scenes, makes ids unique
+    // and points activeScene at one of them.
+    void ensureScene();
+    ScenePtr sceneById(const QString& id) const;
+    QString uniqueSceneName(const QString& base, const ScenePtr& except = {}) const;
+    // A new "scn_…" id no scene has.
+    QString newSceneId() const;
+    // The scenes a save writes: all but an unedited implicit Preview.
+    QList<ScenePtr> savedScenes() const;
+
+    // Edits; each emits its signal. Undo commands call these.
+    void insertScene(int index, const ScenePtr& scene);
+    void removeScene(const ScenePtr& scene);
+    // Replaces what `scene` holds (its id stays).
+    void setSceneData(const ScenePtr& scene, const PresentationScene& data);
+    void setActiveScene(const ScenePtr& scene);
+
 signals:
+    void scenesChanged();
+    void sceneChanged(const ScenePtr& scene);
+    void activeSceneChanged();
     void texturesChanged();
     void textureAdded(const TextureProjectPtr& texture);
     void textureRemoved(const TextureProjectPtr& texture);

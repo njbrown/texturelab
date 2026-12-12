@@ -187,3 +187,91 @@ void RemoveAssetsCommand::undo()
     restoreEntries();
     emit doc->assetsChanged();
 }
+
+// --- presentation scenes ----------------------------------------------------
+
+SceneEditCommand::SceneEditCommand(TextureDocumentPtr doc, ScenePtr scene,
+                                   PresentationScene before, PresentationScene after,
+                                   const QString& text, const QString& mergeKey)
+    : doc(std::move(doc)), scene(std::move(scene)), before(std::move(before)),
+      after(std::move(after)), mergeKey(mergeKey)
+{
+    this->after.implicit = false;
+    setText(text);
+}
+
+// Orbiting isn't an edit: unless this one changed the camera, keep the
+// camera where the user has since moved it.
+static PresentationScene keepCamera(PresentationScene data, const PresentationScene& before,
+                                    const PresentationScene& after,
+                                    const PresentationScene& current)
+{
+    if (before.camera == after.camera)
+        data.camera = current.camera;
+    return data;
+}
+
+void SceneEditCommand::redo() { doc->setSceneData(scene, keepCamera(after, before, after, *scene)); }
+
+void SceneEditCommand::undo()
+{
+    doc->setSceneData(scene, keepCamera(before, before, after, *scene));
+}
+
+bool SceneEditCommand::mergeWith(const QUndoCommand* other)
+{
+    auto* o = dynamic_cast<const SceneEditCommand*>(other);
+    if (!o || o->scene != scene || o->mergeKey != mergeKey || mergeKey.isEmpty())
+        return false;
+    after = o->after;
+    // Dragged back to where it started (or a cancelled colour pick).
+    if (after == before)
+        setObsolete(true);
+    return true;
+}
+
+AddSceneCommand::AddSceneCommand(TextureDocumentPtr doc, ScenePtr scene, int index,
+                                 const QString& text)
+    : doc(std::move(doc)), scene(std::move(scene)), index(index)
+{
+    setText(text);
+}
+
+void AddSceneCommand::redo()
+{
+    previousActive = doc->activeScene;
+    doc->insertScene(index, scene);
+    doc->setActiveScene(scene);
+}
+
+void AddSceneCommand::undo()
+{
+    doc->setActiveScene(previousActive);
+    doc->removeScene(scene);
+}
+
+RemoveSceneCommand::RemoveSceneCommand(TextureDocumentPtr doc, ScenePtr scene)
+    : doc(std::move(doc)), scene(std::move(scene))
+{
+    setText(QStringLiteral("Delete Scene"));
+}
+
+void RemoveSceneCommand::redo()
+{
+    index = doc->scenes.indexOf(scene);
+    wasActive = doc->activeScene == scene;
+    const bool last = doc->scenes.size() == 1;
+    doc->removeScene(scene);
+    placeholder = last ? doc->scenes.value(0) : ScenePtr();
+}
+
+void RemoveSceneCommand::undo()
+{
+    if (placeholder)
+        doc->scenes.removeOne(placeholder);
+    doc->insertScene(index, scene);
+    if (wasActive || !doc->scenes.contains(doc->activeScene)) {
+        doc->activeScene.clear();
+        doc->setActiveScene(scene);
+    }
+}

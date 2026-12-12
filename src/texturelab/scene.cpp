@@ -1,0 +1,426 @@
+#include "scene.h"
+
+#include <QQuaternion>
+#include <QtMath>
+#include <cmath>
+
+namespace {
+
+QJsonArray vec3(const QVector3D& v)
+{
+    return QJsonArray{double(v.x()), double(v.y()), double(v.z())};
+}
+
+// Positions computed from angles: rounded, so reading and writing a scene
+// gives back the same numbers.
+QJsonArray roundedVec3(const QVector3D& v)
+{
+    auto r = [](float x) { return std::round(double(x) * 1e4) / 1e4; };
+    return QJsonArray{r(v.x()), r(v.y()), r(v.z())};
+}
+
+QVector3D toVec3(const QJsonValue& value, const QVector3D& fallback)
+{
+    const QJsonArray a = value.toArray();
+    if (a.size() != 3)
+        return fallback;
+    return QVector3D(float(a[0].toDouble()), float(a[1].toDouble()), float(a[2].toDouble()));
+}
+
+// Background colours are display (sRGB) values, 0..1: they're composited
+// after tonemapping, so what's picked is what's rendered.
+QJsonArray color3(const QColor& c)
+{
+    return QJsonArray{c.redF(), c.greenF(), c.blueF()};
+}
+
+QColor toColor(const QJsonValue& value, const QColor& fallback)
+{
+    const QJsonArray a = value.toArray();
+    if (a.size() != 3)
+        return fallback;
+    QColor c;
+    c.setRgbF(qBound(0.0f, float(a[0].toDouble()), 1.0f),
+              qBound(0.0f, float(a[1].toDouble()), 1.0f),
+              qBound(0.0f, float(a[2].toDouble()), 1.0f));
+    return c;
+}
+
+const char* backgroundName(ViewSettings::Background b)
+{
+    switch (b) {
+    case ViewSettings::Background::Hdri:
+        return "hdri";
+    case ViewSettings::Background::Blurred:
+        return "blurred";
+    case ViewSettings::Background::Color:
+        return "color";
+    case ViewSettings::Background::Gradient:
+        return "gradient";
+    case ViewSettings::Background::Transparent:
+        return "transparent";
+    }
+    return "hdri";
+}
+
+ViewSettings::Background backgroundFromName(const QString& name, ViewSettings::Background fallback)
+{
+    using B = ViewSettings::Background;
+    for (B b : {B::Hdri, B::Blurred, B::Color, B::Gradient, B::Transparent})
+        if (name == QLatin1String(backgroundName(b)))
+            return b;
+    return fallback;
+}
+
+const char* tonemapperName(ViewSettings::Tonemapper t)
+{
+    switch (t) {
+    case ViewSettings::Tonemapper::Aces:
+        return "aces";
+    case ViewSettings::Tonemapper::Neutral:
+        return "neutral";
+    case ViewSettings::Tonemapper::None:
+        return "none";
+    }
+    return "aces";
+}
+
+ViewSettings::Tonemapper tonemapperFromName(const QString& name, ViewSettings::Tonemapper fallback)
+{
+    using T = ViewSettings::Tonemapper;
+    for (T t : {T::Aces, T::Neutral, T::None})
+        if (name == QLatin1String(tonemapperName(t)))
+            return t;
+    return fallback;
+}
+
+float number(const QJsonObject& o, const char* key, float fallback)
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    return v.isDouble() ? float(v.toDouble()) : fallback;
+}
+
+} // namespace
+
+// --- lights -----------------------------------------------------------------
+
+float SceneLight::azimuth() const
+{
+    const QVector3D from = -direction.normalized();
+    return qRadiansToDegrees(std::atan2(-from.x(), -from.z()));
+}
+
+float SceneLight::elevation() const
+{
+    const QVector3D from = -direction.normalized();
+    return qRadiansToDegrees(std::asin(qBound(-1.0f, from.y(), 1.0f)));
+}
+
+void SceneLight::setAngles(float azimuthDegrees, float elevationDegrees)
+{
+    const float az = qDegreesToRadians(azimuthDegrees);
+    const float el = qDegreesToRadians(elevationDegrees);
+    // From the default camera at -Z looking at the origin, right is -X.
+    const QVector3D from(-std::sin(az) * std::cos(el), std::sin(el),
+                         -std::cos(az) * std::cos(el));
+    direction = -from;
+}
+
+QJsonObject SceneLight::toJson() const
+{
+    QJsonObject o = extra;
+    o.insert("id", id);
+    o.insert("name", name);
+    o.insert("type", type == Type::Point ? "point" : "directional");
+    o.insert("color", vec3(color));
+    o.insert("intensity", double(intensity));
+    if (type == Type::Directional) {
+        o.insert("direction", vec3(direction));
+        o.remove("position");
+        o.remove("range");
+    }
+    else {
+        o.insert("position", vec3(position));
+        o.insert("range", double(range));
+        o.remove("direction");
+    }
+    o.insert("visible", visible);
+    return o;
+}
+
+SceneLight SceneLight::fromJson(const QJsonObject& json)
+{
+    SceneLight l;
+    l.extra = json;
+    l.id = json.value("id").toString();
+    l.name = json.value("name").toString(QStringLiteral("Light"));
+    l.type = json.value("type").toString() == QLatin1String("point") ? Type::Point
+                                                                     : Type::Directional;
+    l.color = toVec3(json.value("color"), l.color);
+    l.intensity = number(json, "intensity", l.intensity);
+    l.direction = toVec3(json.value("direction"), l.direction);
+    if (l.direction.isNull())
+        l.direction = QVector3D(0, -1, 0);
+    l.position = toVec3(json.value("position"), l.position);
+    l.range = number(json, "range", l.range);
+    l.visible = json.value("visible").toBool(true);
+    return l;
+}
+
+bool SceneLight::operator==(const SceneLight& o) const { return toJson() == o.toJson(); }
+
+// --- camera -----------------------------------------------------------------
+
+QVector3D SceneCamera::position() const
+{
+    // As Viewer3D builds its view: (0, 0, -distance) turned by pitch, then yaw.
+    const auto rotation = QQuaternion::fromEulerAngles(pitch, yaw, 0);
+    return target + rotation.rotatedVector(QVector3D(0, 0, -distance));
+}
+
+void SceneCamera::lookFrom(const QVector3D& eye)
+{
+    const QVector3D d = eye - target;
+    distance = qMax(0.01f, d.length());
+    const QVector3D n = d / distance;
+    pitch = qRadiansToDegrees(std::asin(qBound(-1.0f, n.y(), 1.0f)));
+    yaw = qRadiansToDegrees(std::atan2(-n.x(), -n.z()));
+}
+
+bool SceneCamera::operator==(const SceneCamera& o) const
+{
+    return yaw == o.yaw && pitch == o.pitch && distance == o.distance &&
+           target == o.target && fov == o.fov;
+}
+
+// --- scene ------------------------------------------------------------------
+
+QJsonObject PresentationScene::toJson() const
+{
+    QJsonObject o = extra;
+    o.insert("version", 1);
+    o.insert("name", name);
+
+    // The object, as the first of "objects".
+    QJsonObject object = objectExtra;
+    object.insert("id", objectId);
+    object.insert("name", objectName);
+    object.insert("mesh", mesh);
+    QJsonObject material = object.value("material").toObject();
+    material.insert("texture", texture.isEmpty() ? QJsonValue() : QJsonValue(texture));
+    material.insert("heightScale", double(heightScale));
+    object.insert("material", material);
+    object.insert("visible", objectVisible);
+    QJsonArray objects{object};
+    for (const auto& more : moreObjects)
+        objects.append(more);
+    o.insert("objects", objects);
+
+    QJsonArray lightArray;
+    for (const auto& l : lights)
+        lightArray.append(l.toJson());
+    o.insert("lights", lightArray);
+
+    QJsonObject env = o.value("environment").toObject();
+    env.insert("source", environment);
+    env.insert("rotation", double(environmentRotation));
+    env.insert("intensity", double(view.environmentIntensity));
+    env.insert("lighting", view.environmentLighting);
+    QJsonObject bg = env.value("background").toObject();
+    bg.insert("mode", backgroundName(view.background));
+    bg.insert("blur", double(view.backgroundBlur));
+    bg.insert("color", color3(view.backgroundColor));
+    bg.insert("gradient", QJsonArray{color3(view.gradientTop), color3(view.gradientBottom)});
+    env.insert("background", bg);
+    o.insert("environment", env);
+
+    QJsonObject cameraJson = o.value("camera").toObject();
+    QJsonArray cameras = cameraJson.value("cameras").toArray();
+    QJsonObject cam = cameras.isEmpty() ? QJsonObject() : cameras.first().toObject();
+    if (!cam.contains("id"))
+        cam.insert("id", QStringLiteral("c1"));
+    if (!cam.contains("name"))
+        cam.insert("name", QStringLiteral("Default"));
+    cam.insert("position", roundedVec3(camera.position()));
+    cam.insert("target", vec3(camera.target));
+    cam.insert("fov", double(camera.fov));
+    if (cameras.isEmpty())
+        cameras.append(cam);
+    else
+        cameras[0] = cam;
+    cameraJson.insert("active", cam.value("id"));
+    cameraJson.insert("cameras", cameras);
+    o.insert("camera", cameraJson);
+
+    QJsonObject post = o.value("post").toObject();
+    post.insert("tonemapper", tonemapperName(view.tonemapper));
+    post.insert("exposure", double(view.exposure));
+    o.insert("post", post);
+
+    QJsonObject render = o.value("render").toObject();
+    render.insert("supersampling", supersampling);
+    render.insert("msaa", view.msaaSamples);
+    o.insert("render", render);
+    return o;
+}
+
+PresentationScene PresentationScene::fromJson(const QJsonObject& json)
+{
+    PresentationScene s;
+    s.extra = json;
+    s.name = json.value("name").toString(QStringLiteral("Scene"));
+
+    const QJsonArray objects = json.value("objects").toArray();
+    if (!objects.isEmpty()) {
+        const QJsonObject object = objects.first().toObject();
+        s.objectExtra = object;
+        s.objectId = object.value("id").toString(s.objectId);
+        s.objectName = object.value("name").toString(s.objectName);
+        s.mesh = object.value("mesh").toString(s.mesh);
+        const QJsonObject material = object.value("material").toObject();
+        s.texture = material.value("texture").toString();
+        s.heightScale = number(material, "heightScale", s.heightScale);
+        s.objectVisible = object.value("visible").toBool(true);
+        for (int i = 1; i < objects.size(); ++i)
+            s.moreObjects.append(objects[i]);
+    }
+
+    for (const auto& l : json.value("lights").toArray())
+        s.lights.append(SceneLight::fromJson(l.toObject()));
+
+    const QJsonObject env = json.value("environment").toObject();
+    s.environment = env.value("source").toString(s.environment);
+    s.environmentRotation = number(env, "rotation", s.environmentRotation);
+    s.view.environmentIntensity = number(env, "intensity", s.view.environmentIntensity);
+    s.view.environmentLighting = env.value("lighting").toBool(true);
+    const QJsonObject bg = env.value("background").toObject();
+    s.view.background = backgroundFromName(bg.value("mode").toString(), s.view.background);
+    s.view.backgroundBlur = number(bg, "blur", s.view.backgroundBlur);
+    s.view.backgroundColor = toColor(bg.value("color"), s.view.backgroundColor);
+    const QJsonArray gradient = bg.value("gradient").toArray();
+    if (gradient.size() == 2) {
+        s.view.gradientTop = toColor(gradient[0], s.view.gradientTop);
+        s.view.gradientBottom = toColor(gradient[1], s.view.gradientBottom);
+    }
+
+    const QJsonObject cameraJson = json.value("camera").toObject();
+    const QJsonArray cameras = cameraJson.value("cameras").toArray();
+    if (!cameras.isEmpty()) {
+        const QJsonObject cam = cameras.first().toObject();
+        s.camera.target = toVec3(cam.value("target"), s.camera.target);
+        s.camera.fov = qBound(5.0f, number(cam, "fov", s.camera.fov), 120.0f);
+        if (cam.contains("position"))
+            s.camera.lookFrom(toVec3(cam.value("position"), s.camera.position()));
+    }
+
+    const QJsonObject post = json.value("post").toObject();
+    s.view.tonemapper = tonemapperFromName(post.value("tonemapper").toString(), s.view.tonemapper);
+    s.view.exposure = number(post, "exposure", s.view.exposure);
+
+    const QJsonObject render = json.value("render").toObject();
+    s.supersampling = qBound(1, render.value("supersampling").toInt(s.supersampling), 4);
+    s.view.msaaSamples = qBound(0, render.value("msaa").toInt(s.view.msaaSamples), 16);
+    return s;
+}
+
+bool PresentationScene::operator==(const PresentationScene& o) const
+{
+    return id == o.id && implicit == o.implicit && toJson() == o.toJson();
+}
+
+PresentationScene PresentationScene::preview()
+{
+    PresentationScene s;
+    s.name = QStringLiteral("Preview");
+    s.implicit = true;
+    return s;
+}
+
+PresentationScene PresentationScene::defaultStudio()
+{
+    PresentationScene s;
+    s.name = QStringLiteral("Studio");
+    s.view.background = ViewSettings::Background::Blurred;
+    s.view.backgroundBlur = 0.4f;
+    s.view.environmentIntensity = 0.6f;
+    s.camera.fov = 35.0f;
+    s.camera.distance = 11.0f;
+    s.camera.pitch = 12.0f;
+    s.camera.yaw = -20.0f;
+
+    SceneLight key;
+    key.id = QStringLiteral("l1");
+    key.name = QStringLiteral("Key");
+    key.color = QVector3D(1.0f, 0.95f, 0.88f);
+    key.intensity = 2.2f;
+    key.setAngles(-40.0f, 40.0f);
+
+    SceneLight fill;
+    fill.id = QStringLiteral("l2");
+    fill.name = QStringLiteral("Fill");
+    fill.color = QVector3D(0.8f, 0.88f, 1.0f);
+    fill.intensity = 0.6f;
+    fill.setAngles(55.0f, 15.0f);
+
+    SceneLight rim;
+    rim.id = QStringLiteral("l3");
+    rim.name = QStringLiteral("Rim");
+    rim.intensity = 1.6f;
+    rim.setAngles(160.0f, 30.0f);
+
+    s.lights = {key, fill, rim};
+    return s;
+}
+
+const QList<BuiltinEnvironment>& PresentationScene::builtinEnvironments()
+{
+    // Rotations: see View3DWidget's history; each turns the sky's bright
+    // arc behind and to the left of the default camera, as a key light.
+    static const QList<BuiltinEnvironment> list = {
+        {"builtin:docklands_01", "Docklands 01", ":env/docklands_01_1k.hdr", -100.0f},
+        {"builtin:golden_bay", "Golden Bay", ":env/golden_bay_1k.hdr", -85.0f},
+        {"builtin:little_paris_eiffel_tower", "Little Paris Eiffel Tower",
+         ":env/little_paris_eiffel_tower_1k.hdr", -95.0f},
+        {"builtin:sepulchral_chapel_basement", "Sepulchral Chapel Basement",
+         ":env/sepulchral_chapel_basement_1k.hdr", 25.0f},
+        {"builtin:st_peters_square_night", "St Peters Square Night",
+         ":env/st_peters_square_night_1k.hdr", -95.0f},
+        {"builtin:stadium_01", "Stadium 01", ":env/stadium_01_1k.hdr", -120.0f},
+        {"builtin:studio_kontrast_03", "Studio Kontrast 03", ":env/studio_kontrast_03_1k.hdr",
+         100.0f},
+        {"builtin:sunny_rose_garden", "Sunny Rose Garden", ":env/sunny_rose_garden_1k.hdr",
+         -95.0f},
+        {"builtin:university_workshop", "University Workshop",
+         ":env/university_workshop_1k.hdr", 140.0f},
+        {"builtin:winter_river", "Winter River", ":env/winter_river_1k.hdr", -100.0f}};
+    return list;
+}
+
+const BuiltinEnvironment* PresentationScene::findEnvironment(const QString& id)
+{
+    for (const auto& env : builtinEnvironments())
+        if (env.id == id)
+            return &env;
+    return nullptr;
+}
+
+const QList<BuiltinMesh>& PresentationScene::builtinMeshes()
+{
+    static const QList<BuiltinMesh> list = {
+        {"builtin:sphere", "Sphere", "sphere"},
+        {"builtin:cube", "Cube", "cube"},
+        {"builtin:cylinder", "Cylinder", "cylinder"},
+        {"builtin:cubesphere", "CubeSphere", "cubesphere"},
+        {"builtin:plane_xy", "Plane (XY)", "plane_xy"},
+        {"builtin:plane_yz", "Plane (YZ)", "plane_yz"},
+        {"builtin:plane_xz", "Plane (XZ)", "plane_xz"}};
+    return list;
+}
+
+const BuiltinMesh* PresentationScene::findMesh(const QString& id)
+{
+    for (const auto& mesh : builtinMeshes())
+        if (mesh.id == id)
+            return &mesh;
+    return nullptr;
+}

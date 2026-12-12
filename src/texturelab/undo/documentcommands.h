@@ -133,3 +133,56 @@ private:
     QList<AssetRefSite> sites;
     QStringList oldRefs;
 };
+
+// --- presentation scenes ----------------------------------------------------
+
+// Any change to a scene, as before/after snapshots (a scene is small).
+// Consecutive edits of the same scene with the same `mergeKey` merge, so a
+// slider drag is one step. Editing the implicit Preview makes it a real,
+// saved scene; undo makes it implicit again.
+class SceneEditCommand : public QUndoCommand {
+public:
+    SceneEditCommand(TextureDocumentPtr doc, ScenePtr scene, PresentationScene before,
+                     PresentationScene after, const QString& text,
+                     const QString& mergeKey = QString());
+    void redo() override;
+    void undo() override;
+    int id() const override { return mergeKey.isEmpty() ? -1 : 0x5ce1; }
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    TextureDocumentPtr doc;
+    ScenePtr scene;
+    PresentationScene before, after;
+    QString mergeKey;
+};
+
+// Adds a scene and makes it the active one; undo restores the previous one.
+class AddSceneCommand : public QUndoCommand {
+public:
+    AddSceneCommand(TextureDocumentPtr doc, ScenePtr scene, int index,
+                    const QString& text = QStringLiteral("Add Scene"));
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    ScenePtr scene;
+    ScenePtr previousActive;
+    int index;
+};
+
+class RemoveSceneCommand : public QUndoCommand {
+public:
+    RemoveSceneCommand(TextureDocumentPtr doc, ScenePtr scene);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    ScenePtr scene;
+    int index = 0;
+    bool wasActive = false;
+    // The Preview put in place of the last scene, removed again by undo.
+    ScenePtr placeholder;
+};

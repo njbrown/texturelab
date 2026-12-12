@@ -7,7 +7,10 @@
 
 #include <QFile>
 #include <QImage>
+#include <QKeyEvent>
 #include <QMouseEvent>
+#include <QtMath>
+#include <cmath>
 #include <QOpenGLBuffer>
 #include <QOpenGLContext>
 #include <QOpenGLDebugLogger>
@@ -141,10 +144,18 @@ void Viewer3D::initializeGL()
 
     renderer = new Renderer();
     renderer->init(this->gl);
-    if (!defaultEnvPath.isEmpty())
-        renderer->loadEnvironment(defaultEnvPath, defaultEnvRotation);
-    else
-        renderer->loadEnvironment(kFallbackEnvPath, kFallbackEnvRotation);
+    renderer->lights = pendingLights;
+    // A model picked before the first paint.
+    if (currentModelType != QLatin1String("sphere")) {
+        const QString type = currentModelType;
+        currentModelType.clear();
+        doneCurrent();
+        setModel(type);
+        makeCurrent();
+    }
+    loadedEnvPath = defaultEnvPath.isEmpty() ? QString(kFallbackEnvPath) : defaultEnvPath;
+    renderer->loadEnvironment(loadedEnvPath,
+                              defaultEnvPath.isEmpty() ? kFallbackEnvRotation : defaultEnvRotation);
 }
 
 void Viewer3D::setDefaultEnvironment(const QString path, float rotation)
@@ -186,7 +197,10 @@ bool Viewer3D::ensureTargets(Targets& targets, const QSize& size)
 QMatrix4x4 Viewer3D::projectionFor(const QSize& size) const
 {
     QMatrix4x4 proj;
-    proj.perspective(45.0f, size.width() / float(qMax(1, size.height())), 1.0f, 1000.0f);
+    // Near and far follow the distance, so zooming in doesn't clip.
+    const float nearPlane = qMax(0.01f, (zoom - meshRadius * 2.0f) * 0.5f);
+    proj.perspective(fov, size.width() / float(qMax(1, size.height())), qMin(nearPlane, 1.0f),
+                     zoom * 20.0f + 1000.0f);
     return proj;
 }
 
@@ -229,7 +243,7 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
     }
     gl->glEnable(GL_CULL_FACE);
 
-    if (gltfMesh) {
+    if (gltfMesh && meshVisible) {
         gl->glCullFace(GL_FRONT);
         renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix, viewMatrix, proj);
 
@@ -349,25 +363,91 @@ void Viewer3D::mouseMoveEvent(QMouseEvent* e)
         if (renderer) {
             renderer->setEnvironmentRotation(renderer->envRotation +
                                              diff.x() * dragSpeed);
-            this->repaint();
+            emit environmentRotated(renderer->envRotation);
+            this->update();
         }
         return;
     }
 
     if (leftMouseDown) {
         yaw += -diff.x() * dragSpeed;
-        pitch += diff.y() * dragSpeed;
-
-        this->repaint();
+        pitch = qBound(-89.0f, pitch + diff.y() * dragSpeed, 89.0f);
+        emit cameraChanged();
+        this->update();
+    }
+    else if (middleMouseDown) {
+        // Pan: move the target in the view plane, as far as the pointer
+        // moved at the target's depth.
+        const float perPixel =
+            2.0f * zoom * std::tan(qDegreesToRadians(fov) / 2.0f) / qMax(1, height());
+        const auto rotation = QQuaternion::fromEulerAngles(pitch, yaw, 0);
+        const QVector3D right = rotation.rotatedVector(QVector3D(-1, 0, 0));
+        const QVector3D up = rotation.rotatedVector(QVector3D(0, 1, 0));
+        center += (-right * diff.x() + up * diff.y()) * perPixel;
+        emit cameraChanged();
+        this->update();
     }
 }
 
 void Viewer3D::wheelEvent(QWheelEvent* e)
 {
-    auto dir = e->angleDelta().y() > 0 ? -1 : 1;
-    zoom += dir * zoomSpeed;
+    // Proportional, so it feels the same near and far; clamped so the
+    // camera can't pass through the model or lose it.
+    const float steps = e->angleDelta().y() / 120.0f;
+    zoom = qBound(meshRadius * 1.1f, zoom * std::pow(0.9f, steps), meshRadius * 40.0f);
+    emit cameraChanged();
+    this->update();
+}
 
-    this->repaint();
+void Viewer3D::keyPressEvent(QKeyEvent* e)
+{
+    if (e->key() == Qt::Key_F && e->modifiers() == Qt::NoModifier) {
+        frameModel();
+        return;
+    }
+    QOpenGLWidget::keyPressEvent(e);
+}
+
+Viewer3D::Camera Viewer3D::camera() const
+{
+    return {yaw, pitch, zoom, center, fov};
+}
+
+void Viewer3D::setCamera(const Camera& camera)
+{
+    yaw = camera.yaw;
+    pitch = qBound(-89.0f, camera.pitch, 89.0f);
+    zoom = qMax(0.01f, camera.distance);
+    center = camera.target;
+    fov = qBound(5.0f, camera.fov, 120.0f);
+    update();
+}
+
+void Viewer3D::frameModel()
+{
+    center = QVector3D(0, 0, 0);
+    // Fit the bounding sphere, with a little room.
+    zoom = meshRadius / std::sin(qDegreesToRadians(fov) / 2.0f) * 1.1f;
+    emit cameraChanged();
+    update();
+}
+
+void Viewer3D::setLights(const QList<ViewLight>& lights)
+{
+    if (!renderer) {
+        pendingLights = lights;
+        return;
+    }
+    if (lights.size() != renderer->lights.size())
+        material->needsUpdate = true;
+    renderer->lights = lights;
+    update();
+}
+
+void Viewer3D::setModelVisible(bool visible)
+{
+    meshVisible = visible;
+    update();
 }
 
 void Viewer3D::buildView()
@@ -642,11 +722,17 @@ void Viewer3D::resetCamera()
     yaw = 0;
     pitch = 0;
     center = QVector3D(0, 0, 0);
-    this->repaint();
+    emit cameraChanged();
+    this->update();
 }
 
 void Viewer3D::loadEnvironment(const QString path, float rotation)
 {
+    // Filtering an environment takes a while: only when it changes.
+    if (renderer && path == loadedEnvPath) {
+        setEnvironmentRotation(rotation);
+        return;
+    }
     if (!renderer) {
         // Not initialised yet: initializeGL loads the default instead.
         setDefaultEnvironment(path, rotation);
@@ -655,20 +741,40 @@ void Viewer3D::loadEnvironment(const QString path, float rotation)
     // IBL filtering issues GL calls; they must hit this widget's context.
     makeCurrent();
     renderer->loadEnvironment(path, rotation);
+    loadedEnvPath = path;
     doneCurrent();
     this->update();
 }
 
 void Viewer3D::setEnvironmentRotation(float rotation)
 {
+    if (!renderer)
+        defaultEnvRotation = rotation;
     if (renderer) {
         renderer->setEnvironmentRotation(rotation);
-        this->repaint();
+        this->update();
     }
 }
 
-void Viewer3D::setModel(const QString& modelType)
+void Viewer3D::setModel(const QString& requested)
 {
+    const QString modelType = requested.isEmpty() ? QStringLiteral("sphere") : requested;
+    if (modelType == currentModelType)
+        return;
+    currentModelType = modelType;
+    // Bounding radii, for framing and the zoom range.
+    if (modelType.startsWith("plane"))
+        meshRadius = 2.83f;
+    else if (modelType == "cube")
+        meshRadius = 1.74f;
+    else if (modelType == "cylinder")
+        meshRadius = 1.42f;
+    else
+        meshRadius = 2.0f;
+    // Before the first paint: initializeGL builds it.
+    if (!renderer)
+        return;
+
     // Bind OpenGL context
     makeCurrent();
 
@@ -716,5 +822,5 @@ void Viewer3D::setModel(const QString& modelType)
     // Release OpenGL context
     doneCurrent();
 
-    this->repaint();
+    this->update();
 }

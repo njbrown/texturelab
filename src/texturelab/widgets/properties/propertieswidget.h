@@ -15,6 +15,10 @@ typedef QSharedPointer<TextureProject> TextureProjectPtr;
 typedef QSharedPointer<TextureNode> TextureNodePtr;
 typedef QSharedPointer<Comment> CommentPtr;
 typedef QSharedPointer<Frame> FramePtr;
+class TextureDocument;
+struct PresentationScene;
+typedef QSharedPointer<TextureDocument> TextureDocumentPtr;
+typedef QSharedPointer<PresentationScene> ScenePtr;
 
 namespace nodegraph { class Scene; }
 typedef QSharedPointer<nodegraph::Scene> NgScenePtr;
@@ -26,7 +30,10 @@ class TextureRenderer;
 
 enum class TextureChannel : int;
 
-enum class PropertyDisplayMode { None, Node, Frame, Comment };
+enum class PropertyDisplayMode { None, Node, Frame, Comment, Scene };
+
+// What the Scene panel can select (spec §C5.2).
+enum class SceneItemKind { Camera, Environment, Post, Light, Object };
 
 class PropertiesWidget : public QWidget {
 
@@ -44,6 +51,14 @@ class PropertiesWidget : public QWidget {
     TextureNodePtr selectedNode;
     FramePtr selectedFrame;
     CommentPtr selectedComment;
+
+    // The scene item shown (displayMode Scene).
+    TextureDocumentPtr sceneDocument;
+    ScenePtr shownScene;
+    SceneItemKind shownSceneItem = SceneItemKind::Camera;
+    QString shownSceneItemId;
+    QUndoStack* sceneStack = nullptr;
+    bool pushingSceneEdit = false;
 
     // base props
     EnumProp* textureChannelProp;
@@ -63,6 +78,15 @@ public:
     void setSelectedFrame(const FramePtr& frame);
     void setSelectedComment(const CommentPtr& comment);
     void clearSelection();
+
+    // Shows a scene item's settings; edits go on `stack` (the document's)
+    // as SceneEditCommands. `itemId` is the light's id for a light.
+    void setSceneItem(const TextureDocumentPtr& document, const ScenePtr& scene,
+                      SceneItemKind item, const QString& itemId, QUndoStack* stack);
+    // After the scene changed: rebuilds a shown scene item, unless the
+    // change came from this panel (a slider being dragged stays put).
+    void sceneChanged(const ScenePtr& scene);
+    bool isShowingScene() const { return displayMode == PropertyDisplayMode::Scene; }
 
     // Rebuilds the panel for the current selection, re-resolving it by id.
     // Called after undo/redo, which change values (and can replace the node

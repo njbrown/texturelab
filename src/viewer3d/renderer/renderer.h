@@ -106,7 +106,9 @@ public:
     QOpenGLShaderProgram* backgroundShader = nullptr;
     // One post program per tonemapper, built on first use.
     std::map<int, QOpenGLShaderProgram*> postShaders;
-    bool usePunctualLights = true; // Toggle punctual lighting (Three.js style)
+    // Punctual lights. The shader is built for their count, so changing the
+    // count needs Material::needsUpdate (Viewer3D::setLights does that).
+    QList<ViewLight> lights;
 
     // Yaw applied to the environment about the up axis, in degrees. Several
     // HDRIs face their darkest quarter at the default camera, so each sky

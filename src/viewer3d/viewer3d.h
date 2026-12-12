@@ -76,15 +76,22 @@ class Viewer3D : public QOpenGLWidget {
     // QVector3D m_eye;
     // QVector3D m_target = {0, 0, -1};
 
-    // trackball params
+    // orbit camera: around `center`, `zoom` away
     float zoom = 7;
-    float zoomSpeed = 0.3f;
     QPoint prevPos;
     QVector3D center = {0, 0, 0};
     QVector3D camPos = {0, 0, 0};
     float yaw = 0;
     float pitch = 0;
+    float fov = 45.0f;
     float dragSpeed = 0.25f;
+    // The current mesh's bounding radius, for framing and the zoom range.
+    float meshRadius = 2.0f;
+    bool meshVisible = true;
+    // Lights set before the renderer exists (first paint).
+    QList<ViewLight> pendingLights;
+    QString currentModelType = QStringLiteral("sphere");
+    QString loadedEnvPath;
 
     bool leftMouseDown = false;
     bool middleMouseDown = false;
@@ -105,6 +112,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
+    void keyPressEvent(QKeyEvent* e) override;
 
     void buildView();
     QMatrix4x4 projectionFor(const QSize& size) const;
@@ -154,6 +162,21 @@ public:
 
     void clearTextures();
     void resetCamera();
+
+    // The orbit camera: yaw and pitch in degrees around `target`, at
+    // `distance`, with a vertical field of view in degrees.
+    struct Camera {
+        float yaw = 0, pitch = 0, distance = 7;
+        QVector3D target;
+        float fov = 45;
+    };
+    Camera camera() const;
+    void setCamera(const Camera& camera);
+    // Centres the mesh and fits it in view (F).
+    void frameModel();
+
+    void setLights(const QList<ViewLight>& lights);
+    void setModelVisible(bool visible);
     // rotation is a yaw in degrees about the up axis, used to turn the lit
     // side of the HDRI towards the camera.
     void loadEnvironment(const QString path, float rotation = 0.0f);
@@ -162,4 +185,10 @@ public:
 
     // sets env to use on load
     void setDefaultEnvironment(const QString path, float rotation = 0.0f);
+
+signals:
+    // The user orbited, panned, zoomed or framed.
+    void cameraChanged();
+    // The user turned the environment (Ctrl/Shift + right drag); degrees.
+    void environmentRotated(float rotation);
 };

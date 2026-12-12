@@ -8,6 +8,8 @@
 class QToolBar;
 class Viewer3D;
 class View3DWidget : public QMainWindow {
+    Q_OBJECT
+
 public:
     View3DWidget();
     Viewer3D* viewer;
@@ -25,6 +27,10 @@ public:
 
     // The file name Save suggests, without extension. Set by the host.
     std::function<QString()> suggestedFileName;
+
+signals:
+    // ⤢ Present: open the Presentation layout.
+    void presentRequested();
 
 private:
     QToolBar* toolbar = nullptr;

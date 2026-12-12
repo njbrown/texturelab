@@ -143,10 +143,9 @@ void Renderer::updateMaterial(Material* material)
     // flags << "HAS_EMISSIVE_MAP 1";
     flags << "MATERIAL_METALLICROUGHNESS 1"; // MR mode
 
-    // Enable punctual lighting (matches Three.js) - toggleable
-    if (this->usePunctualLights) {
+    if (!lights.isEmpty()) {
         flags << "USE_PUNCTUAL 1";
-        flags << "LIGHT_COUNT 3";
+        flags << QString("LIGHT_COUNT %1").arg(lights.size());
     }
 
     // blending
@@ -437,42 +436,21 @@ void Renderer::renderGltfMesh(Mesh* mesh, Material* material,
     shader->setUniformValue("u_EnvRotation", envRotationMatrix());
     shader->setUniformValue("u_EnvIntensity", envIntensity);
 
-    // Setup punctual lights (matches Three.js setupLighting) - conditional
-    if (this->usePunctualLights) {
-        // Three.js uses brightness = 2 multiplier
-        // Back light: 0.225 * 2 = 0.45 at (2.6, 1, 3)
-        shader->setUniformValue("u_Lights[0].direction", QVector3D(0, 0, 0));
-        shader->setUniformValue("u_Lights[0].range", -1.0f); // unlimited
-        shader->setUniformValue("u_Lights[0].color",
-                                QVector3D(1, 1, 1)); // white
-        shader->setUniformValue("u_Lights[0].intensity", 0.45f);
-        shader->setUniformValue("u_Lights[0].position",
-                                QVector3D(2.6f, 1.0f, 3.0f));
-        shader->setUniformValue("u_Lights[0].innerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[0].outerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[0].type", 0); // Directional
-
-        // Key light: 0.375 * 2 = 0.75 at (-2, -1, 0)
-        shader->setUniformValue("u_Lights[1].direction", QVector3D(0, 0, 0));
-        shader->setUniformValue("u_Lights[1].range", -1.0f);
-        shader->setUniformValue("u_Lights[1].color", QVector3D(1, 1, 1));
-        shader->setUniformValue("u_Lights[1].intensity", 0.75f);
-        shader->setUniformValue("u_Lights[1].position",
-                                QVector3D(-2.0f, -1.0f, 0.0f));
-        shader->setUniformValue("u_Lights[1].innerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[1].outerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[1].type", 0);
-
-        // Fill light: 0.75 * 2 = 1.5 at (3, 3, 2)
-        shader->setUniformValue("u_Lights[2].direction", QVector3D(0, 0, 0));
-        shader->setUniformValue("u_Lights[2].range", -1.0f);
-        shader->setUniformValue("u_Lights[2].color", QVector3D(1, 1, 1));
-        shader->setUniformValue("u_Lights[2].intensity", 1.5f);
-        shader->setUniformValue("u_Lights[2].position",
-                                QVector3D(3.0f, 3.0f, 2.0f));
-        shader->setUniformValue("u_Lights[2].innerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[2].outerConeCos", 0.0f);
-        shader->setUniformValue("u_Lights[2].type", 0);
+    for (int i = 0; i < lights.size(); ++i) {
+        const ViewLight& light = lights[i];
+        const QString n = QString("u_Lights[%1].").arg(i);
+        auto set = [&](const char* field, const auto& value) {
+            shader->setUniformValue((n + field).toLatin1().constData(), value);
+        };
+        set("direction", light.direction.normalized());
+        // The shader's "unlimited" is a negative range.
+        set("range", light.range > 0.0f ? light.range : -1.0f);
+        set("color", light.color);
+        set("intensity", light.intensity);
+        set("position", light.position);
+        set("innerConeCos", 0.0f);
+        set("outerConeCos", 0.0f);
+        set("type", int(light.type));
     }
 
     // render mesh
