@@ -22,6 +22,9 @@ public:
     void redo() override;
     void undo() override;
 
+    // The id the node gets, fixed when the command is made.
+    QString nodeId() const { return _nodeId; }
+
 private:
     TextureProjectPtr _project;
     nodegraph::ScenePtr _scene;

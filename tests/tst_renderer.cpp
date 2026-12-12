@@ -8,8 +8,14 @@
 #include "graphics/texturerenderer.h"
 #include "models.h"
 #include "project.h"
+#include "libraries/library.h"
+#include "package/assetstore.h"
+#include "props.h"
+#include "undo/documentcommands.h"
+#include <QUndoStack>
 #include "rendersync.h"
 
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
@@ -50,6 +56,10 @@ private slots:
     void rendersAFile();
     void retiresProgramsUntilTheRenderCompletes();
     void publishesAFenceAfterEachRender();
+    void switchingTexturesKeepsRenders();
+    void removedTextureIsFreed();
+    void rendersAnImageAsset();
+    void clearingAndRestoringAnImageRendersTheSame();
 };
 
 void TestRenderer::initTestCase()
@@ -153,6 +163,128 @@ void TestRenderer::publishesAFenceAfterEachRender()
     }
     // The renderer clears it when it goes (project switch).
     QVERIFY(!rendersync::latest());
+}
+
+// Spec M2 gate: "switching textures keeps renders". One renderer serves the
+// whole document; going back to a texture shows its results without
+// rendering anything again.
+void TestRenderer::switchingTexturesKeepsRenders()
+{
+    auto copper = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    auto sand = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Sand.texture");
+    QVERIFY(copper && sand);
+    for (const auto& t : {copper, sand})
+        t->textureWidth = t->textureHeight = 128;
+    TextureRenderer renderer;
+    renderer.setTextures({copper, sand});
+
+    renderer.setProject(copper);
+    QVERIFY(renderToCompletion(renderer));
+    auto albedo = copper->getNodeById(copper->textureChannels[TextureChannel::Albedo]);
+    const QImage before = renderer.readNodeImage(albedo);
+    QHash<QString, QOpenGLFramebufferObject*> textures;
+    for (const auto& n : copper->nodes)
+        textures.insert(n->id, n->texture);
+
+    renderer.setProject(sand);
+    QVERIFY(renderToCompletion(renderer));
+
+    // Back to copper: complete straight away, same textures, same pixels.
+    QSignalSpy progress(&renderer, &TextureRenderer::renderProgress);
+    renderer.setProject(copper);
+    renderer.update();
+    QVERIFY(renderer.isRenderComplete());
+    QVERIFY(!renderer.isRenderInFlight());
+    QCOMPARE(progress.count(), 0);
+    for (const auto& n : copper->nodes)
+        QCOMPARE(n->texture, textures.value(n->id));
+    QCOMPARE(renderer.readNodeImage(albedo), before);
+
+    // An edit there renders again.
+    albedo->isDirty = true;
+    QVERIFY(renderToCompletion(renderer));
+}
+
+void TestRenderer::removedTextureIsFreed()
+{
+    auto copper = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    auto sand = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Sand.texture");
+    QVERIFY(copper && sand);
+    for (const auto& t : {copper, sand})
+        t->textureWidth = t->textureHeight = 64;
+    TextureRenderer renderer;
+    renderer.setTextures({copper, sand});
+    renderer.setProject(sand);
+    QVERIFY(renderToCompletion(renderer));
+    renderer.setProject(copper);
+    QVERIFY(renderToCompletion(renderer));
+
+    // Sand deleted from the document: its nodes' textures go on the next
+    // update, copper's stay.
+    renderer.setTextures({copper});
+    QVERIFY(renderToCompletion(renderer));
+    for (const auto& n : sand->nodes)
+        QVERIFY(!n->texture);
+    for (const auto& n : copper->nodes)
+        QVERIFY(n->texture);
+}
+
+// An image node showing an asset, its image set after the node was first
+// queued (what dropping an image from the Project panel does).
+void TestRenderer::rendersAnImageAsset()
+{
+    // 16 bits per channel, as a scan or an ImageMagick gradient often is.
+    // Uploaded as 8-bit until the 16-bit path (spec §A7.6, phase 5).
+    QImage source(32, 32, QImage::Format_RGBA64);
+    source.fill(QColor(255, 128, 0));
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    QVERIFY(source.save(&buffer, "PNG"));
+    const QString id = AssetStore::instance().addImageBytes(png);
+    QVERIFY(!id.isEmpty());
+    QCOMPARE(AssetStore::instance().info(id).bitDepth, 16);
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 64;
+    auto node = project->library->createNode("image");
+    project->addNode(node);
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    renderer.update(); // queued with no image yet
+    node->props["image"]->setValue(AssetStore::refForId(id));
+    project->markNodeAsDirty(node);
+    QVERIFY(renderToCompletion(renderer));
+    const QColor c = renderer.readNodeImage(node).pixelColor(32, 32);
+    QVERIFY2(c.red() > 240 && c.green() > 100 && c.green() < 160 && c.blue() < 20,
+             qPrintable(c.name(QColor::HexArgb)));
+}
+
+// Delete an image with "Delete and Clear Uses", then undo: the texture
+// renders exactly as before.
+void TestRenderer::clearingAndRestoringAnImageRendersTheSame()
+{
+    auto doc = Project::loadDocumentFile(QStringLiteral(TEXTURELAB_FIXTURES_DIR) +
+                                         "/legacy/images.texture");
+    QVERIFY(doc);
+    auto t = doc->entryTexture();
+    t->textureWidth = t->textureHeight = 64;
+    TextureRenderer renderer;
+    renderer.setTextures(doc->textures);
+    renderer.setProject(t);
+    QVERIFY(renderToCompletion(renderer));
+    QMap<QString, QImage> before;
+    for (const auto& n : t->nodes)
+        before.insert(n->id, renderer.readNodeImage(n));
+
+    const QStringList ids = doc->assetIds();
+    QVERIFY(!ids.isEmpty());
+    QUndoStack stack;
+    stack.push(new RemoveAssetsCommand(doc, ids, "Delete Images"));
+    QVERIFY(renderToCompletion(renderer));
+    stack.undo();
+    QVERIFY(renderToCompletion(renderer));
+    for (const auto& n : t->nodes)
+        QVERIFY2(renderer.readNodeImage(n) == before.value(n->id), qPrintable(n->typeName));
 }
 
 int main(int argc, char** argv)

@@ -1,0 +1,417 @@
+// Multi-texture documents (spec Part A phase 2, milestone M2): the document
+// model, its undoable commands, the Project panel's asset operations, saving
+// N textures, and export names.
+
+#include "document.h"
+#include "exportnames.h"
+#include "libraries/library.h"
+#include "models.h"
+#include "package/assetstore.h"
+#include "package/tlab.h"
+#include "project.h"
+#include "props.h"
+#include "undo/documentcommands.h"
+
+#include <QBuffer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QUndoStack>
+#include <QtTest>
+
+namespace {
+
+QByteArray png(int w, int h, QColor color)
+{
+    QImage image(w, h, QImage::Format_RGBA8888);
+    image.fill(color);
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return bytes;
+}
+
+QString addPng(QColor color, int size = 4)
+{
+    return AssetStore::instance().addImageBytes(png(size, size, color));
+}
+
+ImageProp* imageProp(const TextureProjectPtr& t, const QString& nodeId)
+{
+    return static_cast<ImageProp*>(t->nodes.value(nodeId)->props.value("image"));
+}
+
+// A texture with one image node "img" showing `assetId`, plus an output.
+TextureProjectPtr textureWithImage(const QString& name, const QString& assetId)
+{
+    auto t = TextureProject::createEmpty();
+    t->name = name;
+    auto image = t->library->createNode("image");
+    image->id = "img";
+    t->addNode(image);
+    imageProp(t, "img")->setAsset(assetId);
+    auto output = t->library->createNode("output");
+    output->id = "out";
+    t->addNode(output);
+    t->addConnection(image, output, output->inputs.value(0));
+    t->textureChannels[TextureChannel::Albedo] = "out";
+    return t;
+}
+
+TextureDocumentPtr twoTextureDocument(const QString& imageA, const QString& imageB)
+{
+    auto doc = TextureDocument::create();
+    doc->name = "Bricks";
+    doc->textures << textureWithImage("Wall", imageA) << textureWithImage("Mortar", imageB);
+    doc->ensureTextureIds();
+    return doc;
+}
+
+} // namespace
+
+class TestDocument : public QObject {
+    Q_OBJECT
+
+private slots:
+    void wrapGivesOneTexture();
+    void ensureTextureIdsMakesThemUnique();
+    void uniqueTextureNames();
+    void savesAndOpensSeveralTextures();
+    void entryTextureRoundTrips();
+    void legacyFileIsOneTexture();
+    void textureCommandsUndo();
+    void removingEntryTextureMovesEntry();
+    void importedImagesAreKept();
+    void replaceImageUpdatesEveryUse();
+    void deleteImageClearsUsesUndoably();
+    void removeUnusedKeepsUsed();
+    void renameImageIsSaved();
+    void exportNamesAreUniqueAcrossTextures();
+    void exportNamesExpandTokens();
+};
+
+void TestDocument::wrapGivesOneTexture()
+{
+    auto t = TextureProject::createEmpty();
+    t->name = "Solo";
+    t->exportFilePattern = "${name}";
+    auto doc = TextureDocument::wrap(t);
+    QCOMPARE(doc->textures.size(), 1);
+    QCOMPARE(doc->entryTexture(), t);
+    QVERIFY(tlab::isValidTextureId(t->textureId));
+    QCOMPARE(doc->exportFilePattern, QString("${name}"));
+}
+
+void TestDocument::ensureTextureIdsMakesThemUnique()
+{
+    auto doc = TextureDocument::create();
+    auto a = TextureProject::createEmpty(), b = TextureProject::createEmpty(),
+         c = TextureProject::createEmpty();
+    a->textureId = "tex_same";
+    b->textureId = "tex_same";  // a duplicate (a copy pasted in, say)
+    c->textureId = "../escape"; // not usable as an entry name
+    doc->textures << a << b << c;
+    doc->ensureTextureIds();
+    QCOMPARE(a->textureId, QString("tex_same"));
+    QVERIFY(b->textureId != a->textureId);
+    QVERIFY(tlab::isValidTextureId(b->textureId));
+    QVERIFY(tlab::isValidTextureId(c->textureId));
+    QCOMPARE(doc->entryTextureId, a->textureId);
+}
+
+void TestDocument::uniqueTextureNames()
+{
+    auto doc = TextureDocument::create();
+    auto a = TextureProject::createEmpty();
+    a->name = "Brick";
+    doc->textures << a;
+    QCOMPARE(doc->uniqueTextureName("Mortar"), QString("Mortar"));
+    QCOMPARE(doc->uniqueTextureName("brick"), QString("brick 2"));
+    auto b = TextureProject::createEmpty();
+    b->name = "Brick 2";
+    doc->textures << b;
+    QCOMPARE(doc->uniqueTextureName("Brick 2"), QString("Brick 3"));
+    // Renaming a texture to its own name isn't a clash.
+    QCOMPARE(doc->uniqueTextureName("Brick", a), QString("Brick"));
+    QCOMPARE(doc->uniqueTextureName("  "), QString("Texture"));
+}
+
+void TestDocument::savesAndOpensSeveralTextures()
+{
+    const QString red = addPng(Qt::red), blue = addPng(Qt::blue);
+    auto doc = twoTextureDocument(red, blue);
+    doc->textures[1]->textureWidth = doc->textures[1]->textureHeight = 512;
+    doc->textures[1]->libraryVersion = "v3";
+    doc->exportFilePattern = "${project}_${texture}_${name}";
+
+    auto written = tlab::write(*doc, {}, "test");
+    QVERIFY2(written.ok, qPrintable(written.error));
+    // Both images go in, once each.
+    QCOMPARE(written.assetNames.size(), 2);
+
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    QCOMPARE(read.textures.size(), 2);
+    auto again = Project::loadDocument(read);
+    QCOMPARE(again->textures.size(), 2);
+    for (int i = 0; i < 2; ++i) {
+        const auto& before = doc->textures[i];
+        const auto& after = again->textures[i];
+        QCOMPARE(after->textureId, before->textureId);
+        QCOMPARE(after->name, before->name);
+        QCOMPARE(Project::saveTextureJson(after), Project::saveTextureJson(before));
+    }
+    QCOMPARE(again->textures[1]->textureWidth, 512);
+    QCOMPARE(imageProp(again->textures[1], "img")->assetId, blue);
+    QCOMPARE(again->exportFilePattern, QString("${project}_${texture}_${name}"));
+
+    // Writing what was read changes nothing.
+    auto rewritten = tlab::write(*again, {}, "test");
+    QCOMPARE(rewritten.bytes, written.bytes);
+}
+
+void TestDocument::entryTextureRoundTrips()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    doc->setEntryTexture(doc->textures[1]->textureId);
+    auto read = tlab::readBytes(tlab::write(*doc, {}, "test").bytes);
+    QVERIFY(read.ok);
+    QCOMPARE(read.entryTextureId, doc->textures[1]->textureId);
+    QCOMPARE(read.entryIndex, 1);
+    QCOMPARE(read.name, QString("Mortar"));
+    auto again = Project::loadDocument(read);
+    QCOMPARE(again->entryTexture()->name, QString("Mortar"));
+    // Panel order is the file's order, not entry first.
+    QCOMPARE(again->textures[0]->name, QString("Wall"));
+}
+
+void TestDocument::legacyFileIsOneTexture()
+{
+    const QByteArray legacy = R"({"libraryVersion":"v3","nodes":[],"connections":[]})";
+    auto read = tlab::readBytes(legacy);
+    QVERIFY(read.ok);
+    QCOMPARE(read.textures.size(), 1);
+    auto doc = Project::loadDocument(read);
+    QCOMPARE(doc->textures.size(), 1);
+    QVERIFY(!doc->package.fromPackage);
+    QVERIFY(tlab::isValidTextureId(doc->entryTexture()->textureId));
+}
+
+void TestDocument::textureCommandsUndo()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    QUndoStack stack;
+    QSignalSpy added(doc.data(), &TextureDocument::textureAdded);
+    QSignalSpy removed(doc.data(), &TextureDocument::textureRemoved);
+
+    auto extra = TextureProject::createEmpty();
+    extra->name = doc->uniqueTextureName("Wall");
+    stack.push(new AddTextureCommand(doc, extra, 1));
+    QCOMPARE(doc->textures.size(), 3);
+    QCOMPARE(doc->textures[1], extra);
+    QCOMPARE(extra->name, QString("Wall 2"));
+    QVERIFY(tlab::isValidTextureId(extra->textureId));
+    QCOMPARE(added.count(), 1);
+
+    stack.push(new RenameTextureCommand(doc, extra, "Grout"));
+    QCOMPARE(extra->name, QString("Grout"));
+
+    auto mortar = doc->textures[2];
+    stack.push(new RemoveTextureCommand(doc, mortar));
+    QCOMPARE(doc->textures.size(), 2);
+    QCOMPARE(removed.count(), 1);
+
+    stack.undo(); // mortar back, where it was
+    QCOMPARE(doc->textures.size(), 3);
+    QCOMPARE(doc->textures[2], mortar);
+    stack.undo(); // rename
+    QCOMPARE(extra->name, QString("Wall 2"));
+    stack.undo(); // add
+    QCOMPARE(doc->textures.size(), 2);
+    QVERIFY(!doc->textures.contains(extra));
+    stack.redo();
+    QCOMPARE(doc->textures[1], extra);
+    // The same object, so its id and graph survive.
+    QVERIFY(tlab::isValidTextureId(extra->textureId));
+}
+
+void TestDocument::removingEntryTextureMovesEntry()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    auto wall = doc->textures[0];
+    QCOMPARE(doc->entryTexture(), wall);
+    QUndoStack stack;
+    stack.push(new RemoveTextureCommand(doc, wall));
+    QCOMPARE(doc->entryTexture()->name, QString("Mortar"));
+    stack.undo();
+    QCOMPARE(doc->entryTexture(), wall);
+
+    stack.push(new SetEntryTextureCommand(doc, doc->textures[1]->textureId));
+    QCOMPARE(doc->entryTexture()->name, QString("Mortar"));
+    stack.undo();
+    QCOMPARE(doc->entryTexture(), wall);
+}
+
+void TestDocument::importedImagesAreKept()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    const QString spare = addPng(Qt::green, 8);
+    QUndoStack stack;
+    stack.push(new ImportAssetsCommand(doc, {{spare, "spare.png"}}));
+    QVERIFY(doc->isProjectAsset(spare));
+    QCOMPARE(doc->assetName(spare), QString("spare.png"));
+    QVERIFY(doc->assetIds().contains(spare));
+    QVERIFY(!doc->usedAssetIds().contains(spare));
+
+    // Unused, but imported on purpose: saved (spec §A4).
+    auto written = tlab::write(*doc, {}, "test");
+    QVERIFY(written.assetNames.contains(spare));
+    auto again = Project::loadDocument(tlab::readBytes(written.bytes));
+    QVERIFY(again->isProjectAsset(spare));
+    QCOMPARE(again->assetName(spare), QString("spare.png"));
+
+    stack.undo();
+    QVERIFY(!doc->hasAssetEntry(spare));
+    QVERIFY(!tlab::write(*doc, {}, "test").assetNames.contains(spare));
+}
+
+void TestDocument::replaceImageUpdatesEveryUse()
+{
+    const QString red = addPng(Qt::red), blue = addPng(Qt::blue),
+                  green = addPng(Qt::green, 16);
+    auto doc = twoTextureDocument(red, blue);
+    auto wall = doc->textures[0], mortar = doc->textures[1];
+    // Red is used in both textures, by a variable and a preset too.
+    imageProp(mortar, "img")->setAsset(red);
+    auto var = TextureVariable::createFromProp(imageProp(wall, "img"), "albedo", "Albedo");
+    QVERIFY(var);
+    wall->variables << var;
+    VariablePreset preset;
+    preset.id = "p1";
+    preset.name = "Default";
+    preset.values.insert(var->id, AssetStore::refForId(red));
+    wall->variablePresets << preset;
+    QCOMPARE(doc->findAssetRefs(red).size(), 4);
+
+    doc->setAssetEntry(red, QJsonObject{{"name", "red.png"}, {"origin", "auto"}});
+    QSignalSpy refsChanged(doc.data(), &TextureDocument::assetRefsChanged);
+    QUndoStack stack;
+    // Nodes are clean before, so we can see them marked for re-render.
+    wall->nodes["img"]->isDirty = false;
+    stack.push(new ReplaceAssetCommand(doc, red, green, "green.png"));
+
+    QCOMPARE(imageProp(wall, "img")->assetId, green);
+    QCOMPARE(imageProp(mortar, "img")->assetId, green);
+    QVERIFY(!imageProp(wall, "img")->value.isNull());
+    QCOMPARE(imageProp(wall, "img")->value.width(), 16);
+    QCOMPARE(static_cast<ImageProp*>(var->prop)->assetId, green);
+    QCOMPARE(wall->variablePresets[0].values.value(var->id).toString(),
+             AssetStore::refForId(green));
+    QVERIFY(wall->nodes["img"]->isDirty);
+    QCOMPARE(refsChanged.count(), 1);
+    QVERIFY(doc->findAssetRefs(red).isEmpty());
+    QCOMPARE(doc->assetName(green), QString("green.png"));
+    QVERIFY(!doc->hasAssetEntry(red));
+
+    stack.undo();
+    QCOMPARE(imageProp(wall, "img")->assetId, red);
+    QCOMPARE(imageProp(mortar, "img")->assetId, red);
+    QCOMPARE(static_cast<ImageProp*>(var->prop)->assetId, red);
+    QCOMPARE(wall->variablePresets[0].values.value(var->id).toString(),
+             AssetStore::refForId(red));
+    QCOMPARE(doc->assetName(red), QString("red.png"));
+    QVERIFY(!doc->hasAssetEntry(green));
+    // Blue was never involved.
+    QCOMPARE(doc->findAssetRefs(blue).size(), 0); // mortar now uses red
+}
+
+void TestDocument::deleteImageClearsUsesUndoably()
+{
+    const QString red = addPng(Qt::red), blue = addPng(Qt::blue);
+    auto doc = twoTextureDocument(red, blue);
+    doc->setAssetEntry(red, QJsonObject{{"name", "red.png"}, {"origin", "project"}});
+    QUndoStack stack;
+    stack.push(new RemoveAssetsCommand(doc, {red}, "Delete Image"));
+    QVERIFY(imageProp(doc->textures[0], "img")->assetId.isEmpty());
+    QVERIFY(!doc->assetIds().contains(red));
+    QCOMPARE(imageProp(doc->textures[1], "img")->assetId, blue);
+    QVERIFY(!tlab::write(*doc, {}, "test").assetNames.contains(red));
+
+    stack.undo();
+    QCOMPARE(imageProp(doc->textures[0], "img")->assetId, red);
+    QVERIFY(doc->isProjectAsset(red));
+    QCOMPARE(doc->assetName(red), QString("red.png"));
+}
+
+void TestDocument::removeUnusedKeepsUsed()
+{
+    const QString red = addPng(Qt::red), blue = addPng(Qt::blue),
+                  spare = addPng(Qt::yellow);
+    auto doc = twoTextureDocument(red, blue);
+    doc->setAssetEntry(spare, QJsonObject{{"origin", "project"}});
+    QStringList unused;
+    const auto used = doc->usedAssetIds();
+    for (const auto& id : doc->assetIds())
+        if (!used.contains(id))
+            unused << id;
+    QCOMPARE(unused, QStringList{spare});
+    QUndoStack stack;
+    stack.push(new RemoveAssetsCommand(doc, unused, "Remove Unused Images"));
+    QCOMPARE(doc->assetIds().size(), 2);
+    QCOMPARE(imageProp(doc->textures[0], "img")->assetId, red);
+    stack.undo();
+    QVERIFY(doc->assetIds().contains(spare));
+}
+
+void TestDocument::renameImageIsSaved()
+{
+    const QString red = addPng(Qt::red);
+    auto doc = twoTextureDocument(red, red);
+    QUndoStack stack;
+    stack.push(new RenameAssetCommand(doc, red, "brick albedo.png"));
+    auto again = Project::loadDocument(tlab::readBytes(tlab::write(*doc, {}, "test").bytes));
+    QCOMPARE(again->assetName(red), QString("brick albedo.png"));
+    // Named from the panel: kept even once nothing uses it.
+    QVERIFY(again->isProjectAsset(red));
+    stack.undo();
+    QVERIFY(!doc->hasAssetEntry(red));
+}
+
+void TestDocument::exportNamesAreUniqueAcrossTextures()
+{
+    // Two textures, each with outputs called "albedo" and "normal", and a
+    // pattern that doesn't mention the texture: nothing may be overwritten.
+    ExportNamer namer;
+    QStringList files;
+    for (const QString texture : {"Wall", "Mortar"})
+        for (const QString output : {"albedo", "normal", "Albedo"})
+            files << namer.claim(
+                ExportNamer::expand("${project}_${name}", "Bricks", texture, output));
+    QCOMPARE(files.size(), 6);
+    QSet<QString> lower;
+    for (const auto& f : files)
+        lower.insert(f.toLower());
+    QCOMPARE(lower.size(), 6);
+    QCOMPARE(files[0], QString("Bricks_albedo"));
+    QCOMPARE(files[2], QString("Bricks_Albedo_2"));
+    QCOMPARE(namer.renamed().size(), 4);
+
+    // With ${texture}, no numbering is needed across textures.
+    ExportNamer clean;
+    for (const QString texture : {"Wall", "Mortar"})
+        clean.claim(ExportNamer::expand("${texture}_${name}", "Bricks", texture, "albedo"));
+    QVERIFY(clean.renamed().isEmpty());
+}
+
+void TestDocument::exportNamesExpandTokens()
+{
+    QCOMPARE(ExportNamer::expand("${project}_${texture}_${name}", "Bricks", "Wall", "albedo"),
+             QString("Bricks_Wall_albedo"));
+    // Names can't add folders or illegal characters; the pattern can.
+    QCOMPARE(ExportNamer::expand("out/${texture}", "p", "a/b:c", "n"), QString("out/a_b_c"));
+}
+
+QTEST_MAIN(TestDocument)
+#include "tst_document.moc"

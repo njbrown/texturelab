@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QEventLoop>
 #include <QProgressDialog>
+#include <QApplication>
 #include <QBuffer>
 #include <QSaveFile>
 #include <QSet>
@@ -41,6 +42,7 @@
 
 #include "catalogservice.h"
 #include "exporter.h"
+#include "exportnames.h"
 #include "launcher/launcherwindow.h"
 #include "telemetry.h"
 #include "thememanager.h"
@@ -51,6 +53,8 @@
 #include "widgets/aboutdialog.h"
 #include "widgets/exportdialog.h"
 #include "widgets/graphwidget.h"
+#include "widgets/projectpanel.h"
+#include "undo/documentcommands.h"
 #include "widgets/librarywidget.h"
 #include "widgets/properties/propertieswidget.h"
 #include "widgets/view2dwidget.h"
@@ -62,6 +66,7 @@
 #include "libraries/libversion.h"
 #include "models.h"
 #include "project.h"
+#include "package/assetstore.h"
 #include "package/tlab.h"
 #include "props.h"
 
@@ -74,8 +79,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     setAcceptDrops(true);
     qApp->installEventFilter(this); // for QEvent::Quit, see eventFilter()
 
-    undoStack = new QUndoStack(this);
-    connect(undoStack, &QUndoStack::cleanChanged, this,
+    // One stack per texture for graph edits, plus one for the document
+    // (spec §A7.5). The group's active stack is what Undo/Redo act on: the
+    // document's while the Project panel has focus, the active texture's
+    // otherwise.
+    undoGroup = new QUndoGroup(this);
+    documentStack = new QUndoStack(this);
+    undoGroup->addStack(documentStack);
+    connect(documentStack, &QUndoStack::cleanChanged, this,
             &MainWindow::onCleanChanged);
 
     // Any command (or its undo) can add, remove or re-point the node a
@@ -83,7 +94,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     // one. Re-sync the viewer and the graph's channel labels from the model
     // after every stack move so they can't drift, and kick the render loop in
     // case the command marked nodes dirty without rendering them.
-    connect(undoStack, &QUndoStack::indexChanged, this, [this](int) {
+    connect(undoGroup, &QUndoGroup::indexChanged, this, [this](int) {
         if (!this->project)
             return;
 
@@ -104,6 +115,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
         if (this->renderer)
             this->renderer->update();
+
+        // Graph edits change which images are used. Collecting that walks
+        // every texture, so not on every step of a slider drag.
+        projectPanelRefresh->start();
+    });
+    projectPanelRefresh = new QTimer(this);
+    projectPanelRefresh->setSingleShot(true);
+    projectPanelRefresh->setInterval(300);
+    connect(projectPanelRefresh, &QTimer::timeout, this, [this]() {
+        if (projectPanel)
+            projectPanel->refresh();
+    });
+
+    // Undo follows focus: the Project panel edits the document, everything
+    // else the active texture.
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) {
+        if (!now || !projectPanel || !undoStack)
+            return;
+        if (projectPanel->isAncestorOf(now))
+            undoGroup->setActiveStack(documentStack);
+        else if (this->isAncestorOf(now))
+            undoGroup->setActiveStack(undoStack);
     });
 
     this->setupToolbar();
@@ -426,9 +459,26 @@ void MainWindow::syncChannelLabelsToScene()
 
 void MainWindow::setProject(TextureProjectPtr project)
 {
+    setDocument(TextureDocument::wrap(project));
+}
+
+QUndoStack* MainWindow::stackFor(const TextureProjectPtr& texture)
+{
+    auto* stack = textureStacks.value(texture);
+    if (!stack) {
+        stack = new QUndoStack(this);
+        undoGroup->addStack(stack);
+        connect(stack, &QUndoStack::cleanChanged, this, &MainWindow::onCleanChanged);
+        textureStacks.insert(texture, stack);
+    }
+    return stack;
+}
+
+void MainWindow::setDocument(TextureDocumentPtr doc)
+{
     catalogTextureId = -1;
 
-    // Clear widget state from the old project
+    // Clear widget state from the old document
     this->view2DWidget->clearSelection();
     this->view3DWidget->viewer->clearTextures();
     this->view3DWidget->reRender();
@@ -444,31 +494,26 @@ void MainWindow::setProject(TextureProjectPtr project)
         this->renderer = nullptr;
     }
 
-    this->project = project;
-    this->syncedChannels = project->textureChannels;
+    // A new history. The old texture stacks go with their textures.
+    this->project.reset();
+    undoStack = nullptr;
+    undoGroup->setActiveStack(documentStack);
+    for (auto* stack : std::as_const(textureStacks)) {
+        undoGroup->removeStack(stack);
+        delete stack;
+    }
+    textureStacks.clear();
+    documentStack->clear();
+    graphWidget->forgetScenes();
 
-    // Tagged rather than only breadcrumbed so a crash event carries the graph
-    // size and resolution it happened at, which is what the GTX 750 / 4K report
-    // was missing.
-    Telemetry::setTag("project.node_count",
-                      std::to_string(project->nodes.size()));
-    Telemetry::setTag("texture.resolution",
-                      std::to_string(project->textureWidth));
-
-    this->graphWidget->setTextureProject(project);
-    this->syncChannelLabelsToScene();
-    this->libraryWidget->setLibrary(project->library);
-    this->libraryWidget->setLibraryVersion(
-        project->libraryVersion,
-        project->libraryVersion == libVersionToString(currentLibVersion()));
-
-    this->propWidget->clearSelection();
-    this->propWidget->setProject(project);
-    this->propWidget->setScene(this->graphWidget->scene);
-    this->variablesWidget->setProject(project);
+    if (this->document)
+        disconnect(this->document.data(), nullptr, this, nullptr);
+    this->document = doc;
+    for (const auto& t : doc->textures)
+        t->filePath = doc->filePath;
 
     renderer = new TextureRenderer();
-    renderer->setProject(project);
+    renderer->setTextures(doc->textures);
     this->graphWidget->setTextureRenderer(renderer);
     this->view2DWidget->setTextureRenderer(renderer);
     // undo/redo of a property change has no propertyUpdated signal to kick the
@@ -482,6 +527,7 @@ void MainWindow::setProject(TextureProjectPtr project)
                 progressBar->setValue(total == 0 ? 1 : clean);
                 if (total == 0 || clean == total) {
                     statusLabel->setText("Ready");
+                    QTimer::singleShot(0, this, &MainWindow::updateTextureThumbnail);
 
                     // The graph is fully evaluated: this is the first moment a
                     // freshly opened document is worth photographing.
@@ -536,10 +582,96 @@ void MainWindow::setProject(TextureProjectPtr project)
                 }
             });
 
-    renderer->update();
+    // The document changes under the Project panel's commands, and their
+    // undos: follow it.
+    auto* d = doc.data();
+    connect(d, &TextureDocument::texturesChanged, this, [this]() {
+        if (renderer)
+            renderer->setTextures(document->textures);
+        updateWindowTitle();
+    });
+    connect(d, &TextureDocument::textureAdded, this,
+            [this](const TextureProjectPtr& t) {
+                t->filePath = document->filePath;
+                setActiveTexture(t);
+            });
+    connect(d, &TextureDocument::textureRemoved, this,
+            [this](const TextureProjectPtr& t) {
+                if (t == project && !document->textures.isEmpty())
+                    setActiveTexture(document->entryTexture());
+                if (renderer)
+                    renderer->update(); // frees the removed texture's nodes
+            });
+    connect(d, &TextureDocument::assetRefsChanged, this,
+            [this](const QList<TextureProjectPtr>& textures) {
+                if (textures.contains(project)) {
+                    propWidget->refreshFromModel();
+                    variablesWidget->refresh();
+                    view2DWidget->reRenderNode();
+                }
+                if (renderer)
+                    renderer->update();
+            });
 
-    setWindowTitle(project->name + " - TextureLab");
-    undoStack->clear();
+    projectPanel->setDocument(doc);
+    setActiveTexture(doc->entryTexture());
+    documentStack->setClean();
+    updateWindowTitle();
+}
+
+void MainWindow::setActiveTexture(const TextureProjectPtr& texture)
+{
+    if (!texture || texture == this->project)
+        return;
+
+    // Leaving a texture: keep where its nodes were dragged.
+    if (this->project)
+        graphWidget->syncPositionsToModel();
+
+    this->view2DWidget->clearSelection();
+    this->view3DWidget->viewer->clearTextures();
+
+    this->project = texture;
+    this->syncedChannels = texture->textureChannels;
+
+    // Tagged rather than only breadcrumbed so a crash event carries the graph
+    // size and resolution it happened at, which is what the GTX 750 / 4K report
+    // was missing.
+    Telemetry::setTag("project.node_count",
+                      std::to_string(texture->nodes.size()));
+    Telemetry::setTag("texture.resolution",
+                      std::to_string(texture->textureWidth));
+
+    // Its own history, and the panels follow it.
+    undoStack = stackFor(texture);
+    this->graphWidget->setUndoStack(undoStack);
+    this->propWidget->setUndoStack(undoStack);
+    this->variablesWidget->setUndoStack(undoStack);
+    if (!projectPanel->isAncestorOf(QApplication::focusWidget()))
+        undoGroup->setActiveStack(undoStack);
+
+    // The renderer keeps every texture's results; switching only changes
+    // what it schedules.
+    renderer->setProject(texture);
+
+    this->graphWidget->setTextureProject(texture);
+    this->syncChannelLabelsToScene();
+    this->libraryWidget->setLibrary(texture->library);
+    this->libraryWidget->setLibraryVersion(
+        texture->libraryVersion,
+        texture->libraryVersion == libVersionToString(currentLibVersion()));
+
+    this->propWidget->clearSelection();
+    this->propWidget->setProject(texture);
+    this->propWidget->setScene(this->graphWidget->scene);
+    this->variablesWidget->setProject(texture);
+
+    passTextureChannelsToViewer3D();
+    this->view3DWidget->reRender();
+    projectPanel->setActiveTexture(texture);
+
+    renderer->update();
+    updateWindowTitle();
 }
 
 void MainWindow::setupMenus()
@@ -563,10 +695,10 @@ void MainWindow::setupMenus()
             &MainWindow::updateRecentFilesMenu);
 
     auto editMenu = this->menuBar()->addMenu("Edit");
-    auto undoAction = undoStack->createUndoAction(this, tr("Undo"));
+    auto undoAction = undoGroup->createUndoAction(this, tr("Undo"));
     undoAction->setShortcut(QKeySequence::Undo);
     editMenu->addAction(undoAction);
-    auto redoAction = undoStack->createRedoAction(this, tr("Redo"));
+    auto redoAction = undoGroup->createRedoAction(this, tr("Redo"));
     redoAction->setShortcut(QKeySequence::Redo);
     editMenu->addAction(redoAction);
     // Connected after createUndo/RedoAction's own connection, so this runs
@@ -663,22 +795,22 @@ void MainWindow::setupToolbar()
     // which appends the command name). Shortcuts stay on the Edit-menu actions
     // to avoid an ambiguous-shortcut clash.
     auto undoAction = new QAction(themedToolIcon(":/icons/undo.svg"), "Undo", this);
-    undoAction->setEnabled(undoStack->canUndo());
+    undoAction->setEnabled(undoGroup->canUndo());
     connect(undoAction, &QAction::triggered, this, [this]() {
-        undoStack->undo();
+        undoGroup->undo();
         refreshAfterUndo();
     });
-    connect(undoStack, &QUndoStack::canUndoChanged, undoAction,
+    connect(undoGroup, &QUndoGroup::canUndoChanged, undoAction,
             &QAction::setEnabled);
     toolBar->addAction(undoAction);
 
     auto redoAction = new QAction(themedToolIcon(":/icons/redo.svg"), "Redo", this);
-    redoAction->setEnabled(undoStack->canRedo());
+    redoAction->setEnabled(undoGroup->canRedo());
     connect(redoAction, &QAction::triggered, this, [this]() {
-        undoStack->redo();
+        undoGroup->redo();
         refreshAfterUndo();
     });
-    connect(undoStack, &QUndoStack::canRedoChanged, redoAction,
+    connect(undoGroup, &QUndoGroup::canRedoChanged, redoAction,
             &QAction::setEnabled);
     toolBar->addAction(redoAction);
 
@@ -706,7 +838,14 @@ void MainWindow::setupToolbar()
     this->addAction(directExportAction);
     this->addAction(settingsAction);
 
+    auto exportAllAction = new QAction("Export All Textures", this);
+    exportAllAction->setShortcut(QKeySequence("Ctrl+Alt+E"));
+    connect(exportAllAction, &QAction::triggered, this, &MainWindow::exportAllTextures);
+    this->addAction(exportAllAction);
+
     auto exportMenu = new QMenu(this);
+    exportMenu->addAction(exportAllAction);
+    exportMenu->addSeparator();
     exportMenu->addAction(settingsAction);
 
     exportBtn->setDefaultAction(directExportAction);
@@ -779,8 +918,17 @@ void MainWindow::setupDocks()
     setWidgetRatiosInArea(graphArea, {1.0f / 5, 3.0f / 5, 1.0f / 5});
 
     addDock("3D View", ads::BottomDockWidgetArea, this->view3DWidget, leftArea);
-    addDock("Library", ads::BottomDockWidgetArea, this->libraryWidget,
-            rightArea);
+    auto libraryArea = addDock("Library", ads::BottomDockWidgetArea,
+                               this->libraryWidget, rightArea);
+    auto* libraryDock = libraryArea->currentDockWidget();
+
+    // Everything the file holds (spec §A8), tabbed with the Library.
+    projectPanel = new ProjectPanel();
+    projectDock = dockManager->createDockWidget("Project");
+    projectDock->setWidget(projectPanel);
+    dockManager->addDockWidgetTabToArea(projectDock, libraryArea);
+    libraryArea->setCurrentDockWidget(libraryDock);
+    connectProjectPanel();
     setWidgetRatiosInArea(leftArea, {0.5f, 0.5f});
     setWidgetRatiosInArea(rightArea, {0.5f, 0.5f});
 
@@ -957,7 +1105,10 @@ bool MainWindow::openExample(const QString& name)
     if (!project)
         return false;
     project->name = name;
-    setProject(project);
+    project->filePath.clear(); // never saved over the bundled file
+    auto doc = TextureDocument::wrap(project);
+    doc->name = name;
+    setDocument(doc);
     return true;
 }
 
@@ -975,59 +1126,88 @@ void MainWindow::openProjectFromPath(const QString& filePath)
                              read.error + "\n\n" + filePath);
         return;
     }
-    auto json = read.graph;
-
     // A file from a newer TextureLab would otherwise be read as the current
     // library version, its unknown nodes dropped, and re-saved as such.
-    auto versionStr = json["libraryVersion"].toString();
-    if (!versionStr.isEmpty() && !isKnownLibVersionString(versionStr)) {
-        QMessageBox::warning(
-            dialogParent(), "Open Texture",
-            QString("This texture uses library version \"%1\", which is "
-                    "newer than this version of TextureLab supports.\n\n"
-                    "Update TextureLab to open it.")
-                .arg(versionStr));
-        return;
+    for (const auto& t : read.textures) {
+        auto versionStr = t.graph["libraryVersion"].toString();
+        if (!versionStr.isEmpty() && !isKnownLibVersionString(versionStr)) {
+            QMessageBox::warning(
+                dialogParent(), "Open Texture",
+                QString("This texture uses library version \"%1\", which is "
+                        "newer than this version of TextureLab supports.\n\n"
+                        "Update TextureLab to open it.")
+                    .arg(versionStr));
+            return;
+        }
     }
 
-    LibraryVersionMigrator migrator(json);
-    if (migrator.needsMigration()) {
+    // One question for the whole file. Textures keep their own library
+    // version (spec §A4), so only the outdated ones change.
+    QList<int> outdated;
+    for (int i = 0; i < read.textures.size(); ++i)
+        if (LibraryVersionMigrator(read.textures[i].graph).needsMigration())
+            outdated << i;
+    if (!outdated.isEmpty()) {
+        const int first = outdated.contains(read.entryIndex) ? read.entryIndex
+                                                             : outdated.first();
+        LibraryVersionMigrator migrator(read.textures[first].graph);
         QStringList chain;
         chain << libVersionToString(migrator.sourceVersion());
         for (auto v : migrator.versionsCrossed())
             chain << libVersionToString(v);
 
+        QStringList lookNotes;
+        for (int i : outdated)
+            lookNotes << LibraryVersionMigrator(read.textures[i].graph).nodesThatLookDifferent();
+        lookNotes.removeDuplicates();
+        const QString lookNote =
+            lookNotes.isEmpty()
+                ? QString()
+                : QString("\n\nThese nodes will look different after upgrading "
+                          "and may need adjusting: %1.")
+                      .arg(lookNotes.join(", "));
+
+        const QString which =
+            read.textures.size() == 1
+                ? QString("This texture was created with library version %1.")
+                      .arg(libVersionToString(migrator.sourceVersion()))
+                : QString("%1 of the %2 textures in this file use an older "
+                          "library version (%3).")
+                      .arg(outdated.size())
+                      .arg(read.textures.size())
+                      .arg(libVersionToString(migrator.sourceVersion()));
+
         auto choice = QMessageBox::question(
             dialogParent(), "Upgrade Texture?",
-            QString("This texture was created with library version %1.\n\n"
-                    "Upgrade it to %2 (%3) to use the latest nodes and "
+            QString("%1\n\nUpgrade to %2 (%3) to use the latest nodes and "
                     "improvements?%4")
-                .arg(libVersionToString(migrator.sourceVersion()),
-                     libVersionToString(migrator.targetVersion()),
-                     chain.join(" → "),
-                     lookChangeNote(migrator)),
+                .arg(which, libVersionToString(migrator.targetVersion()),
+                     chain.join(" → "), lookNote),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
 
         if (choice == QMessageBox::Yes)
-            json = migrator.migrate();
+            for (int i : outdated)
+                read.textures[i].graph =
+                    LibraryVersionMigrator(read.textures[i].graph).migrate();
     }
 
     QStringList skippedTypes;
-    auto project = Project::loadTextureFromJson(json, &skippedTypes);
-
-    QFileInfo fileInfo(filePath);
-    project->name = read.name.isEmpty() ? fileInfo.completeBaseName() : read.name;
-    project->filePath = filePath;
-    project->package = read.package;
+    auto doc = Project::loadDocument(read, &skippedTypes);
+    doc->filePath = filePath;
+    doc->name = QFileInfo(filePath).completeBaseName();
+    if (doc->textures.size() == 1 && read.name.isEmpty())
+        doc->textures.first()->name = doc->name;
+    auto project = doc->entryTexture();
 
     // Deliberately no file name or path: the consent prompt promises counts and
     // settings, not what the user is working on.
     Telemetry::breadcrumb("project", "opened",
                           {{"node_count", (int64_t)project->nodes.size()},
                            {"resolution", (int64_t)project->textureWidth},
+                           {"textures", (int64_t)doc->textures.size()},
                            {"library_version",
                             project->libraryVersion.toStdString()}});
-    setProject(project);
+    setDocument(doc);
     addToRecentFiles(filePath);
 
     if (!skippedTypes.isEmpty()) {
@@ -1112,18 +1292,31 @@ void MainWindow::upgradeCurrentProjectLibrary()
     if (choice != QMessageBox::Yes)
         return;
 
+    auto old = this->project;
     auto newProject = Project::loadTextureFromJson(migrator.migrate());
-    newProject->name = this->project->name;
-    newProject->filePath = this->project->filePath;
-    newProject->package = this->project->package;
+    newProject->name = old->name;
+    newProject->filePath = old->filePath;
+    newProject->textureId = old->textureId;
+    newProject->packageEntry = old->packageEntry;
 
-    const qint64 textureId = catalogTextureId; // same file, same catalog row
-    setProject(newProject);
-    catalogTextureId = textureId;
+    // Swap it in place. Its history is gone (the warning says so), and the
+    // document's too: those commands hold the old texture object.
+    const int index = int(document->textures.indexOf(old));
+    document->textures[index] = newProject;
+    renderer->setTextures(document->textures);
+    if (auto* stack = textureStacks.take(old)) {
+        undoGroup->removeStack(stack);
+        stack->deleteLater();
+    }
+    documentStack->clear();
+    graphWidget->forgetScene(old);
+    this->project.reset(); // so setActiveTexture doesn't sync the old graph
+    setActiveTexture(newProject);
+    projectPanel->refresh();
 
-    // setProject() clears the undo stack, which leaves it clean; the file on
-    // disk is still the old version, so make sure closing prompts to save.
-    undoStack->resetClean();
+    // The file on disk is still the old version, so make sure closing
+    // prompts to save.
+    markDocumentDirty();
 }
 
 void MainWindow::newProject()
@@ -1132,29 +1325,31 @@ void MainWindow::newProject()
         return;
     Telemetry::breadcrumb("project", "new project");
     setProject(TextureProject::createEmpty());
+    document->name = "untitled";
+    updateWindowTitle();
 }
 
 void MainWindow::saveProject()
 {
     // A legacy .texture (or an example, or a new texture) is saved as a .tlab
     // next to it, never over it (spec §A9).
-    if (project->filePath.isEmpty() || !project->package.fromPackage) {
+    if (document->filePath.isEmpty() || !document->package.fromPackage) {
         saveProjectAs();
         return;
     }
-    saveProjectTo(project->filePath);
+    saveProjectTo(document->filePath);
 }
 
 void MainWindow::saveProjectAs()
 {
     // Suggest the current name as a .tlab, in the current file's folder.
     QString suggestion;
-    if (!project->filePath.isEmpty()) {
-        const QFileInfo info(project->filePath);
+    if (!document->filePath.isEmpty()) {
+        const QFileInfo info(document->filePath);
         suggestion = info.absoluteDir().filePath(info.completeBaseName() + ".tlab");
     }
-    else if (!project->name.isEmpty()) {
-        suggestion = project->name + ".tlab";
+    else if (!document->name.isEmpty()) {
+        suggestion = document->name + ".tlab";
     }
 
     QString filePath = QFileDialog::getSaveFileName(
@@ -1174,11 +1369,22 @@ void MainWindow::exportLegacyTexture()
     if (!project)
         return;
     // Allowed while the file uses no format features (spec §A4.1); none
-    // exist yet, so always.
-    QString suggestion = project->name + ".texture";
-    if (!project->filePath.isEmpty()) {
-        const QFileInfo info(project->filePath);
-        suggestion = info.absoluteDir().filePath(info.completeBaseName() + ".texture");
+    // exist yet, so always. A .texture holds one texture: the active one.
+    if (document->textures.size() > 1) {
+        auto choice = QMessageBox::information(
+            this, "Export as Legacy .texture",
+            QString("A .texture file holds a single texture, so only \"%1\" "
+                    "will be exported.")
+                .arg(project->name),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
+        if (choice != QMessageBox::Ok)
+            return;
+    }
+    QString suggestion = (document->textures.size() > 1 ? project->name : document->name) +
+                         ".texture";
+    if (!document->filePath.isEmpty()) {
+        const QFileInfo info(document->filePath);
+        suggestion = info.absoluteDir().filePath(QFileInfo(suggestion).fileName());
     }
     QString filePath = QFileDialog::getSaveFileName(
         this, "Export as Legacy .texture", suggestion,
@@ -1191,6 +1397,8 @@ void MainWindow::exportLegacyTexture()
     graphWidget->syncPositionsToModel();
     // Exporting doesn't change what "Saved values" means for this document.
     const auto savedValues = project->savedVariableValues;
+    project->exportFilePattern = document->exportFilePattern;
+    project->exportDestination = document->exportDestination;
     const QByteArray bytes = Project::saveTexture(project);
     project->savedVariableValues = savedValues;
 
@@ -1224,20 +1432,34 @@ bool MainWindow::saveProjectTo(const QString& filePath)
 
     Telemetry::breadcrumb("project", "saved",
                           {{"node_count", (int64_t)project->nodes.size()},
+                           {"textures", (int64_t)document->textures.size()},
                            {"resolution", (int64_t)project->textureWidth}});
 
-    // The name is the file's; set before serializing so the manifest has it.
-    const QString previousName = project->name;
-    project->name = QFileInfo(filePath).completeBaseName();
-    auto written = tlab::write(project, grabPackageThumbnail(),
-                               QCoreApplication::applicationVersion());
+    // The document's name is the file's; set before serializing. A
+    // single-texture document's texture follows it, as a .texture's did.
+    const QString previousName = document->name;
+    const QString newName = QFileInfo(filePath).completeBaseName();
+    auto only = document->textures.size() == 1 ? document->textures.first()
+                                               : TextureProjectPtr();
+    const QString previousTextureName = only ? only->name : QString();
+    document->name = newName;
+    if (only && (only->name == previousName || only->name == "untitled"))
+        only->name = newName;
+
+    // The 3D view shows the active texture; it's the file's thumbnail only
+    // when that's the entry texture. Otherwise the previous one is kept.
+    const QByteArray thumbnail =
+        project == document->entryTexture() ? grabPackageThumbnail() : QByteArray();
+    auto written = tlab::write(*document, thumbnail, QCoreApplication::applicationVersion());
 
     // QSaveFile writes to a temp file and renames on commit(), so a failed
     // write (read-only location, full disk) leaves the existing file intact.
     QSaveFile file(filePath);
     if (!written.ok || !file.open(QIODevice::WriteOnly) ||
         file.write(written.bytes) < 0 || !file.commit()) {
-        project->name = previousName;
+        document->name = previousName;
+        if (only)
+            only->name = previousTextureName;
         QMessageBox::warning(this, "Save Texture",
                              QString("Could not save the texture to:\n%1\n\n%2")
                                  .arg(filePath, written.ok ? file.errorString()
@@ -1246,14 +1468,16 @@ bool MainWindow::saveProjectTo(const QString& filePath)
     }
 
     // Only adopt the new path once the write has succeeded.
-    project->filePath = filePath;
-    tlab::markSaved(project->package, filePath, written);
+    document->filePath = filePath;
+    for (const auto& t : document->textures)
+        t->filePath = filePath;
+    tlab::markSaved(document->package, filePath, written);
 
-    undoStack->setClean();
-    onCleanChanged(true); // name may have changed while already clean
-    addToRecentFiles(project->filePath);
+    markDocumentSaved();
+    projectPanel->refresh(); // names, and unused "auto" images are gone
+    addToRecentFiles(filePath);
     catalogTextureId =
-        CatalogService::instance().recordSaved(project, project->filePath);
+        CatalogService::instance().recordSaved(document->entryTexture(), filePath);
     captureLauncherThumbnail(int(catalog::ThumbSource::Save));
     return true;
 }
@@ -1265,11 +1489,11 @@ void MainWindow::showExportDialog()
         // Export settings are saved in the file but aren't undoable; make
         // sure closing still prompts.
         connect(this->exportDialog, &ExportDialog::settingsChanged, this,
-                [this]() { undoStack->resetClean(); });
+                [this]() { markDocumentDirty(); });
     }
 
-    if (this->project) {
-        this->exportDialog->setProject(this->project);
+    if (this->document) {
+        this->exportDialog->setDocument(this->document);
     }
 
     this->exportDialog->show();
@@ -1286,7 +1510,7 @@ void MainWindow::directExport()
     }
 
     // If no export destination is set, prompt for one
-    if (this->project->exportDestination.isEmpty()) {
+    if (document->exportDestination.isEmpty()) {
         QString dir = QFileDialog::getExistingDirectory(
             this, "Select Export Destination", "",
             QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
@@ -1297,22 +1521,47 @@ void MainWindow::directExport()
         }
 
         // Save destination to project (saved in the file, so mark dirty)
-        this->project->exportDestination = dir;
-        undoStack->resetClean();
+        document->exportDestination = dir;
+        markDocumentDirty();
 
         // Also update dialog if it exists
         if (this->exportDialog) {
-            this->exportDialog->setProject(this->project);
+            this->exportDialog->setDocument(this->document);
         }
     }
 
     // Perform export with project settings
-    handleExport(this->project->exportDestination,
-                 this->project->exportFilePattern);
+    handleExport(document->exportDestination, document->exportFilePattern);
+}
+
+void MainWindow::exportAllTextures()
+{
+    if (!document)
+        return;
+    if (document->exportDestination.isEmpty()) {
+        directExport(); // asks for the folder, then exports the active one
+        return;
+    }
+    handleExport(document->exportDestination, document->exportFilePattern, true);
+}
+
+// The output nodes of a texture, in a stable order (by position, top to
+// bottom), so numbering duplicates is repeatable.
+static QVector<TextureNodePtr> outputNodesOf(const TextureProjectPtr& texture)
+{
+    QVector<TextureNodePtr> nodes;
+    for (auto& node : texture->nodes)
+        if (node && node->title == "Output")
+            nodes.append(node);
+    std::stable_sort(nodes.begin(), nodes.end(), [](const auto& a, const auto& b) {
+        return a->pos.y() != b->pos.y() ? a->pos.y() < b->pos.y()
+                                        : a->pos.x() < b->pos.x();
+    });
+    return nodes;
 }
 
 void MainWindow::handleExport(const QString& destination,
-                              const QString& pattern)
+                              const QString& pattern, bool allTextures)
 {
     // The destination path is deliberately not recorded — only the shape of
     // the export.
@@ -1320,145 +1569,140 @@ void MainWindow::handleExport(const QString& destination,
                           {{"resolution", (int64_t)(this->project
                                                         ? this->project->textureWidth
                                                         : 0)},
+                           {"all_textures", allTextures},
                            {"pattern", pattern.toStdString()}});
     if (!this->project || !this->renderer) {
         QMessageBox::warning(this, "Export Error",
                              "No project loaded or renderer not initialized.");
         return;
     }
-
-    // Find all output nodes
-    QVector<TextureNodePtr> outputNodes;
-    for (auto& node : this->project->nodes) {
-        // Check if this is an output node by checking the library name
-        if (node->title == "Output") {
-            outputNodes.append(node);
-        }
-    }
-
-    if (outputNodes.isEmpty()) {
-        QMessageBox::information(this, "Export",
-                                 "No output nodes found in the project.");
-        return;
-    }
-
-    // Make renderer's context current for reading texture data
     if (!this->renderer->ctx) {
         QMessageBox::warning(this, "Export Error",
                              "Renderer context not initialized.");
         return;
     }
 
-    // Rendering is incremental and asynchronous, so right after an edit (or
-    // straight after opening) some outputs still hold stale or partial
-    // results. Wait for the graph to settle rather than exporting those.
-    if (!this->renderer->isRenderComplete()) {
-        QProgressDialog progress("Waiting for the texture to finish rendering...",
-                                 "Cancel", 0, 0, this);
-        progress.setWindowModality(Qt::WindowModal);
-        progress.setMinimumDuration(300);
-
-        QEventLoop loop;
-        TextureRenderer* r = this->renderer;
-        auto done = connect(r, &TextureRenderer::renderProgress, &loop,
-                            [&loop, r](int, int) {
-                                if (r->isRenderComplete())
-                                    loop.quit();
-                            });
-        connect(&progress, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
-        r->update(); // in case nothing is queued yet
-        if (!r->isRenderComplete())
-            loop.exec();
-        disconnect(done);
-
-        // Cancelled, or the project was swapped out from under us.
-        if (this->renderer != r || !r->isRenderComplete()) {
-            Telemetry::breadcrumb("export", "export cancelled while rendering");
-            return;
-        }
+    const QList<TextureProjectPtr> textures =
+        allTextures ? document->textures : QList<TextureProjectPtr>{project};
+    bool anyOutputs = false;
+    for (const auto& t : textures)
+        anyOutputs = anyOutputs || !outputNodesOf(t).isEmpty();
+    if (!anyOutputs) {
+        QMessageBox::information(this, "Export",
+                                 allTextures ? "No output nodes found in any texture."
+                                             : "No output nodes found in the project.");
+        return;
     }
 
-    // Store the previous context to restore it later
-    QOpenGLContext* previousContext = QOpenGLContext::currentContext();
-    QSurface* previousSurface =
-        previousContext ? previousContext->surface() : nullptr;
+    graphWidget->syncPositionsToModel();
+    TextureRenderer* r = this->renderer;
+    const TextureProjectPtr active = this->project;
 
-    // Make renderer context current
-    this->renderer->ctx->makeCurrent(this->renderer->surface);
-
-    // Create exporter
+    // Names are unique across the whole run (spec §A7.8): exporting every
+    // texture with a pattern that doesn't tell them apart numbers the
+    // later ones rather than overwriting.
+    ExportNamer namer;
     Exporter exporter;
-
-    // Export each output node
     int successCount = 0;
     QStringList failures; // "file: reason", shown to the user
-    QStringList renamed;  // outputs whose name collided with an earlier one
-    QSet<QString> usedNames;
+    bool cancelled = false;
 
-    for (auto& node : outputNodes) {
-        // Get the output name from the node's property
-        QString outputName = "";
-        if (node->hasProp("name")) {
-            outputName = node->getProp("name")->getValue().toString();
-        }
-
-        // Use node title if name property is empty
-        if (outputName.isEmpty()) {
-            outputName = "output";
-        }
-
-        // Get precision setting (0 = 8-bit, 1 = 16-bit)
-        int precision = 0;
-        if (node->hasProp("precision")) {
-            precision = node->getProp("precision")->getValue().toInt();
-        }
-
-        // Get components setting (0=RGBA, 1=RGB, 2=R, 3=G, 4=B, 5=A)
-        int components = 0;
-        if (node->hasProp("components")) {
-            components = node->getProp("components")->getValue().toInt();
-        }
-
-        // Generate filename using pattern
-        QString baseName = pattern;
-        baseName.replace("${project}", this->project->name);
-        baseName.replace("${name}", outputName);
-
-        // Two outputs with the same name would silently overwrite each other;
-        // number the later ones instead.
-        QString uniqueName = baseName;
-        for (int n = 2; usedNames.contains(uniqueName.toLower()); ++n)
-            uniqueName = QString("%1_%2").arg(baseName).arg(n);
-        if (uniqueName != baseName)
-            renamed << QString("%1.png → %2.png").arg(baseName, uniqueName);
-        usedNames.insert(uniqueName.toLower());
-
-        QString filename = uniqueName + ".png";
-
-        QString fullPath = destination + "/" + filename;
-
-        // Get the texture from the node
-        if (!node->texture) {
-            failures << QString("%1: not rendered").arg(filename);
+    for (const auto& texture : textures) {
+        const auto outputNodes = outputNodesOf(texture);
+        if (outputNodes.isEmpty())
             continue;
+
+        // The renderer only schedules the texture it's pointed at; render
+        // this one, then go back.
+        r->setProject(texture);
+
+        // Rendering is incremental and asynchronous, so right after an edit
+        // (or straight after opening) some outputs still hold stale or
+        // partial results. Wait for the graph to settle rather than
+        // exporting those.
+        r->update();
+        if (!r->isRenderComplete()) {
+            QProgressDialog progress(
+                QString("Waiting for \"%1\" to finish rendering...").arg(texture->name),
+                "Cancel", 0, 0, this);
+            progress.setWindowModality(Qt::WindowModal);
+            progress.setMinimumDuration(300);
+
+            QEventLoop loop;
+            auto done = connect(r, &TextureRenderer::renderProgress, &loop,
+                                [&loop, r](int, int) {
+                                    if (r->isRenderComplete())
+                                        loop.quit();
+                                });
+            connect(&progress, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
+            if (!r->isRenderComplete())
+                loop.exec();
+            disconnect(done);
+
+            // Cancelled, or the document was swapped out from under us.
+            if (this->renderer != r || !r->isRenderComplete()) {
+                cancelled = true;
+                break;
+            }
         }
 
-        // Export using Exporter class
-        ExportResult result = exporter.exportTexture(node->texture, fullPath,
-                                                     precision, components);
+        // Store the previous context to restore it later
+        QOpenGLContext* previousContext = QOpenGLContext::currentContext();
+        QSurface* previousSurface =
+            previousContext ? previousContext->surface() : nullptr;
+        r->ctx->makeCurrent(r->surface);
 
-        if (result.success)
-            successCount++;
+        for (auto& node : outputNodes) {
+            // Get the output name from the node's property
+            QString outputName = "";
+            if (node->hasProp("name"))
+                outputName = node->getProp("name")->getValue().toString();
+            if (outputName.isEmpty())
+                outputName = "output";
+
+            // Get precision setting (0 = 8-bit, 1 = 16-bit)
+            int precision = 0;
+            if (node->hasProp("precision"))
+                precision = node->getProp("precision")->getValue().toInt();
+
+            // Get components setting (0=RGBA, 1=RGB, 2=R, 3=G, 4=B, 5=A)
+            int components = 0;
+            if (node->hasProp("components"))
+                components = node->getProp("components")->getValue().toInt();
+
+            const QString baseName =
+                ExportNamer::expand(pattern, document->name, texture->name, outputName);
+            const QString filename = namer.claim(baseName) + ".png";
+            const QString fullPath = destination + "/" + filename;
+
+            if (!node->texture) {
+                failures << QString("%1: not rendered").arg(filename);
+                continue;
+            }
+            ExportResult result = exporter.exportTexture(node->texture, fullPath,
+                                                         precision, components);
+            if (result.success)
+                successCount++;
+            else
+                failures << QString("%1: %2").arg(filename, result.errorMessage);
+        }
+
+        if (previousContext && previousSurface)
+            previousContext->makeCurrent(previousSurface);
         else
-            failures << QString("%1: %2").arg(filename, result.errorMessage);
+            r->ctx->doneCurrent();
     }
 
-    // Restore previous context
-    if (previousContext && previousSurface) {
-        previousContext->makeCurrent(previousSurface);
+    if (this->renderer == r) {
+        r->setProject(active);
+        r->update();
     }
-    else {
-        this->renderer->ctx->doneCurrent();
+    const QStringList renamed = namer.renamed();
+
+    if (cancelled) {
+        Telemetry::breadcrumb("export", "export cancelled while rendering");
+        if (successCount == 0)
+            return;
     }
 
     Telemetry::breadcrumb("export", "export finished",
@@ -1466,7 +1710,6 @@ void MainWindow::handleExport(const QString& destination,
                            {"failed", (int64_t)failures.size()},
                            {"renamed", (int64_t)renamed.size()}});
 
-    // Show result message
     QString message =
         QString("Exported %1 file(s) to:\n%2").arg(successCount).arg(destination);
 
@@ -1545,20 +1788,54 @@ void MainWindow::updateRecentFilesMenu()
     });
 }
 
-void MainWindow::onCleanChanged(bool clean)
+void MainWindow::onCleanChanged(bool)
 {
-    if (!project)
+    updateWindowTitle();
+}
+
+bool MainWindow::isDocumentClean() const
+{
+    if (!documentStack->isClean())
+        return false;
+    for (auto* stack : textureStacks)
+        if (!stack->isClean())
+            return false;
+    return true;
+}
+
+void MainWindow::markDocumentDirty()
+{
+    documentStack->resetClean();
+    updateWindowTitle();
+}
+
+void MainWindow::markDocumentSaved()
+{
+    documentStack->setClean();
+    for (auto* stack : std::as_const(textureStacks))
+        stack->setClean();
+    updateWindowTitle();
+}
+
+void MainWindow::updateWindowTitle()
+{
+    if (!document)
         return;
-    QString title = project->name + " - TextureLab";
-    setWindowTitle(clean ? title : "*" + title);
+    // "Bricks - TextureLab", or "Bricks › Mortar - TextureLab" once the file
+    // holds more than one texture.
+    QString title = document->name;
+    if (project && document->textures.size() > 1)
+        title += QString::fromUtf8(" \u203a ") + project->name;
+    title += " - TextureLab";
+    setWindowTitle(isDocumentClean() ? title : "*" + title);
 }
 
 bool MainWindow::promptSaveIfDirty()
 {
-    if (undoStack->isClean())
+    if (isDocumentClean())
         return true;
 
-    QString name = project ? project->name : "Untitled";
+    QString name = document ? document->name : "Untitled";
     auto choice = QMessageBox::question(
         dialogParent(), "Unsaved Changes",
         QString("Save changes to \"%1\" before continuing?").arg(name),
@@ -1566,7 +1843,7 @@ bool MainWindow::promptSaveIfDirty()
 
     if (choice == QMessageBox::Save) {
         saveProject();
-        return undoStack->isClean(); // false if save was cancelled
+        return isDocumentClean(); // false if save was cancelled
     }
     return choice == QMessageBox::Discard;
 }
@@ -1617,4 +1894,253 @@ MainWindow::~MainWindow()
         delete this->renderer;
         this->renderer = nullptr;
     }
+}
+// --- Project panel ----------------------------------------------------------
+
+void MainWindow::connectProjectPanel()
+{
+    auto* p = projectPanel;
+    connect(p, &ProjectPanel::textureActivated, this,
+            [this](const TextureProjectPtr& t) { setActiveTexture(t); });
+    connect(p, &ProjectPanel::newTextureRequested, this, &MainWindow::addNewTexture);
+    connect(p, &ProjectPanel::duplicateTextureRequested, this,
+            &MainWindow::duplicateTexture);
+    connect(p, &ProjectPanel::deleteTextureRequested, this, &MainWindow::deleteTexture);
+    connect(p, &ProjectPanel::renameTextureRequested, this,
+            [this](const TextureProjectPtr& t, const QString& name) {
+                const QString unique = document->uniqueTextureName(name, t);
+                if (unique != t->name)
+                    documentStack->push(new RenameTextureCommand(document, t, unique));
+                else
+                    projectPanel->refresh();
+            });
+    connect(p, &ProjectPanel::entryTextureRequested, this,
+            [this](const TextureProjectPtr& t) {
+                documentStack->push(new SetEntryTextureCommand(document, t->textureId));
+            });
+    connect(p, &ProjectPanel::importImagesRequested, this, &MainWindow::importImages);
+    connect(p, &ProjectPanel::renameImageRequested, this,
+            [this](const QString& id, const QString& name) {
+                documentStack->push(new RenameAssetCommand(document, id, name));
+            });
+    connect(p, &ProjectPanel::replaceImageRequested, this, &MainWindow::replaceImage);
+    connect(p, &ProjectPanel::deleteImagesRequested, this, &MainWindow::deleteImages);
+    connect(p, &ProjectPanel::removeUnusedRequested, this,
+            &MainWindow::removeUnusedImages);
+    connect(p, &ProjectPanel::exportImageRequested, this, &MainWindow::exportImage);
+    connect(p, &ProjectPanel::revealUsagesRequested, this, [this](const QString& id) {
+        QStringList lines;
+        for (const auto& site : document->findAssetRefs(id)) {
+            QString where;
+            switch (site.kind) {
+            case AssetRefSite::NodeProp: {
+                auto node = site.texture->nodes.value(site.owner);
+                where = node ? node->title : site.owner;
+                break;
+            }
+            case AssetRefSite::Variable:
+                if (auto var = site.texture->getVariableById(site.owner))
+                    where = "Variable " + var->displayName();
+                break;
+            case AssetRefSite::Preset:
+                if (auto preset = site.texture->presetById(site.owner))
+                    where = "Preset " + preset->name;
+                break;
+            case AssetRefSite::SavedValue:
+                continue; // the saved copy of a variable, not a use of its own
+            }
+            lines << QString::fromUtf8("%1 › %2").arg(site.texture->name, where);
+        }
+        lines.removeDuplicates();
+        QMessageBox::information(
+            this, "Usages",
+            lines.isEmpty()
+                ? QString("\"%1\" isn't used anywhere.").arg(document->assetName(id))
+                : QString("\"%1\" is used in:\n\n%2")
+                      .arg(document->assetName(id), lines.join("\n")));
+    });
+}
+
+void MainWindow::updateTextureThumbnail()
+{
+    if (!project || !renderer || !renderer->isRenderComplete())
+        return;
+    // The texture's first channel (spec §A5 thumbnails): albedo if it has
+    // one, else whichever is assigned first.
+    QString nodeId = project->textureChannels.value(TextureChannel::Albedo);
+    if (nodeId.isEmpty() && !project->textureChannels.isEmpty())
+        nodeId = project->textureChannels.first();
+    auto node = project->nodes.value(nodeId);
+    if (!node || !node->texture)
+        return;
+    const QImage image = renderer->readNodeImage(node);
+    if (!image.isNull())
+        projectPanel->setTextureThumbnail(
+            project, image.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+void MainWindow::addNewTexture()
+{
+    if (!document)
+        return;
+    graphWidget->syncPositionsToModel();
+    auto texture = TextureProject::createEmpty();
+    texture->name = document->uniqueTextureName("Texture");
+    // New textures start at the size the user is working at.
+    if (project) {
+        texture->textureWidth = project->textureWidth;
+        texture->textureHeight = project->textureHeight;
+    }
+    texture->filePath = document->filePath;
+    const int index = project ? int(document->textures.indexOf(project)) + 1
+                              : int(document->textures.size());
+    documentStack->push(new AddTextureCommand(document, texture, index));
+    projectDock->toggleView(true);
+    projectDock->raise();
+    projectPanel->editTextureName(texture);
+}
+
+void MainWindow::duplicateTexture(const TextureProjectPtr& texture)
+{
+    if (!document || !texture)
+        return;
+    if (texture == project)
+        graphWidget->syncPositionsToModel();
+    // The saved form is a complete copy: nodes, variables, presets, nodes
+    // this build can't load. Node ids stay as they are; they're only unique
+    // within a texture.
+    auto copy = Project::loadTextureFromJson(Project::saveTextureJson(texture));
+    copy->name = document->uniqueTextureName(texture->name + " Copy");
+    copy->filePath = document->filePath;
+    copy->packageEntry = texture->packageEntry;
+    const int index = int(document->textures.indexOf(texture)) + 1;
+    documentStack->push(
+        new AddTextureCommand(document, copy, index, "Duplicate Texture"));
+}
+
+void MainWindow::deleteTexture(const TextureProjectPtr& texture)
+{
+    if (!document || !texture || document->textures.size() < 2)
+        return;
+    // Undoable (Ctrl+Z in the Project panel), so no confirmation.
+    documentStack->push(new RemoveTextureCommand(document, texture));
+}
+
+void MainWindow::importImages(const QStringList& requested)
+{
+    if (!document)
+        return;
+    QStringList paths = requested;
+    if (paths.isEmpty()) {
+        paths = QFileDialog::getOpenFileNames(
+            this, "Import Images", QString(),
+            "Images (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff *.bmp);;All Files (*)");
+        if (paths.isEmpty())
+            return;
+    }
+    QList<QPair<QString, QString>> assets;
+    QStringList failures;
+    for (const QString& path : paths) {
+        QString error;
+        const QString id = AssetStore::instance().addImageFile(path, &error);
+        if (id.isEmpty())
+            failures << QString("%1: %2").arg(QFileInfo(path).fileName(), error);
+        else
+            assets.append({id, QFileInfo(path).fileName()});
+    }
+    if (!assets.isEmpty())
+        documentStack->push(new ImportAssetsCommand(document, assets));
+    if (!failures.isEmpty())
+        QMessageBox::warning(this, "Import Images",
+                             "These files couldn't be imported:\n\n" + failures.join("\n"));
+}
+
+void MainWindow::replaceImage(const QString& assetId)
+{
+    if (!document)
+        return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, QString("Replace \"%1\"").arg(document->assetName(assetId)), QString(),
+        "Images (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff *.bmp);;All Files (*)");
+    if (path.isEmpty())
+        return;
+    QString error;
+    const QString newId = AssetStore::instance().addImageFile(path, &error);
+    if (newId.isEmpty()) {
+        QMessageBox::warning(this, "Replace Image",
+                             QString("%1 couldn't be read: %2")
+                                 .arg(QFileInfo(path).fileName(), error));
+        return;
+    }
+    if (newId == assetId)
+        return; // the same image
+    documentStack->push(
+        new ReplaceAssetCommand(document, assetId, newId, QFileInfo(path).fileName()));
+}
+
+void MainWindow::deleteImages(const QStringList& assetIds)
+{
+    if (!document || assetIds.isEmpty())
+        return;
+    // In use: say where, and offer to clear those uses (spec §A8).
+    QStringList where;
+    for (const auto& id : assetIds)
+        for (const auto& site : document->findAssetRefs(id))
+            if (site.kind != AssetRefSite::SavedValue)
+                where << QString::fromUtf8("%1 › %2")
+                             .arg(site.texture->name,
+                                  site.kind == AssetRefSite::NodeProp &&
+                                          site.texture->nodes.value(site.owner)
+                                      ? site.texture->nodes.value(site.owner)->title
+                                      : QString("a variable or preset"));
+    where.removeDuplicates();
+    if (!where.isEmpty()) {
+        QMessageBox box(QMessageBox::Warning, "Delete Image",
+                        QString("%1 in use:\n\n%2\n\nDeleting clears these uses.")
+                            .arg(assetIds.size() == 1 ? "This image is" : "These images are",
+                                 where.join("\n")),
+                        QMessageBox::Cancel, this);
+        auto* del = box.addButton("Delete and Clear Uses", QMessageBox::DestructiveRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() != del)
+            return;
+    }
+    documentStack->push(new RemoveAssetsCommand(
+        document, assetIds, assetIds.size() == 1 ? "Delete Image" : "Delete Images"));
+}
+
+void MainWindow::removeUnusedImages()
+{
+    if (!document)
+        return;
+    const QSet<QString> used = document->usedAssetIds();
+    QStringList unused;
+    for (const auto& id : document->assetIds())
+        if (!used.contains(id))
+            unused << id;
+    if (!unused.isEmpty())
+        documentStack->push(
+            new RemoveAssetsCommand(document, unused, "Remove Unused Images"));
+}
+
+void MainWindow::exportImage(const QString& assetId)
+{
+    AssetStore& store = AssetStore::instance();
+    if (!document || !store.contains(assetId))
+        return;
+    const QString ext = AssetStore::extensionForMime(store.info(assetId).mime);
+    QString name = document->assetName(assetId);
+    if (QFileInfo(name).suffix().isEmpty())
+        name += "." + ext;
+    const QString path = QFileDialog::getSaveFileName(this, "Export Image", name,
+                                                      QString("*.%1").arg(ext));
+    if (path.isEmpty())
+        return;
+    // The bytes exactly as stored: no re-encode.
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(store.bytes(assetId)) < 0 ||
+        !file.commit())
+        QMessageBox::warning(this, "Export Image",
+                             QString("Could not write:\n%1\n\n%2").arg(path, file.errorString()));
 }

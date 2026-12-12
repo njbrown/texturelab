@@ -1,4 +1,8 @@
 #include "graphwidget.h"
+#include "projectpanel.h"
+#include "../package/assetstore.h"
+#include "../undo/propertychangecommand.h"
+#include "../props.h"
 #include "../clipboard.h"
 #include "../undo/undocommands.h"
 #include <QAction>
@@ -341,15 +345,25 @@ void GraphWidget::applySeed(int seed)
         renderer->update();
 }
 
+void GraphWidget::forgetScenes()
+{
+    scenes.clear();
+}
+
+void GraphWidget::forgetScene(const TextureProjectPtr& project)
+{
+    scenes.remove(project);
+}
+
 void GraphWidget::setTextureProject(TextureProjectPtr project)
 {
-    // generate nodes from texture project
-
-    //   auto scene = graph->scene();
-    auto scene = nodegraph::Scene::create();
-    // auto scene = new nodegraph::Scene();
-    this->scene = scene;
-    this->project = project;
+    // Remember where the view was on the texture being left.
+    if (this->project && scenes.contains(this->project)) {
+        auto& cached = scenes[this->project];
+        cached.transform = graph->transform();
+        cached.center = graph->mapToScene(graph->viewport()->rect().center());
+        cached.hasView = true;
+    }
 
     // Update toolbar controls from project settings
     {
@@ -366,6 +380,30 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
     if (project && project->library) {
         searchPopup->setLibrary(project->library);
     }
+
+    // Back to a texture shown before: its scene, as it was.
+    if (scenes.contains(project)) {
+        const CachedScene cached = scenes.value(project);
+        this->scene = cached.scene;
+        this->project = project;
+        graph->setNodeGraphScene(scene);
+        if (cached.hasView) {
+            graph->setTransform(cached.transform);
+            graph->centerOn(cached.center);
+        }
+        // Renders that finished while another texture was shown.
+        for (const auto& node : project->nodes)
+            if (auto gnode = scene->getNodeById(node->id);
+                gnode && node->isGraphicsResourcesInitialized())
+                gnode->setTextureId(node->textureId());
+        scene->update();
+        return;
+    }
+
+    auto scene = nodegraph::Scene::create();
+    this->scene = scene;
+    this->project = project;
+    scenes.insert(project, {scene, QTransform(), QPointF(), false});
 
     // add nodes
     for (auto node : project->nodes) {
@@ -404,6 +442,11 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
 
     // graph->setNodeGraphScene(nodegraph::ScenePtr(scene));
     graph->setNodeGraphScene(scene);
+
+    // First time this texture is shown: start on its graph, not wherever the
+    // view was left.
+    if (!project->nodes.isEmpty())
+        graph->centerOn(scene->itemsBoundingRect().center());
 }
 
 void GraphWidget::addNode(const TextureNodePtr& node)
@@ -459,7 +502,8 @@ void GraphWidget::dragEnterEvent(QDragEnterEvent* evt)
     // from the Library panel). Anything else — e.g. a .texture file
     // dragged in from the OS — must be left ignored so Qt forwards it up
     // to MainWindow's dragEnterEvent instead of it being swallowed here.
-    if (evt->mimeData()->hasFormat(LIBRARY_ITEM_MIME_FORMAT))
+    if (evt->mimeData()->hasFormat(LIBRARY_ITEM_MIME_FORMAT) ||
+        evt->mimeData()->hasFormat(ProjectPanel::kAssetMime))
         evt->acceptProposedAction();
     else
         evt->ignore();
@@ -467,7 +511,8 @@ void GraphWidget::dragEnterEvent(QDragEnterEvent* evt)
 
 void GraphWidget::dragMoveEvent(QDragMoveEvent* evt)
 {
-    if (evt->mimeData()->hasFormat(LIBRARY_ITEM_MIME_FORMAT))
+    if (evt->mimeData()->hasFormat(LIBRARY_ITEM_MIME_FORMAT) ||
+        evt->mimeData()->hasFormat(ProjectPanel::kAssetMime))
         evt->acceptProposedAction();
     else
         evt->ignore();
@@ -476,6 +521,38 @@ void GraphWidget::dragMoveEvent(QDragMoveEvent* evt)
 void GraphWidget::dropEvent(QDropEvent* evt)
 {
     auto mimeData = evt->mimeData();
+
+    // Images from the Project panel: an image node per image, using the
+    // asset (spec §A8), as one undo step.
+    if (mimeData->hasFormat(ProjectPanel::kAssetMime) && project && undoStack) {
+        const QStringList ids =
+            QString::fromUtf8(mimeData->data(ProjectPanel::kAssetMime)).split('\n');
+        QPointF pos = this->graph->mapToScene(evt->position().toPoint());
+        undoStack->beginMacro(ids.size() == 1 ? "Add Image Node" : "Add Image Nodes");
+        for (const QString& id : ids) {
+            if (id.isEmpty())
+                continue;
+            auto* add = new AddNodeCommand(project, scene, renderer, "image",
+                                           QVector2D(pos));
+            const QString nodeId = add->nodeId();
+            undoStack->push(add);
+            auto node = project->nodes.value(nodeId);
+            if (node && node->props.contains("image")) {
+                const QString ref = AssetStore::refForId(id);
+                const QVariant before = node->props["image"]->getValue();
+                node->props["image"]->setValue(ref);
+                project->markNodeAsDirty(node);
+                undoStack->push(new PropertyChangeCommand(node, project, renderer,
+                                                          "image", before, ref));
+            }
+            pos += QPointF(30, 30);
+        }
+        undoStack->endMacro();
+        if (renderer)
+            renderer->update();
+        evt->acceptProposedAction();
+        return;
+    }
     if (mimeData->hasFormat(LIBRARY_ITEM_MIME_FORMAT)) {
         auto data = (const LibraryItemMimeData*)mimeData;
         auto scenePos = this->graph->mapToScene(evt->position().toPoint());

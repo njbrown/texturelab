@@ -2,7 +2,6 @@
 #define MODELS_H
 
 #include "gradient.h"
-#include "package/packagestate.h"
 #include "variables.h"
 #include <QEnableSharedFromThis>
 #include <QList>
@@ -109,8 +108,12 @@ public:
         bool isEmpty() const { return nodes.isEmpty() && keys.isEmpty() && sceneKeys.isEmpty(); }
     } preserved;
 
-    // The .tlab package this texture was read from, if any (package/tlab.h).
-    PackageState package;
+    // This texture's id in its document's package ("tex_…"; spec §A4).
+    // Assigned by TextureDocument::ensureTextureIds when empty.
+    QString textureId;
+    // Keys on the texture's manifest entry other than id/name/path, written
+    // back as they were read.
+    QJsonObject packageEntry;
 
     TextureNodePtr getNodeById(const QString& id);
     ConnectionPtr getConnectionById(const QString& id);

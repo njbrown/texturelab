@@ -176,6 +176,12 @@ set(CORE_SOURCES
     ./package/assetstore.cpp
     ./package/tlab.h
     ./package/tlab.cpp
+    ./document.h
+    ./document.cpp
+    ./exportnames.h
+    ./exportnames.cpp
+    ./undo/documentcommands.h
+    ./undo/documentcommands.cpp
     ./telemetry.h
     ./telemetry.cpp
     ./systeminfo.h
@@ -239,6 +245,8 @@ set(PROJECT_SOURCES
         ./exporter.cpp
         ./widgets/graphwidget.h
         ./widgets/graphwidget.cpp
+        ./widgets/projectpanel.h
+        ./widgets/projectpanel.cpp
         ./widgets/librarywidget.h
         ./widgets/librarywidget.cpp
         ./widgets/nodesearchpopup.h

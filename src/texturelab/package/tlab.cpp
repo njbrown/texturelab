@@ -37,6 +37,12 @@ FileKind sniff(const QByteArray& head)
                                              : FileKind::Unknown;
 }
 
+bool isValidTextureId(const QString& id)
+{
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_-]{1,64}$"));
+    return valid.match(id).hasMatch();
+}
+
 QString newTextureId()
 {
     return QStringLiteral("tex_") +
@@ -131,6 +137,7 @@ ReadResult readLegacy(const QByteArray& bytes)
     ReadResult r;
     r.ok = true;
     r.graph = doc.object();
+    r.textures.append({QString(), QString(), r.graph, QJsonObject()});
     return r;
 }
 
@@ -197,69 +204,74 @@ ReadResult readPackage(const QByteArray& bytes)
     PackageState& pkg = r.package;
     pkg.fromPackage = true;
 
-    // Textures: the entry texture is opened, the others kept as they are.
+    // Textures, each parsed into the loader's JSON shape.
     const QJsonArray textures = manifest.value("textures").toArray();
     if (textures.isEmpty())
         return fail(damaged(QStringLiteral("no textures")));
-    QString entryId = manifest.value("entryTexture").toString();
-    if (entryId.isEmpty())
-        entryId = textures.first().toObject().value("id").toString();
-    bool foundEntry = false;
     QSet<QString> textureIds;
     for (const auto& item : textures) {
-        const QJsonObject entry = item.toObject();
+        QJsonObject entry = item.toObject();
         const QString id = entry.value("id").toString();
         const QString path = entry.value("path").toString();
-        if (id.isEmpty() || textureIds.contains(id))
+        if (!isValidTextureId(id) || textureIds.contains(id))
             return fail(damaged(QStringLiteral("bad texture id")));
         textureIds.insert(id);
         const auto graphBytes = entryBytes(path);
         if (!graphBytes)
             return fail(damaged(QStringLiteral("missing texture %1").arg(path)));
-
-        if (id != entryId || foundEntry) {
-            pkg.otherTextures.append({entry, *graphBytes});
-            continue;
-        }
-        foundEntry = true;
         const auto graphDoc = QJsonDocument::fromJson(*graphBytes, &parseError);
         if (parseError.error != QJsonParseError::NoError || !graphDoc.isObject())
             return fail(damaged(QStringLiteral("unreadable texture %1").arg(path)));
-        r.graph = graphDoc.object();
-        pkg.textureId = id;
-        r.name = entry.value("name").toString(r.graph.value("name").toString());
-        QJsonObject extra = entry;
-        extra.remove("id");
-        extra.remove("name");
-        extra.remove("path");
-        pkg.textureEntryExtra = extra;
+
+        ReadResult::Texture t;
+        t.id = id;
+        t.graph = graphDoc.object();
+        t.name = entry.value("name").toString(t.graph.value("name").toString());
+
+        // The graph's own id/name are the manifest's; keep them out of the
+        // loader's unknown keys.
+        t.graph.remove("id");
+        t.graph.remove("name");
+
+        // Every node has the one output "output" until multi-output (§A7.2,
+        // behind a required feature), so the default says nothing. Dropping
+        // it keeps connections the loader holds verbatim (to unknown nodes)
+        // the same as the rest.
+        if (t.graph.contains("connections")) {
+            QJsonArray connections;
+            for (const auto& c : t.graph.value("connections").toArray()) {
+                QJsonObject con = c.toObject();
+                if (con.value("leftNodeOutput").toString() == QLatin1String("output"))
+                    con.remove("leftNodeOutput");
+                connections.append(con);
+            }
+            t.graph.insert("connections", connections);
+        }
+
+        // Export settings live in the manifest (spec §A4); the loader reads
+        // them from the graph JSON.
+        if (manifest.value("export").isObject())
+            t.graph.insert("export", manifest.value("export"));
+
+        entry.remove("id");
+        entry.remove("name");
+        entry.remove("path");
+        t.entry = entry;
+        r.textures.append(t);
     }
-    if (!foundEntry)
-        return fail(damaged(QStringLiteral("the entry texture is missing")));
-
-    // The graph's own id/name are the manifest's; keep them out of the
-    // loader's unknown keys.
-    r.graph.remove("id");
-    r.graph.remove("name");
-
-    // Every node has the one output "output" until multi-output (§A7.2,
-    // behind a required feature), so the default says nothing. Dropping it
-    // keeps connections the loader holds verbatim (to unknown nodes) the
-    // same as the rest.
-    QJsonArray connections;
-    for (const auto& item : r.graph.value("connections").toArray()) {
-        QJsonObject con = item.toObject();
-        if (con.value("leftNodeOutput").toString() == QLatin1String("output"))
-            con.remove("leftNodeOutput");
-        connections.append(con);
+    r.entryTextureId = manifest.value("entryTexture").toString();
+    r.entryIndex = -1;
+    for (int i = 0; i < r.textures.size(); ++i)
+        if (r.textures[i].id == r.entryTextureId)
+            r.entryIndex = i;
+    if (r.entryIndex < 0) {
+        if (manifest.contains("entryTexture"))
+            return fail(damaged(QStringLiteral("the entry texture is missing")));
+        r.entryIndex = 0;
+        r.entryTextureId = r.textures[0].id;
     }
-    if (r.graph.contains("connections"))
-        r.graph.insert("connections", connections);
-
-    // Export settings live in the manifest (spec §A4); the loader reads them
-    // from the graph JSON.
-    if (manifest.value("export").isObject())
-        r.graph.insert("export", manifest.value("export"));
+    r.graph = r.textures[r.entryIndex].graph;
+    r.name = r.textures[r.entryIndex].name;
 
     // Assets: verified, then into the store.
     for (const auto& item : manifest.value("assets").toArray()) {
@@ -283,6 +295,10 @@ ReadResult readPackage(const QByteArray& bytes)
         pkg.assetEntries.insert(id, entry);
         pkg.sourceAssetNames.insert(id, path);
     }
+
+    if (const auto thumb = entryBytes(QStringLiteral("thumbnail.png"));
+        thumb && AssetStore::sniffImageMime(*thumb) == QLatin1String("image/png"))
+        pkg.thumbnail = *thumb;
 
     static const QSet<QString> written = {
         "format", "formatVersion", "appVersion", "maxLibraryVersion",
@@ -366,20 +382,15 @@ LibVersion maxVersion(LibVersion a, LibVersion b)
     return int(a) >= int(b) ? a : b;
 }
 
-} // namespace
-
-WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailPng,
-                  const QString& appVersion)
+// One texture's graph entry (§A5): today's .texture schema minus the
+// file-level keys.
+QByteArray graphJson(const TextureProjectPtr& texture, QJsonValue* exportSettings)
 {
-    WriteResult result;
-    PackageState& pkg = texture->package;
-    if (pkg.textureId.isEmpty() || !isFlatName(pkg.textureId))
-        pkg.textureId = newTextureId();
-
-    // The graph: today's .texture schema minus the file-level keys (§A5).
     QJsonObject graph = Project::saveTextureJson(texture);
-    const QJsonValue exportSettings = graph.take("export");
-    graph.insert("id", pkg.textureId);
+    const QJsonValue settings = graph.take("export");
+    if (exportSettings)
+        *exportSettings = settings;
+    graph.insert("id", texture->textureId);
     graph.insert("name", texture->name);
 
     // Connections name the output they leave from; every node has one,
@@ -406,21 +417,43 @@ WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailP
     }
     editor.insert("textureChannels", channels);
     graph.insert("editor", editor);
+    return QJsonDocument(graph).toJson(QJsonDocument::Indented);
+}
 
-    const QString graphName = pkg.textureId + QStringLiteral(".graph.json");
-    const QByteArray graphBytes = QJsonDocument(graph).toJson(QJsonDocument::Indented);
+} // namespace
 
-    // Which assets go in: everything referenced by any texture, plus the
-    // ones the user imported into the project (origin "project").
+WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
+                  const QString& appVersion)
+{
+    WriteResult result;
+    PackageState& pkg = document.package;
+    if (document.textures.isEmpty()) {
+        result.error = QStringLiteral("the document has no textures");
+        return result;
+    }
+    document.ensureTextureIds();
+
+    // Graphs, and which assets go in: everything any texture refers to, plus
+    // the ones the user imported into the project (origin "project").
     QSet<QString> used;
-    collectAssetRefs(graph, used);
-    LibVersion maxLib = libVersionFromString(texture->libraryVersion);
-    for (const auto& other : pkg.otherTextures) {
-        const auto doc = QJsonDocument::fromJson(other.graph);
-        collectAssetRefs(doc.object(), used);
-        const QString v = doc.object().value("libraryVersion").toString();
-        if (!v.isEmpty())
-            maxLib = maxVersion(maxLib, libVersionFromString(v));
+    LibVersion maxLib = libVersionFromString(document.textures.first()->libraryVersion);
+    QList<QPair<QString, QByteArray>> graphs; // entry name -> bytes
+    QJsonArray textures;
+    for (const auto& texture : document.textures) {
+        // Export settings are the document's; the texture's copy is ignored.
+        texture->exportFilePattern = document.exportFilePattern;
+        texture->exportDestination = document.exportDestination;
+        const QByteArray bytes = graphJson(texture, nullptr);
+        collectAssetRefs(QJsonDocument::fromJson(bytes).object(), used);
+        maxLib = maxVersion(maxLib, libVersionFromString(texture->libraryVersion));
+        const QString name = texture->textureId + QStringLiteral(".graph.json");
+        graphs.append({name, bytes});
+
+        QJsonObject entry = texture->packageEntry;
+        entry.insert("id", texture->textureId);
+        entry.insert("name", texture->name);
+        entry.insert("path", name);
+        textures.append(entry);
     }
     for (auto it = pkg.assetEntries.begin(); it != pkg.assetEntries.end(); ++it)
         if (it.value().value("origin").toString() == QLatin1String("project"))
@@ -436,17 +469,10 @@ WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailP
     manifest.insert("appVersion", appVersion);
     manifest.insert("maxLibraryVersion", libVersionToString(maxLib));
     manifest.insert("requiredFeatures", QJsonArray()); // none exist yet
-    manifest.insert("entryTexture", pkg.textureId);
-
-    QJsonArray textures;
-    QJsonObject entry = pkg.textureEntryExtra;
-    entry.insert("id", pkg.textureId);
-    entry.insert("name", texture->name);
-    entry.insert("path", graphName);
-    textures.append(entry);
-    for (const auto& other : pkg.otherTextures)
-        textures.append(other.entry);
+    manifest.insert("entryTexture", document.entryTexture()->textureId);
     manifest.insert("textures", textures);
+    QJsonObject exportSettings{{"filePattern", document.exportFilePattern},
+                               {"destination", document.exportDestination}};
 
     AssetStore& store = AssetStore::instance();
     QJsonArray assets;
@@ -473,7 +499,7 @@ WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailP
         result.assetNames.insert(id, name);
     }
     manifest.insert("assets", assets);
-    manifest.insert("export", exportSettings.isObject() ? exportSettings : QJsonObject());
+    manifest.insert("export", exportSettings);
 
     const QByteArray manifestBytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
 
@@ -491,11 +517,11 @@ WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailP
     };
     add(QStringLiteral("mimetype"), QByteArray(kMimeType), false);
     add(QStringLiteral("manifest.json"), manifestBytes, true);
-    add(graphName, graphBytes, true);
-    for (const auto& other : pkg.otherTextures)
-        add(other.entry.value("path").toString(), other.graph, true);
-    if (!thumbnailPng.isEmpty())
-        add(QStringLiteral("thumbnail.png"), thumbnailPng, false);
+    for (const auto& [name, bytes] : graphs)
+        add(name, bytes, true);
+    result.thumbnail = thumbnailPng.isEmpty() ? pkg.thumbnail : thumbnailPng;
+    if (!result.thumbnail.isEmpty())
+        add(QStringLiteral("thumbnail.png"), result.thumbnail, false);
 
     RawSource source(pkg);
     for (auto it = result.assetNames.begin(); ok && it != result.assetNames.end(); ++it) {
@@ -534,6 +560,7 @@ void markSaved(PackageState& package, const QString& path, const WriteResult& re
     package.sourceSize = info.size();
     package.sourceModified = info.lastModified();
     package.sourceAssetNames = result.assetNames;
+    package.thumbnail = result.thumbnail;
     // What the file now records about each asset.
     QMap<QString, QJsonObject> kept;
     for (auto it = result.assetNames.begin(); it != result.assetNames.end(); ++it) {

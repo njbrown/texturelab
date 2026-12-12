@@ -139,13 +139,43 @@ struct Package {
     }
 };
 
+// The document each texture under test belongs to, so writing it again keeps
+// the package state (raw copies, asset names) the way the app does.
+QHash<TextureProject*, TextureDocumentPtr> documents;
+
+TextureDocumentPtr documentOf(const TextureProjectPtr& t)
+{
+    auto doc = documents.value(t.data());
+    if (!doc) {
+        doc = TextureDocument::wrap(t);
+        documents.insert(t.data(), doc);
+    }
+    return doc;
+}
+
+// The entry texture of what was read.
 TextureProjectPtr load(const tlab::ReadResult& r)
 {
-    auto t = Project::loadTextureFromJson(r.graph);
-    t->package = r.package;
-    if (!r.name.isEmpty())
-        t->name = r.name;
-    return t;
+    auto doc = Project::loadDocument(r);
+    for (const auto& t : doc->textures)
+        documents.insert(t.data(), doc);
+    return doc->entryTexture();
+}
+
+TextureProjectPtr loadFile(const QString& path)
+{
+    auto doc = Project::loadDocumentFile(path);
+    if (!doc)
+        return {};
+    for (const auto& t : doc->textures)
+        documents.insert(t.data(), doc);
+    return doc->entryTexture();
+}
+
+tlab::WriteResult write(const TextureProjectPtr& t, const QByteArray& thumbnail = {},
+                        const QString& appVersion = "test")
+{
+    return tlab::write(*documentOf(t), thumbnail, appVersion);
 }
 
 // Comparable form of a texture: saveTextureJson minus what legitimately
@@ -216,19 +246,19 @@ void TestPackage::legacyRoundTrip_data()
 void TestPackage::legacyRoundTrip()
 {
     QFETCH(QString, path);
-    auto legacy = Project::loadTexture(path);
+    auto legacy = loadFile(path);
     QVERIFY(legacy);
-    QCOMPARE(legacy->package.fromPackage, path.endsWith(".tlab"));
+    QCOMPARE(documentOf(legacy)->package.fromPackage, path.endsWith(".tlab"));
     const QJsonObject before = canonical(legacy);
 
-    auto written = tlab::write(legacy, QByteArray(), "test");
+    auto written = write(legacy);
     QVERIFY2(written.ok, qPrintable(written.error));
     QVERIFY(written.missingAssets.isEmpty());
 
     auto read = tlab::readBytes(written.bytes);
     QVERIFY2(read.ok, qPrintable(read.error));
     QVERIFY(read.package.fromPackage);
-    QCOMPARE(read.package.textureId, legacy->package.textureId);
+    QCOMPARE(read.entryTextureId, legacy->textureId);
     auto reloaded = load(read);
     QCOMPARE(canonical(reloaded), before);
 }
@@ -236,9 +266,9 @@ void TestPackage::legacyRoundTrip()
 void TestPackage::writeIsAFixedPoint()
 {
     for (const auto& path : corpus()) {
-        auto t = Project::loadTexture(path);
-        auto first = tlab::write(t, QByteArray(), "test");
-        auto again = tlab::write(load(tlab::readBytes(first.bytes)), QByteArray(), "test");
+        auto t = loadFile(path);
+        auto first = tlab::write(*documentOf(t), QByteArray(), "test");
+        auto again = write(load(tlab::readBytes(first.bytes)));
         const auto a = unzip(first.bytes), b = unzip(again.bytes);
         QCOMPARE(a.keys(), b.keys());
         for (const auto& name : a.keys())
@@ -256,7 +286,7 @@ void TestPackage::readsMinimalPackage()
     auto r = tlab::readBytes(p.bytes());
     QVERIFY2(r.ok, qPrintable(r.error));
     QCOMPARE(r.name, QString("A"));
-    QCOMPARE(r.package.textureId, QString("tex_a"));
+    QCOMPARE(r.entryTextureId, QString("tex_a"));
     QVERIFY(!r.graph.contains("id"));
     auto t = load(r);
     auto image = static_cast<ImageProp*>(t->nodes["n1"]->props["image"]);
@@ -411,14 +441,14 @@ void TestPackage::dropsUnusedAutoAssetsKeepsProjectAssets()
     QVERIFY2(r.ok, qPrintable(r.error));
     auto t = load(r);
 
-    auto names = unzip(tlab::write(t, {}, "test").bytes).keys();
+    auto names = unzip(write(t).bytes).keys();
     QVERIFY(names.contains(sha(p.image).mid(7) + ".png")); // used
     QVERIFY(names.contains(sha(spare).mid(7) + ".png"));   // project
     QVERIFY(!names.contains(sha(orphan).mid(7) + ".png")); // gone
 
     // Clearing the image: the asset was "auto", so it goes on the next save.
     static_cast<ImageProp*>(t->nodes["n1"]->props["image"])->setAsset(QString());
-    names = unzip(tlab::write(t, {}, "test").bytes).keys();
+    names = unzip(write(t).bytes).keys();
     QVERIFY(!names.contains(sha(p.image).mid(7) + ".png"));
     QVERIFY(names.contains(sha(spare).mid(7) + ".png"));
 }
@@ -452,9 +482,9 @@ void TestPackage::keepsWhatItDoesNotEdit()
 
     auto r = tlab::readBytes(p.bytes());
     QVERIFY2(r.ok, qPrintable(r.error));
-    QCOMPARE(r.package.otherTextures.size(), 1);
+    QCOMPARE(r.textures.size(), 2);
     auto t = load(r);
-    auto out = unzip(tlab::write(t, {}, "test").bytes);
+    auto out = unzip(write(t).bytes);
 
     const auto manifest = QJsonDocument::fromJson(out["manifest.json"].first).object();
     QCOMPARE(manifest["futureKey"].toObject()["x"].toInt(), 1);
@@ -464,8 +494,14 @@ void TestPackage::keepsWhatItDoesNotEdit()
     QCOMPARE(outTextures.size(), 2);
     QCOMPARE(outTextures[0].toObject()["color"].toString(), QString("#ff0000"));
     QCOMPARE(outTextures[1].toObject()["name"].toString(), QString("B"));
-    // The other texture's graph, byte for byte, and its image.
-    QCOMPARE(out["tex_b.graph.json"].first, json(otherGraph));
+    // The other texture is a texture of the document now: written back with
+    // its own library version and image.
+    const auto b = QJsonDocument::fromJson(out["tex_b.graph.json"].first).object();
+    QCOMPARE(b["id"].toString(), QString("tex_b"));
+    QCOMPARE(b["name"].toString(), QString("B"));
+    QCOMPARE(b["libraryVersion"].toString(), QString("v2"));
+    QCOMPARE(b["nodes"].toArray()[0].toObject()["properties"].toObject()["image"].toString(),
+             "asset:" + sha(other));
     QVERIFY(out.contains(sha(other).mid(7) + ".png"));
     // Asset metadata this version doesn't write itself.
     bool found = false;
@@ -500,7 +536,7 @@ void TestPackage::copiesUnchangedAssetsRaw()
     auto t = load(r);
     const QString assetName = sha(p.image).mid(7) + ".png";
 
-    auto out = unzip(tlab::write(t, {}, "test").bytes);
+    auto out = unzip(write(t).bytes);
     QVERIFY(!out[assetName].second); // copied raw, still deflated
     QCOMPARE(out[assetName].first, p.image);
 
@@ -510,7 +546,7 @@ void TestPackage::copiesUnchangedAssetsRaw()
         QVERIFY(f.open(QIODevice::Append));
         f.write("x");
     }
-    out = unzip(tlab::write(t, {}, "test").bytes);
+    out = unzip(write(t).bytes);
     QVERIFY(out[assetName].second); // written fresh, stored
     QCOMPARE(out[assetName].first, p.image);
 }

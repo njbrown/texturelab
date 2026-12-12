@@ -93,6 +93,10 @@ target_compile_definitions(tst_package PRIVATE
     TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
 
+# Multi-texture documents (M2): commands, assets, saving N textures, export names.
+texturelab_add_test(tst_document)
+target_link_libraries(tst_document PRIVATE texturelab_core)
+
 # M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
 texturelab_add_test(tst_dependencies)
 target_link_libraries(tst_dependencies PRIVATE texturelab_core)
@@ -106,6 +110,7 @@ target_link_libraries(tst_zipfuzz PRIVATE zipguard)
 texturelab_add_test(tst_renderer)
 target_link_libraries(tst_renderer PRIVATE texturelab_core)
 target_compile_definitions(tst_renderer PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
 # Real GL: use the session's display (xvfb in CI), not the offscreen platform.
 set_tests_properties(tst_renderer PROPERTIES ENVIRONMENT "")

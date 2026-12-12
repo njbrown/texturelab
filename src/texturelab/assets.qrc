@@ -96,6 +96,10 @@
     <file alias="icons/crosshair.svg">../icons/crosshair.svg</file>
     <file alias="icons/copy.svg">../icons/copy.svg</file>
     <file alias="icons/link.svg">../icons/link.svg</file>
+    <file alias="icons/plus.svg">../icons/plus.svg</file>
+    <file alias="icons/image.svg">../icons/image.svg</file>
+    <file alias="icons/layers.svg">../icons/layers.svg</file>
+    <file alias="icons/trash.svg">../icons/trash.svg</file>
     <file alias="icons/settings.svg">../icons/settings.svg</file>
     <file alias="icons/undo.svg">../icons/undo.svg</file>
     <file alias="icons/redo.svg">../icons/redo.svg</file>

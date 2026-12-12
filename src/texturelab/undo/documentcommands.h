@@ -1,0 +1,135 @@
+#pragma once
+
+// Undo commands for the document stack (spec §A7.5): adding, removing and
+// renaming textures, and the Project panel's asset operations. Each texture
+// has its own stack for graph edits; these live on the document's.
+//
+// Commands only change the TextureDocument. MainWindow and the Project panel
+// follow its signals, so undo and redo update the UI the same way the first
+// run does.
+
+#include "document.h"
+
+#include <QJsonObject>
+#include <QList>
+#include <QPair>
+#include <QUndoCommand>
+#include <optional>
+
+class AddTextureCommand : public QUndoCommand {
+public:
+    AddTextureCommand(TextureDocumentPtr doc, TextureProjectPtr texture, int index,
+                      const QString& text = QStringLiteral("Add Texture"));
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    TextureProjectPtr texture;
+    int index;
+};
+
+class RemoveTextureCommand : public QUndoCommand {
+public:
+    RemoveTextureCommand(TextureDocumentPtr doc, TextureProjectPtr texture);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    TextureProjectPtr texture;
+    int index = 0;
+    bool wasEntry = false;
+};
+
+class RenameTextureCommand : public QUndoCommand {
+public:
+    RenameTextureCommand(TextureDocumentPtr doc, TextureProjectPtr texture,
+                         const QString& name);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    TextureProjectPtr texture;
+    QString oldName, newName;
+};
+
+class SetEntryTextureCommand : public QUndoCommand {
+public:
+    SetEntryTextureCommand(TextureDocumentPtr doc, const QString& textureId);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    QString oldId, newId;
+};
+
+// Base for commands that change manifest asset entries: remembers what each
+// touched entry was, so undo puts back exactly that (or its absence).
+class AssetEntriesCommand : public QUndoCommand {
+protected:
+    explicit AssetEntriesCommand(TextureDocumentPtr doc) : doc(std::move(doc)) {}
+    // Records the entry as it is now, the first time `id` is touched.
+    void remember(const QString& id);
+    void restoreEntries();
+
+    TextureDocumentPtr doc;
+    QList<QPair<QString, std::optional<QJsonObject>>> before;
+};
+
+// Adds assets the user imported on purpose (origin "project", spec §A4).
+// The bytes must already be in the AssetStore.
+class ImportAssetsCommand : public AssetEntriesCommand {
+public:
+    // id -> display name
+    ImportAssetsCommand(TextureDocumentPtr doc,
+                        const QList<QPair<QString, QString>>& assets);
+    void redo() override;
+    void undo() override;
+
+private:
+    QList<QPair<QString, QString>> assets;
+};
+
+class RenameAssetCommand : public AssetEntriesCommand {
+public:
+    RenameAssetCommand(TextureDocumentPtr doc, const QString& id, const QString& name);
+    void redo() override;
+    void undo() override;
+
+private:
+    QString id, name;
+};
+
+// Replace…: every use of `oldId` now refers to `newId` (whose bytes are
+// already in the store), and the new asset takes over the old one's name and
+// origin.
+class ReplaceAssetCommand : public AssetEntriesCommand {
+public:
+    ReplaceAssetCommand(TextureDocumentPtr doc, const QString& oldId,
+                        const QString& newId, const QString& newName);
+    void redo() override;
+    void undo() override;
+
+private:
+    QString oldId, newId, newName;
+    QList<AssetRefSite> sites;
+    QStringList oldRefs;
+};
+
+// Deletes assets from the project. Uses are cleared (set to no image) when
+// there are any; "Remove unused" passes assets with none.
+class RemoveAssetsCommand : public AssetEntriesCommand {
+public:
+    RemoveAssetsCommand(TextureDocumentPtr doc, const QStringList& ids,
+                        const QString& text);
+    void redo() override;
+    void undo() override;
+
+private:
+    QStringList ids;
+    QList<AssetRefSite> sites;
+    QStringList oldRefs;
+};

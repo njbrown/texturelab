@@ -1,8 +1,13 @@
 #pragma once
 
+#include "document.h"
 #include "models.h"
 #include <QJsonObject>
 #include <QStringList>
+
+namespace tlab {
+struct ReadResult;
+}
 
 class Project
 {
@@ -10,6 +15,16 @@ public:
     // Opens a .tlab or a legacy .texture, with no library upgrade. Null if it
     // can't be read; see tlab::readFile for why.
     static TextureProjectPtr loadTexture(QString path);
+
+    // Builds the document a read file describes: one texture per graph in
+    // `read` (whose JSON the caller may have migrated in place), its assets
+    // and package state. Skipped node types from every texture go into
+    // `skippedTypes`. `name` and `filePath` are left for the caller.
+    static TextureDocumentPtr loadDocument(const tlab::ReadResult& read,
+                                           QStringList* skippedTypes = nullptr);
+    // Opens a file as a document, with no library upgrade. Null if it can't
+    // be read.
+    static TextureDocumentPtr loadDocumentFile(const QString& path);
 
     // Builds a project from already-parsed (and possibly migrated) JSON.
     // Used directly by MainWindow when it has run the JSON through

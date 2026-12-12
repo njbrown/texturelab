@@ -95,7 +95,13 @@ public:
     TextureRenderer();
     ~TextureRenderer();
     void setup();
+    // The texture to render. Switching keeps every other texture's node
+    // textures (those in setTextures), so switching back shows them at once
+    // and only re-renders what changed.
     void setProject(TextureProjectPtr project);
+    // Every texture of the open document. Nodes in none of them (and not in
+    // the active project) are freed on the next update().
+    void setTextures(const QList<TextureProjectPtr>& textures);
     void update();
     void updateOld();
 
@@ -142,6 +148,7 @@ public:
     }
 
     TextureProjectPtr project;
+    QList<TextureProjectPtr> textures;
     QOffscreenSurface* surface;
     QOpenGLContext* ctx;
 

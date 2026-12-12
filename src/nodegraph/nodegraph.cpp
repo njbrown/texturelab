@@ -82,8 +82,11 @@ NodeGraph::NodeGraph(QWidget* parent) : QGraphicsView(parent)
 
 void NodeGraph::setNodeGraphScene(const ScenePtr& scene)
 {
-    // properly cleanup old scene
+    // properly cleanup old scene. It may be shown again later (one scene per
+    // texture), so it must not keep feeding this view.
     if (!!this->_scene) {
+        this->_scene->removeEventFilter(this);
+        disconnect(this->_scene.data(), nullptr, this, nullptr);
         this->setScene(nullptr);
     }
 
@@ -95,7 +98,7 @@ void NodeGraph::setNodeGraphScene(const ScenePtr& scene)
     scene->installEventFilter(this);
 
     // connect to selection signal
-    connect(scene.data(), &QGraphicsScene::selectionChanged,
+    connect(scene.data(), &QGraphicsScene::selectionChanged, this,
             [=]() { this->handleSelectionChange(); });
 }
 
