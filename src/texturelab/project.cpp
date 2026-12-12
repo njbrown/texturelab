@@ -6,6 +6,7 @@
 #include "props.h"
 #include "package/tlab.h"
 #include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <algorithm>
 #include <QJsonArray>
@@ -41,11 +42,50 @@ TextureProjectPtr Project::loadTexture(QString path)
     auto read = tlab::readFile(path);
     if (!read.ok)
         return TextureProjectPtr(nullptr);
-    auto texture = Project::loadTextureFromJson(read.graph);
-    texture->package = read.package;
-    if (!read.name.isEmpty())
-        texture->name = read.name;
+    auto doc = loadDocument(read);
+    auto texture = doc->entryTexture();
+    texture->filePath = path;
     return texture;
+}
+
+TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
+                                         QStringList* skippedTypes)
+{
+    auto doc = TextureDocument::create();
+    doc->package = read.package;
+    for (const auto& t : read.textures) {
+        QStringList skipped;
+        auto texture = loadTextureFromJson(t.graph, &skipped);
+        texture->textureId = t.id;
+        texture->packageEntry = t.entry;
+        if (!t.name.isEmpty())
+            texture->name = t.name;
+        if (skippedTypes)
+            for (const auto& type : skipped)
+                if (!skippedTypes->contains(type))
+                    skippedTypes->append(type);
+        doc->textures.append(texture);
+    }
+    doc->entryTextureId = read.entryTextureId;
+    doc->ensureTextureIds();
+    if (auto entry = doc->entryTexture()) {
+        doc->exportFilePattern = entry->exportFilePattern;
+        doc->exportDestination = entry->exportDestination;
+    }
+    return doc;
+}
+
+TextureDocumentPtr Project::loadDocumentFile(const QString& path)
+{
+    auto read = tlab::readFile(path);
+    if (!read.ok)
+        return {};
+    auto doc = loadDocument(read);
+    doc->filePath = path;
+    doc->name = QFileInfo(path).completeBaseName();
+    for (const auto& t : doc->textures)
+        t->filePath = path;
+    return doc;
 }
 
 TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,

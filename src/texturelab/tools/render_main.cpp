@@ -81,7 +81,8 @@ int main(int argc, char* argv[])
     QCommandLineOption migrateOpt("migrate", "Upgrade to the current node library before rendering.");
     QCommandLineOption timeoutOpt("timeout", "Seconds to wait for the render. Default 120.", "s", "120");
     QCommandLineOption writeTlabOpt("write-tlab", "Save the file as a .tlab package.", "file");
-    parser.addOptions({outOpt, resOpt, nodesOpt, migrateOpt, timeoutOpt, writeTlabOpt});
+    QCommandLineOption textureOpt("texture", "Render this texture of a .tlab (id or name). Default: its entry texture.", "id");
+    parser.addOptions({outOpt, resOpt, nodesOpt, migrateOpt, timeoutOpt, writeTlabOpt, textureOpt});
     parser.process(app);
 
     const QStringList args = parser.positionalArguments();
@@ -97,25 +98,35 @@ int main(int argc, char* argv[])
         return 2;
     }
 
-    QJsonObject json = read.graph;
     if (parser.isSet(migrateOpt)) {
-        LibraryVersionMigrator migrator(json);
-        if (migrator.needsMigration())
-            json = migrator.migrate();
+        for (auto& t : read.textures) {
+            LibraryVersionMigrator migrator(t.graph);
+            if (migrator.needsMigration())
+                t.graph = migrator.migrate();
+        }
     }
 
     QStringList skipped;
-    auto project = Project::loadTextureFromJson(json, &skipped);
+    auto document = Project::loadDocument(read, &skipped);
+    document->name = QFileInfo(args[0]).completeBaseName();
+    auto project = document->entryTexture();
+    if (parser.isSet(textureOpt)) {
+        const QString wanted = parser.value(textureOpt);
+        project = document->textureById(wanted);
+        for (const auto& t : document->textures)
+            if (!project && t->name == wanted)
+                project = t;
+    }
     if (!project) {
         std::fprintf(stderr, "failed to load %s\n", qPrintable(args[0]));
         return 2;
     }
-    project->package = read.package;
-    project->name = read.name.isEmpty() ? QFileInfo(args[0]).completeBaseName() : read.name;
+    if (read.name.isEmpty())
+        project->name = document->name;
 
     if (parser.isSet(writeTlabOpt)) {
         const QString outPath = parser.value(writeTlabOpt);
-        auto written = tlab::write(project, QByteArray(),
+        auto written = tlab::write(*document, QByteArray(),
                                    QCoreApplication::applicationVersion());
         QSaveFile out(outPath);
         if (!written.ok || !out.open(QIODevice::WriteOnly) ||

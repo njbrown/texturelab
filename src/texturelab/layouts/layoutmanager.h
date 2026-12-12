@@ -55,9 +55,11 @@ public:
     QWidget* createSwitcher(QWidget* parent);
 
     // Bumped when the dock set changes in a way an old saved state can't be
-    // restored into (a dock renamed or split). Saved state from another
-    // version is discarded rather than half-applied.
-    static constexpr int kStateVersion = 1;
+    // restored into (a dock renamed or split, or a new one a saved state
+    // would leave hidden). Saved state from another version is discarded
+    // rather than half-applied.
+    // 2: the Project panel (M2).
+    static constexpr int kStateVersion = 2;
 
 signals:
     void layoutChanged(const QString& id);

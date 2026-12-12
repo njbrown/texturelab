@@ -2,6 +2,7 @@
 #define MAINWINDOW_H
 
 #include "DockManager.h"
+#include "document.h"
 #include "models.h"
 #include <QCloseEvent>
 #include <QMap>
@@ -12,6 +13,8 @@
 #include <QSettings>
 #include <QSharedPointer>
 #include <QString>
+#include <QHash>
+#include <QUndoGroup>
 #include <QUndoStack>
 
 class GraphWidget;
@@ -24,10 +27,12 @@ class TextureRenderer;
 class ExportDialog;
 class LauncherWindow;
 class LayoutManager;
+class ProjectPanel;
 
 class TextureProject;
 typedef QSharedPointer<TextureProject> TextureProjectPtr;
 
+class QTimer;
 class QToolBar;
 class QProgressBar;
 class QLabel;
@@ -74,7 +79,10 @@ protected:
     QByteArray grabPackageThumbnail();
     void showExportDialog();
     void directExport();
-    void handleExport(const QString& destination, const QString& pattern);
+    // Exports the active texture's outputs, or every texture's.
+    void handleExport(const QString& destination, const QString& pattern,
+                      bool allTextures = false);
+    void exportAllTextures();
 
     // The window a modal should belong to right now.
     //
@@ -93,7 +101,28 @@ protected:
     void passTextureChannelsToViewer3D();
     void syncChannelLabelsToScene();
 
+    // Opens `document`: a fresh renderer and undo history, on its entry
+    // texture.
+    void setDocument(TextureDocumentPtr document);
+    // Opens a single texture as a new document.
     void setProject(TextureProjectPtr project);
+    // Switches the editor to another texture of the open document. Its
+    // renders and undo history are kept (spec §A7.4).
+    void setActiveTexture(const TextureProjectPtr& texture);
+
+    void connectProjectPanel();
+    // Reads the active texture's first channel back, small, for its Project
+    // panel entry. Called once a render completes.
+    void updateTextureThumbnail();
+    // Project panel actions, as undoable document commands.
+    void addNewTexture();
+    void duplicateTexture(const TextureProjectPtr& texture);
+    void deleteTexture(const TextureProjectPtr& texture);
+    void importImages(const QStringList& paths);
+    void replaceImage(const QString& assetId);
+    void deleteImages(const QStringList& assetIds);
+    void removeUnusedImages();
+    void exportImage(const QString& assetId);
 
     // Upgrades the currently open project's library in place, via the
     // Library dock panel's "Upgrade" button.
@@ -107,6 +136,16 @@ protected:
     // Returns false if the user cancelled a "save changes?" dialog.
     bool promptSaveIfDirty();
 
+    // Clean when every undo stack (the document's and each texture's) is at
+    // its clean state.
+    bool isDocumentClean() const;
+    // Something not undoable changed (export settings, a library upgrade).
+    void markDocumentDirty();
+    void markDocumentSaved();
+    void updateWindowTitle();
+    // The undo stack for a texture's graph edits, made on first use.
+    QUndoStack* stackFor(const TextureProjectPtr& texture);
+
     ads::CDockAreaWidget* addDock(const QString& title,
                                   ads::DockWidgetArea area, QWidget* widget,
                                   ads::CDockAreaWidget* areaWidget);
@@ -115,7 +154,13 @@ private:
     void refreshAfterUndo();
     static constexpr int MaxRecentFiles = 10;
 
-    QUndoStack* undoStack;
+    // The active texture's stack. Graph, property and variable edits go here.
+    QUndoStack* undoStack = nullptr;
+    // Texture add/remove/rename and asset operations.
+    QUndoStack* documentStack = nullptr;
+    QUndoGroup* undoGroup = nullptr;
+    QHash<TextureProjectPtr, QUndoStack*> textureStacks;
+    TextureDocumentPtr document;
 
     ads::CDockManager* dockManager;
     LayoutManager* layouts = nullptr;
@@ -135,6 +180,9 @@ private:
     View2DWidget* view2DWidget;
     View3DWidget* view3DWidget;
     ExportDialog* exportDialog;
+    ProjectPanel* projectPanel = nullptr;
+    QTimer* projectPanelRefresh = nullptr;
+    ads::CDockWidget* projectDock = nullptr;
 
     // Created lazily on first show; owned by this window so it survives being
     // hidden and reopened from the Home button.
@@ -155,6 +203,7 @@ private:
     QProgressBar* progressBar;
     QLabel* statusLabel;
 
+    // The active texture of `document`.
     TextureProjectPtr project;
 
     // channel→node mapping last pushed to the 3D viewer and the graph's node

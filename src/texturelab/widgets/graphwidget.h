@@ -2,6 +2,8 @@
 
 #include "nodesearchpopup.h"
 #include <QComboBox>
+#include <QHash>
+#include <QTransform>
 #include <QMainWindow>
 #include <QSharedPointer>
 #include <QSpinBox>
@@ -34,7 +36,13 @@ class GraphWidget : public QMainWindow {
 public:
     GraphWidget();
 
+    // Shows `project`'s graph. Each texture keeps its scene (and where the
+    // view was) for as long as the document is open: undo commands hold the
+    // scene they edit, so switching back must show that same one.
     void setTextureProject(TextureProjectPtr project);
+    // Drops every cached scene (a different document), or one texture's.
+    void forgetScenes();
+    void forgetScene(const TextureProjectPtr& project);
     void setUndoStack(QUndoStack* stack);
 
     void dragEnterEvent(QDragEnterEvent* evt);
@@ -78,6 +86,14 @@ protected:
 
 private:
     void setupToolbar();
+
+    struct CachedScene {
+        nodegraph::ScenePtr scene;
+        QTransform transform;
+        QPointF center;
+        bool hasView = false;
+    };
+    QHash<TextureProjectPtr, CachedScene> scenes;
     void applyResolution(int res);
     void applySeed(int seed);
 

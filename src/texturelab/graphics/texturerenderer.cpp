@@ -368,16 +368,28 @@ TextureRenderer::~TextureRenderer()
 
 void TextureRenderer::setProject(TextureProjectPtr project)
 {
+    if (this->project == project)
+        return;
     this->project = project;
+    // Allocation history is per texture: another one may fit where this one
+    // failed, or not.
+    lastGoodResolution = 0;
+    failedAtResolution = 0;
+    failedAtNodeCount = 0;
+}
+
+void TextureRenderer::setTextures(const QList<TextureProjectPtr>& textures)
+{
+    this->textures = textures;
 }
 
 void TextureRenderer::update()
 {
+    if (!renderInFlight && !allocatedNodes.isEmpty())
+        freeRemovedNodes();
+
     if (!project)
         return;
-
-    if (!renderInFlight)
-        freeRemovedNodes();
 
     const int requested = project->textureWidth;
     bool allocationFailed = false;
@@ -508,8 +520,15 @@ void TextureRenderer::freeRemovedNodes()
 {
     // Compared by object, not id: undoing a delete recreates the node as a
     // new object with the same id, and the old one is gone for good.
+    // A node belongs to the active project or to any texture of the
+    // document; switching textures must not free the other textures' renders.
     auto removed = [this](const TextureNodePtr& node) {
-        return project->nodes.value(node->id) != node;
+        if (project && project->nodes.value(node->id) == node)
+            return false;
+        for (const auto& t : textures)
+            if (t && t->nodes.value(node->id) == node)
+                return false;
+        return true;
     };
     if (std::none_of(allocatedNodes.begin(), allocatedNodes.end(), removed))
         return;
@@ -1044,13 +1063,18 @@ void TextureRenderer::queueNextNodeToRender()
 
                 if (!imageProp->value.isNull()) {
                     ctx->makeCurrent(surface);
+                    const bool uploading = imageProp->isTextureDirty() ||
+                                           imageProp->getTextureId() == 0;
                     imageProp->updateTexture();
 
                     rnp.textureId = imageProp->getTextureId();
 
                     // Shared into the render worker's context on another
-                    // thread; flush so the upload is visible there.
-                    gl->glFlush();
+                    // thread. A flush isn't enough for the pixel data: the
+                    // worker could sample the texture before the upload
+                    // landed (a large image read as black or transparent).
+                    if (uploading)
+                        gl->glFinish();
 
                     ctx->doneCurrent();
                 }

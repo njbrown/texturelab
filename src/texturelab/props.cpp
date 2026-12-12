@@ -103,8 +103,13 @@ void ImageProp::updateTexture()
         texture = nullptr;
     }
 
-    // Create and upload new texture
-    texture = new QOpenGLTexture(value.mirrored(false, true));
+    // Create and upload new texture. Always as 8-bit RGBA, as before the
+    // asset store (the import used to convert), and as the web runtime does:
+    // the true 16-bit path is spec §A7.6, phase 5.
+    const QImage upload = value.format() == QImage::Format_RGBA8888
+                              ? value
+                              : value.convertToFormat(QImage::Format_RGBA8888);
+    texture = new QOpenGLTexture(upload.mirrored(false, true));
     texture->setMinificationFilter(QOpenGLTexture::Nearest);
     texture->setMagnificationFilter(QOpenGLTexture::Nearest);
     texture->setWrapMode(QOpenGLTexture::Repeat);

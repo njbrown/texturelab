@@ -1,6 +1,6 @@
 #include "exportdialog.h"
 #include "../models.h"
-#include "../project.h"
+#include "../document.h"
 
 #include <QFileDialog>
 #include <QFormLayout>
@@ -23,9 +23,9 @@ ExportDialog::ExportDialog(QWidget* parent) : QDialog(parent)
 
 ExportDialog::~ExportDialog() {}
 
-void ExportDialog::setProject(TextureProjectPtr project)
+void ExportDialog::setDocument(TextureDocumentPtr document)
 {
-    this->project = project;
+    this->project = document;
     if (project) {
         if (patternEdit) {
             patternEdit->setText(project->exportFilePattern);
@@ -79,8 +79,8 @@ void ExportDialog::setupUI()
 
     // Help text
     auto helpLabel = new QLabel(
-        "<small><i>${project} - Project Name<br>${name} - Output Node "
-        "Name</i></small>");
+        "<small><i>${project} - Project Name<br>${texture} - Texture Name<br>"
+        "${name} - Output Node Name</i></small>");
     helpLabel->setObjectName("ExportHelp"); // styled in app.qss.in
     mainLayout->addWidget(helpLabel);
 

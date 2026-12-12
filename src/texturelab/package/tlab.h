@@ -3,11 +3,13 @@
 // The .tlab project package (spec Part A): a flat zip holding a manifest,
 // texture graphs and content-addressed assets.
 //
-// Reading hands back the entry texture's graph JSON, in the shape
+// Reading hands back each texture's graph JSON, in the shape
 // Project::loadTextureFromJson takes, plus the PackageState that lets the
 // save write back everything this version doesn't edit. The caller decides
-// about library upgrades in between, exactly as for a legacy .texture.
+// about library upgrades in between, exactly as for a legacy .texture, then
+// builds the document with Project::loadDocument.
 
+#include "document.h"
 #include "models.h"
 #include "package/packagestate.h"
 
@@ -32,15 +34,32 @@ enum class FileKind { Unknown, Package, LegacyJson };
 // legacy .texture (spec §A3 "Format detection").
 FileKind sniff(const QByteArray& head);
 
+// [A-Za-z0-9_-]+: a texture id can be used in an entry name (§A3).
+bool isValidTextureId(const QString& id);
+
 struct ReadResult {
     bool ok = false;
     // For the user: why the file can't be opened.
     QString error;
-    // The texture to open, as JSON for Project::loadTextureFromJson. For a
-    // package it already carries the manifest's export settings.
+
+    struct Texture {
+        QString id;   // "" for a legacy file
+        QString name; // "" for a legacy file
+        // As JSON for Project::loadTextureFromJson, carrying the manifest's
+        // export settings like a legacy file does.
+        QJsonObject graph;
+        // Manifest entry keys other than id/name/path.
+        QJsonObject entry;
+    };
+    // In manifest order. A legacy file gives one.
+    QList<Texture> textures;
+    QString entryTextureId;
+    int entryIndex = 0;
+
+    // The entry texture, for callers that only need one (the render tool).
     QJsonObject graph;
-    // The texture's name in the package ("" for legacy files).
     QString name;
+
     PackageState package;
 };
 
@@ -57,12 +76,15 @@ struct WriteResult {
     QStringList missingAssets;
     // Asset id -> entry name, for markSaved().
     QMap<QString, QString> assetNames;
+    // The thumbnail.png written ("" for none).
+    QByteArray thumbnail;
 };
 
-// Serializes `texture` as a package. `thumbnailPng` becomes thumbnail.png
-// when not empty. Unused "auto" assets are left out (spec §A4); assets that
-// haven't changed since the package was read are copied raw from it.
-WriteResult write(const TextureProjectPtr& texture, const QByteArray& thumbnailPng,
+// Serializes the document as a package. `thumbnailPng` becomes
+// thumbnail.png; when empty, the one the package had is kept. Unused "auto" assets are left out (spec
+// §A4); assets that haven't changed since the package was read are copied
+// raw from it. Textures without an id get one.
+WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
                   const QString& appVersion);
 
 // After `result.bytes` is safely on disk at `path`: the next save copies

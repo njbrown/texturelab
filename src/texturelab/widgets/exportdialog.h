@@ -10,8 +10,8 @@ class QLineEdit;
 class QPushButton;
 class QVBoxLayout;
 
-class TextureProject;
-typedef QSharedPointer<TextureProject> TextureProjectPtr;
+class TextureDocument;
+typedef QSharedPointer<TextureDocument> TextureDocumentPtr;
 
 class ExportDialog : public QDialog {
     Q_OBJECT
@@ -20,13 +20,14 @@ public:
     explicit ExportDialog(QWidget* parent = nullptr);
     ~ExportDialog();
 
-    void setProject(TextureProjectPtr project);
+    // Export settings are the file's (spec §A4 manifest "export").
+    void setDocument(TextureDocumentPtr document);
 
     QString getExportDestination() const { return exportDestination; }
     QString getExportPattern() const;
 
 signals:
-    // OK changed the project's export folder or file pattern; the document
+    // OK changed the document's export folder or file pattern; the document
     // needs saving.
     void settingsChanged();
 
@@ -39,7 +40,7 @@ private:
     void setupUI();
     void updateDestinationDisplay();
 
-    TextureProjectPtr project;
+    TextureDocumentPtr project;
     QString exportDestination;
 
     // UI components
