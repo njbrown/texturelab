@@ -20,7 +20,6 @@ public:
     int textureSize = 256;
     int ggxSampleCount = 1024;
     int lambertianSampleCount = 2048;
-    int sheenSamplCount = 64;
     float lodBias = 0.0;
     int lowestMipLevel = 4;
     int lutResolution = 1024;
@@ -30,15 +29,11 @@ public:
 
     // QOpenGLTexture* lambertianTexture;
     // QOpenGLTexture* ggxTexture;
-    // QOpenGLTexture* sheenTexture;
     GLuint lambertianTextureID = 0;
     GLuint ggxTextureID = 0;
-    GLuint sheenTextureID = 0;
 
     // QOpenGLTexture* ggxLutTexture;
-    // QOpenGLTexture* charlieLutTexture;
     GLuint ggxLutTextureID = 0;
-    GLuint charlieLutTextureID = 0;
 
     QOpenGLTexture* inputTexture = nullptr;
     // QOpenGLTexture* cubemapTexture;
@@ -69,10 +64,8 @@ public:
     void panoramaToCubemap();
     void cubeMapToLambertian();
     void cubeMapToGGX();
-    void cubeMapToSheen();
 
     void sampleGGXLut();
-    void sampleCharlieLut();
 
     void applyFilter(int distribution, float roughness, int targetMipLevel,
                      int targetTexture, int sampleCount, float lodBias = 0.0);

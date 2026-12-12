@@ -7,6 +7,7 @@
 #include "version.h"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QIcon>
 #include <QSurfaceFormat>
 #include <QThread>
@@ -220,12 +221,29 @@ int main(int argc, char* argv[])
             useLauncher = false;
     }
 
+    // A texture to open straight away: a path (as a file manager passes it),
+    // or `--example <Name>` for a bundled example. Either skips the launcher.
+    QString openPath;
+    QString openExampleName;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--example") == 0 && i + 1 < argc)
+            openExampleName = QString::fromLocal8Bit(argv[++i]);
+        else if (argv[i][0] != '-' && QFileInfo(QString::fromLocal8Bit(argv[i])).isFile())
+            openPath = QString::fromLocal8Bit(argv[i]);
+    }
+    if (!openPath.isEmpty() || !openExampleName.isEmpty())
+        useLauncher = false;
+
     if (useLauncher) {
         w.showLauncher();
     }
     else {
         w.show();
         w.showMaximized();
+        if (!openPath.isEmpty())
+            w.openProjectFromPath(QFileInfo(openPath).absoluteFilePath());
+        else if (!openExampleName.isEmpty() && !w.openExample(openExampleName))
+            qWarning("No example named \"%s\"", qPrintable(openExampleName));
     }
 
     int ret = a.exec();

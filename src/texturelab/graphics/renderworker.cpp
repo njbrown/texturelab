@@ -169,6 +169,22 @@ void RenderWorker::initSurface()
     surface = new QOffscreenSurface();
     surface->setFormat(format);
     surface->create(); // Safe here - called from main thread
+
+    // Create the context here too, not in setup() on the worker thread.
+    // Creating a context that shares with the GUI's while the GUI thread is
+    // making GL calls deadlocks GLX on NVIDIA: the worker holds libGLX's
+    // global lock in glXCreateContext while the driver waits on the share
+    // context, and the GUI thread blocks on that lock in its next
+    // makeCurrent/doneCurrent. The caller moves the context to the render
+    // thread, where it's made current from then on.
+    ctx = new QOpenGLContext();
+    // https://doc.qt.io/qt-6/qopenglcontext.html#globalShareContext
+    ctx->setShareContext(QOpenGLContext::globalShareContext());
+    ctx->setFormat(surface->format());
+    if (!ctx->create()) {
+        reportFatalGlState("render worker context creation failed", {});
+        qFatal("unable to create surface!");
+    }
 }
 
 void RenderWorker::setup()
@@ -180,17 +196,9 @@ void RenderWorker::setup()
         qFatal("Surface not initialized! Call initSurface() from main thread before run()");
     }
 
-    QSurfaceFormat format = surface->format();
-
-    // create context
-    ctx = new QOpenGLContext();
-    // https://doc.qt.io/qt-6/qopenglcontext.html#globalShareContext
-    ctx->setShareContext(QOpenGLContext::globalShareContext());
-    ctx->setFormat(format);
-    if (!ctx->create()) {
-        reportFatalGlState("render worker context creation failed", {});
-        qFatal("unable to create surface!");
-    }
+    // Created by initSurface() on the GUI thread (see there).
+    if (!ctx)
+        qFatal("Render context not created! Call initSurface() before run()");
 
     Telemetry::breadcrumb("render.setup", "OpenGL context created, making current");
     ctx->makeCurrent(surface);
@@ -372,12 +380,13 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
                                    GL_TEXTURE_2D, 0, 0);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
 
-        ctx->doneCurrent();
+        const GLsync fence = fenceAndRelease();
 
         if (rdoc_api)
             rdoc_api->EndFrameCapture(NULL, NULL);
 
-        emit nodeRendered(command.nodeId, command.textureId);
+        emit nodeRendered(command.nodeId, command.textureId,
+                          reinterpret_cast<quintptr>(fence));
         return;
     }
 
@@ -386,12 +395,13 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
         TextureNode* node = command.nodePtr.data();
         node->cpuProcess(gl, command);
 
-        ctx->doneCurrent();
+        const GLsync fence = fenceAndRelease();
 
         if (rdoc_api)
             rdoc_api->EndFrameCapture(NULL, NULL);
 
-        emit nodeRendered(command.nodeId, command.textureId);
+        emit nodeRendered(command.nodeId, command.textureId,
+                          reinterpret_cast<quintptr>(fence));
         return;
     }
 
@@ -402,12 +412,25 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
                                GL_TEXTURE_2D, 0, 0);
     gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
 
-    ctx->doneCurrent();
+    const GLsync fence = fenceAndRelease();
 
     if (rdoc_api)
         rdoc_api->EndFrameCapture(NULL, NULL);
 
-    emit nodeRendered(command.nodeId, command.textureId);
+    emit nodeRendered(command.nodeId, command.textureId,
+                      reinterpret_cast<quintptr>(fence));
+}
+
+GLsync RenderWorker::fenceAndRelease()
+{
+    // Marks the end of this node's commands. Views on other contexts wait on
+    // it (rendersync::waitOnCurrentContext) before sampling the texture; the
+    // flush is what makes the fence, and everything before it, visible to
+    // them.
+    GLsync fence = gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl->glFlush();
+    ctx->doneCurrent();
+    return fence;
 }
 
 void RenderWorker::renderSinglePass(const RenderCommand& command)

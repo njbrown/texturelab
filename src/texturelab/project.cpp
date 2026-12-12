@@ -5,6 +5,8 @@
 #include "libraries/libversion.h"
 #include "props.h"
 #include <QFile>
+#include <QList>
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -77,6 +79,15 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
         if (!node) {
             if (skippedTypes)
                 skippedTypes->append(nodeName);
+            // Keep it for the save. A node without an id can't have
+            // connections or a position, so there's nothing to keep.
+            auto id = nodeDef["id"].toString();
+            if (!id.isEmpty() && !texture->preserved.nodeIds.contains(id)) {
+                texture->preserved.nodes.append(nodeDef);
+                texture->preserved.nodeIds.insert(id);
+                if (sceneNodesObj.contains(id))
+                    texture->preserved.positions[id] = sceneNodesObj[id];
+            }
             continue;
         }
         node->exportName = nodeDef["exportName"].toString("");
@@ -94,12 +105,13 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
         auto propObj = nodeDef["properties"].toObject();
         for (auto key : propObj.keys()) {
             auto prop = node->getProp(key);
-            if (prop == nullptr)
+            if (prop == nullptr) {
+                node->unknownProps[key] = propObj[key];
                 continue;
+            }
 
             auto jsonProp = propObj[key];
             prop->fromJsonValue(jsonProp);
-            qDebug() << "Loaded prop" << key << "for node" << prop->getValue();
             // if (jsonProp.isObject())
             //     prop->fromJsonValue(jsonProp.toObject());
             // else
@@ -123,8 +135,16 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
         // Drop connections whose endpoints didn't load (unknown/legacy node
         // that was skipped, or a hand-edited/migrated file). Storing a
         // connection with a null endpoint would crash save/remove later.
-        if (!leftNode || !rightNode)
+        if (!leftNode || !rightNode) {
+            // One end is a node kept for the save: keep the connection too.
+            // (Its other end must exist, loaded or kept, or it's just junk.)
+            const auto& kept = texture->preserved.nodeIds;
+            if ((kept.contains(leftNodeId) || kept.contains(rightNodeId)) &&
+                (leftNode || kept.contains(leftNodeId)) &&
+                (rightNode || kept.contains(rightNodeId)))
+                texture->preserved.connections.append(conObj);
             continue;
+        }
 
         // Older builds allowed cycles, which never finish rendering. Drop
         // the connection that would close one.
@@ -217,6 +237,22 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
     // Applying them makes linked props match the variable (the source of
     // truth) even in a hand-edited file.
     texture->variables = variables::fromJson(json["variables"].toArray());
+    // validate() drops links whose node didn't load; keep the ones into
+    // preserved nodes so the save can put them back.
+    if (!texture->preserved.nodeIds.isEmpty()) {
+        for (const auto& var : texture->variables) {
+            if (!var)
+                continue;
+            for (const auto& link : var->links) {
+                if (texture->preserved.nodeIds.contains(link.nodeId)) {
+                    QJsonObject l;
+                    l["nodeId"] = link.nodeId;
+                    l["name"] = link.propName;
+                    texture->preserved.variableLinks[var->id].append(l);
+                }
+            }
+        }
+    }
     variables::validate(texture->variables,
                         [&](const QString& nodeId, const QString& propName) {
                             return texture->resolveProp(nodeId, propName);
@@ -231,6 +267,20 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
     texture->savedVariableValues = variables::captureValues(texture->variables);
 
     texture->library = lib;
+
+    // Top-level keys this version doesn't read: a newer version's, or the
+    // Electron app's (appVersion). Written back as they were.
+    static const QSet<QString> knownKeys = {
+        "nodes",  "connections", "scene",     "libraryVersion",
+        "textureWidth", "textureHeight", "randomSeed", "export",
+        "editor", "variables", "variablePresets", "activePreset"};
+    for (auto it = json.begin(); it != json.end(); ++it)
+        if (!knownKeys.contains(it.key()))
+            texture->preserved.keys[it.key()] = it.value();
+    static const QSet<QString> knownSceneKeys = {"nodes", "comments", "frames"};
+    for (auto it = sceneObj.begin(); it != sceneObj.end(); ++it)
+        if (!knownSceneKeys.contains(it.key()))
+            texture->preserved.sceneKeys[it.key()] = it.value();
 
     return texture;
 }
@@ -248,13 +298,20 @@ QByteArray Project::saveTexture(TextureProjectPtr texture)
         nodeDef["exportName"] = node->exportName;
         nodeDef["randomSeed"] = (double)node->randomSeed;
 
-        QJsonObject propObj;
+        QJsonObject propObj = node->unknownProps;
         for (auto key : node->props.keys()) {
             propObj[key] = node->props[key]->toJsonValue();
         }
         nodeDef["properties"] = propObj;
 
         nodeArray.append(nodeDef);
+    }
+    // Nodes this build couldn't load, exactly as they were read. An id that
+    // has since been reused by a loaded node (it can't be, ids are UUIDs, but
+    // a hand-edited file could) keeps the loaded one.
+    for (const auto& item : texture->preserved.nodes) {
+        if (!texture->nodes.contains(item.toObject()["id"].toString()))
+            nodeArray.append(item);
     }
     json["nodes"] = nodeArray;
 
@@ -268,6 +325,10 @@ QByteArray Project::saveTexture(TextureProjectPtr texture)
         posObj["y"] = node->pos.y();
         sceneNodesObj[node->id] = posObj;
     }
+    for (auto it = texture->preserved.positions.begin();
+         it != texture->preserved.positions.end(); ++it)
+        if (!sceneNodesObj.contains(it.key()))
+            sceneNodesObj[it.key()] = it.value();
     sceneObj["nodes"] = sceneNodesObj;
 
     QJsonArray commentArray;
@@ -294,11 +355,16 @@ QByteArray Project::saveTexture(TextureProjectPtr texture)
         frameArray.append(obj);
     }
     sceneObj["frames"] = frameArray;
+    for (auto it = texture->preserved.sceneKeys.begin();
+         it != texture->preserved.sceneKeys.end(); ++it)
+        if (!sceneObj.contains(it.key()))
+            sceneObj[it.key()] = it.value();
 
     json["scene"] = sceneObj;
 
-    // connections
-    QJsonArray conArray;
+    // connections, in a stable order: they're keyed by an id made up fresh on
+    // every load, so map order would reshuffle them on every save.
+    QList<QJsonObject> conList;
     for (auto& con : texture->connections) {
         // Never serialize a connection with a missing endpoint (would crash on
         // the deref below and produce an unloadable file).
@@ -308,7 +374,30 @@ QByteArray Project::saveTexture(TextureProjectPtr texture)
         conObj["leftNodeId"] = con->leftNode->id;
         conObj["rightNodeId"] = con->rightNode->id;
         conObj["rightNodeInput"] = con->rightNodeInputName;
-        conArray.append(conObj);
+        conList.append(conObj);
+    }
+    auto conKey = [](const QJsonObject& c) {
+        return c["leftNodeId"].toString() + "\n" + c["rightNodeId"].toString() +
+               "\n" + c["rightNodeInput"].toString();
+    };
+    std::sort(conList.begin(), conList.end(),
+              [&](const QJsonObject& a, const QJsonObject& b) {
+                  return conKey(a) < conKey(b);
+              });
+    QJsonArray conArray;
+    for (const auto& c : conList)
+        conArray.append(c);
+    // Connections touching a preserved node, as long as their other end is
+    // still there (the user may have deleted the loaded node since).
+    auto exists = [&](const QString& id) {
+        return texture->preserved.nodeIds.contains(id) ||
+               texture->nodes.contains(id);
+    };
+    for (const auto& item : texture->preserved.connections) {
+        auto conObj = item.toObject();
+        if (exists(conObj["leftNodeId"].toString()) &&
+            exists(conObj["rightNodeId"].toString()))
+            conArray.append(conObj);
     }
     json["connections"] = conArray;
 
@@ -350,13 +439,33 @@ QByteArray Project::saveTexture(TextureProjectPtr texture)
     // Exposed variables. Linked props already hold the variables' values in
     // their node's "properties", so readers that ignore this key still render
     // the texture identically.
-    json["variables"] = variables::toJson(texture->variables);
+    auto variableArray = variables::toJson(texture->variables);
+    if (!texture->preserved.variableLinks.isEmpty()) {
+        for (int i = 0; i < variableArray.size(); ++i) {
+            auto obj = variableArray[i].toObject();
+            auto kept = texture->preserved.variableLinks.value(obj["id"].toString());
+            if (kept.isEmpty())
+                continue;
+            auto links = obj["linkedProperties"].toArray();
+            for (const auto& l : kept)
+                links.append(l);
+            obj["linkedProperties"] = links;
+            variableArray[i] = obj;
+        }
+    }
+    json["variables"] = variableArray;
     if (!texture->variablePresets.isEmpty()) {
         json["variablePresets"] = variables::presetsToJson(
             texture->variablePresets, texture->variables);
         if (!texture->activePresetId.isEmpty())
             json["activePreset"] = texture->activePresetId;
     }
+    // Unknown top-level keys, unless this version now writes the key itself.
+    for (auto it = texture->preserved.keys.begin();
+         it != texture->preserved.keys.end(); ++it)
+        if (!json.contains(it.key()))
+            json[it.key()] = it.value();
+
     // What "Saved values" reverts to from now on.
     texture->savedVariableValues = variables::captureValues(texture->variables);
 

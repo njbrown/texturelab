@@ -1,0 +1,91 @@
+{
+    "connections": [
+        {
+            "leftNodeId": "905b0fa3-d293-42fd-998e-a2b624357c27",
+            "rightNodeId": "1a934dba-e3ff-41fa-a2bf-850a4bbc702f",
+            "rightNodeInput": "image"
+        },
+        {
+            "leftNodeId": "1a934dba-e3ff-41fa-a2bf-850a4bbc702f",
+            "rightNodeId": "39816fb6-ae75-492e-a314-ad5d044f094d",
+            "rightNodeInput": "floodfill"
+        },
+        {
+            "leftNodeId": "1a934dba-e3ff-41fa-a2bf-850a4bbc702f",
+            "rightNodeId": "60fec0e0-eafa-4ba6-a41c-ff1897d85de4",
+            "rightNodeInput": "floodfill"
+        }
+    ],
+    "editor": {
+        "textureChannels": {}
+    },
+    "export": {
+        "destination": "",
+        "filePattern": "${project}_${name}"
+    },
+    "nodes": [
+        {
+            "exportName": "",
+            "id": "1a934dba-e3ff-41fa-a2bf-850a4bbc702f",
+            "properties": {
+                "threshold": 0.1
+            },
+            "randomSeed": 0,
+            "typeName": "floodfillv2"
+        },
+        {
+            "exportName": "",
+            "id": "39816fb6-ae75-492e-a314-ad5d044f094d",
+            "properties": {},
+            "randomSeed": 0,
+            "typeName": "floodfillv2torandomintensity"
+        },
+        {
+            "exportName": "",
+            "id": "60fec0e0-eafa-4ba6-a41c-ff1897d85de4",
+            "properties": {},
+            "randomSeed": 0,
+            "typeName": "floodfillv2torandomcolor"
+        },
+        {
+            "exportName": "",
+            "id": "905b0fa3-d293-42fd-998e-a2b624357c27",
+            "properties": {
+                "brickHeight": 0.9,
+                "brickWidth": 0.9,
+                "columns": 6,
+                "heightBalance": 1,
+                "heightMax": 1,
+                "heightMin": 0,
+                "heightVariance": 0,
+                "offset": 0.5,
+                "rows": 6
+            },
+            "randomSeed": 0,
+            "typeName": "brickgenerator"
+        }
+    ],
+    "scene": {
+        "comments": [],
+        "frames": [],
+        "nodes": {
+            "1a934dba-e3ff-41fa-a2bf-850a4bbc702f": {
+                "x": 97.48666381835938,
+                "y": 35.31999969482422
+            },
+            "39816fb6-ae75-492e-a314-ad5d044f094d": {
+                "x": 292.79998779296875,
+                "y": 139.39999389648438
+            },
+            "60fec0e0-eafa-4ba6-a41c-ff1897d85de4": {
+                "x": 276,
+                "y": -3.6000008583068848
+            },
+            "905b0fa3-d293-42fd-998e-a2b624357c27": {
+                "x": -93.27999877929688,
+                "y": 68
+            }
+        }
+    },
+    "libraryVersion": "v3"
+}

@@ -5,7 +5,10 @@
 #include "variables.h"
 #include <QEnableSharedFromThis>
 #include <QList>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QMap>
+#include <QSet>
 #include <QSharedPointer>
 #include <QString>
 #include <QVector2D>
@@ -88,6 +91,23 @@ public:
     // Variable values as of the last load/save ("Saved values" in the UI).
     QMap<QString, QJsonValue> savedVariableValues;
 
+    // What this build couldn't load from the file: nodes of types its library
+    // doesn't have (a newer version's, or a typo), their positions and
+    // connections, variable links into them, and top-level keys it doesn't
+    // know. None of it is shown or rendered; Project::saveTexture writes it
+    // back verbatim, so opening and saving a newer file loses nothing.
+    struct Preserved {
+        QJsonArray nodes;                       // full node objects
+        QJsonObject positions;                  // node id -> scene position
+        QJsonArray connections;                 // ones touching a kept node
+        QMap<QString, QJsonArray> variableLinks; // variable id -> links
+        QJsonObject keys;                       // unknown top-level keys
+        QJsonObject sceneKeys;                  // unknown keys under "scene"
+        QSet<QString> nodeIds;
+
+        bool isEmpty() const { return nodes.isEmpty() && keys.isEmpty() && sceneKeys.isEmpty(); }
+    } preserved;
+
     TextureNodePtr getNodeById(const QString& id);
     ConnectionPtr getConnectionById(const QString& id);
     QVector<TextureNodePtr> getNodeDependencies(const QString& id);
@@ -151,6 +171,11 @@ public:
 
     QMap<QString, Prop*> props;
     QList<PropertyGroup*> propertyGroups;
+
+    // Properties in the file this node type doesn't declare (written by a
+    // newer TextureLab). Saved back as they were, so a round trip through
+    // this build doesn't drop them.
+    QJsonObject unknownProps;
 
     // texture needs updating
     bool isDirty = true;

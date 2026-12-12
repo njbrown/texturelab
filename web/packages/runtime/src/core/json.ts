@@ -25,10 +25,10 @@ export function getFloat(val: unknown, defaultValue = 0): number {
     return Math.fround(getDouble(val, defaultValue));
 }
 
-// C++ uses llround: halves round away from zero.
+// Truncates toward zero, like the desktop's jsonutils::getLong (see
+// getTruncatedInt for why).
 export function getLong(val: unknown, defaultValue = 0): number {
-    const d = getDouble(val, defaultValue);
-    return d < 0 ? -Math.round(-d) : Math.round(d);
+    return Math.trunc(getDouble(val, defaultValue));
 }
 
 export function getInt(val: unknown, defaultValue = 0): number {
@@ -41,8 +41,7 @@ export function getInt(val: unknown, defaultValue = 0): number {
  * truncates. Truncating here keeps those files looking the way they were
  * authored (Grenade.texture's polygon has sides: "4.72" and should have 4).
  *
- * Deliberately differs from jsonutils::getLong, which rounds (since ba1deac),
- * and so renders such files differently from how they were made.
+ * The desktop's jsonutils::getLong does the same.
  */
 export function getTruncatedInt(val: unknown, defaultValue = 0): number {
     return Math.trunc(getDouble(val, defaultValue)) | 0;

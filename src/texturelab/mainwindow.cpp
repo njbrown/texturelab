@@ -36,6 +36,7 @@
 
 #include "DockAreaWidget.h"
 #include "DockSplitter.h"
+#include "layouts/layoutmanager.h"
 
 #include "catalogservice.h"
 #include "exporter.h"
@@ -184,6 +185,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
     this->setupDocks();
     applySplitterWidth();
+
+    // Editing layouts. Only Graph (today's arrangement) for now; Shader and
+    // Presentation layouts register here as they land (spec §B4.2, §C5).
+    layouts = new LayoutManager(dockManager, this);
+    layouts->addLayout("graph", "Graph");
+    toolBar->insertWidget(exportButtonAction, layouts->createSwitcher(toolBar));
 
     // After the docks: the Edit menu reuses the graph's clipboard actions.
     this->setupMenus();
@@ -593,18 +600,13 @@ void MainWindow::setupMenus()
         QString displayName = example;
         displayName.replace(".texture", "");
 
-        examplesMenu->addAction(displayName, [this, example]() {
-            if (!promptSaveIfDirty())
-                return;
-            auto project = Project::loadTexture(":examples/" + example);
-            if (!project)
-                return;
-            QString projectName = example;
-            projectName.replace(".texture", "");
-            project->name = projectName;
-            setProject(project);
+        examplesMenu->addAction(displayName, [this, displayName]() {
+            openExample(displayName);
         });
     }
+
+    auto windowMenu = this->menuBar()->addMenu("Window");
+    layouts->populateMenu(windowMenu);
 
     auto optionsMenu = this->menuBar()->addMenu("Help");
     optionsMenu->addAction("About", [this]() {
@@ -707,7 +709,7 @@ void MainWindow::setupToolbar()
     exportBtn->setMenu(exportMenu);
     exportBtn->setPopupMode(QToolButton::MenuButtonPopup);
 
-    toolBar->addWidget(exportBtn);
+    exportButtonAction = toolBar->addWidget(exportBtn);
 
     // behavior
     toolBar->setMovable(false);
@@ -933,6 +935,18 @@ static QString lookChangeNote(const LibraryVersionMigrator& migrator)
         .arg(nodes.join(", "));
 }
 
+bool MainWindow::openExample(const QString& name)
+{
+    if (!promptSaveIfDirty())
+        return false;
+    auto project = Project::loadTexture(":examples/" + name + ".texture");
+    if (!project)
+        return false;
+    project->name = name;
+    setProject(project);
+    return true;
+}
+
 void MainWindow::openProjectFromPath(const QString& filePath)
 {
     if (!promptSaveIfDirty())
@@ -1014,9 +1028,10 @@ void MainWindow::openProjectFromPath(const QString& filePath)
         skippedTypes.removeDuplicates();
         QMessageBox::warning(
             dialogParent(), "Open Texture",
-            QString("Some nodes in this texture couldn't be loaded and were "
-                    "left out:\n\n%1\n\nSaving will remove them from the "
-                    "file. Use Save As to keep the original.")
+            QString("Some nodes in this texture aren't supported by this "
+                    "version of TextureLab:\n\n%1\n\nThey aren't shown or "
+                    "rendered, but they're kept: saving writes them back "
+                    "into the file unchanged.")
                 .arg(skippedTypes.join(", ")));
     }
 
@@ -1501,6 +1516,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         return;
     }
     event->accept();
+    layouts->save();
 
     // Closing the editor quits, even if the launcher is up; otherwise the
     // launcher stays open, and closing it reopens the editor — no way out.
@@ -1508,6 +1524,18 @@ void MainWindow::closeEvent(QCloseEvent* event)
         launcher->setQuitting(true);
         launcher->close();
     }
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    // The first time the editor appears (it starts hidden behind the
+    // launcher): once it has its real size, record the default layout and
+    // put back the user's saved one.
+    if (!layouts->isReady())
+        QTimer::singleShot(0, this, [this]() {
+            layouts->captureDefaultsAndRestore();
+        });
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)

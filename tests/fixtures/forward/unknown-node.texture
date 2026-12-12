@@ -1,0 +1,25 @@
+{
+    "libraryVersion": "v3",
+    "futureTopLevel": {"answer": 42},
+    "nodes": [
+        {"id": "gen", "typeName": "checkerboard", "randomSeed": 0, "properties": {"futureProp": [1, 2, 3]}},
+        {"id": "future", "typeName": "futureFancyNode", "randomSeed": 7, "exportName": "",
+         "properties": {"strength": 0.75, "mode": "spiral"}},
+        {"id": "out", "typeName": "output", "randomSeed": 0, "properties": {"name": "albedo"}}
+    ],
+    "connections": [
+        {"leftNodeId": "gen", "rightNodeId": "future", "rightNodeInput": "image"},
+        {"leftNodeId": "future", "rightNodeId": "out", "rightNodeInput": "image"}
+    ],
+    "scene": {
+        "nodes": {"gen": {"x": 0, "y": 0}, "future": {"x": 200, "y": 0}, "out": {"x": 400, "y": 0}},
+        "comments": [], "frames": [],
+        "futureSceneKey": "kept"
+    },
+    "editor": {"textureChannels": {"albedo": "future", "roughness": "gen"}},
+    "variables": [
+        {"id": "v1", "type": "float",
+         "property": {"name": "strength", "displayName": "Strength", "value": 0.75, "minValue": 0, "maxValue": 1, "step": 0.01},
+         "linkedProperties": [{"nodeId": "future", "name": "strength"}]}
+    ]
+}

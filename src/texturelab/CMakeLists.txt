@@ -160,12 +160,49 @@ set(LIBRARYV3
     ./libraries/v3/normalmapv3.cpp
 )
 
+# Everything that loads, saves and renders a texture without a window: the
+# document model, the node libraries and the GL renderer. The app links it, and
+# so do the tests and texturelab-render (tools/), which is why it's separate.
+set(CORE_SOURCES
+    ./telemetry.h
+    ./telemetry.cpp
+    ./systeminfo.h
+    ./systeminfo.cpp
+    ./utils.h
+    ./jsonutils.h
+    ./curve.h
+    ./curve.cpp
+    ./models.h
+    ./models.cpp
+    ./project.h
+    ./project.cpp
+    ./props.h
+    ./props.cpp
+    ./variables.h
+    ./variables.cpp
+    ./libraries/libv2.h
+    ./libraries/libv3.h
+    ./libraries/library.h
+    ./libraries/library.cpp
+    ./libraries/libversion.h
+    ./libraries/libversion.cpp
+    ./libraries/libraryversionmigrator.h
+    ./libraries/libraryversionmigrator.cpp
+    ./graphics/texturerenderer.h
+    ./graphics/texturerenderer.cpp
+    ./graphics/noderenderer.h
+    ./graphics/noderenderer.cpp
+    ./graphics/renderworker.h
+    ./graphics/renderworker.cpp
+    ./shaders/glslvalidator.h
+    ./shaders/glslvalidator.cpp
+    ${LIBRARYV1}
+    ${LIBRARYV2}
+    ${LIBRARYV3}
+)
+
 set(PROJECT_SOURCES
         ./main.cpp
-        ./telemetry.h
-        ./telemetry.cpp
-        ./systeminfo.h
-        ./systeminfo.cpp
         ./catalogservice.h
         ./catalogservice.cpp
         ./launcher/launcherwindow.h
@@ -184,30 +221,12 @@ set(PROJECT_SOURCES
         ./update/updatechecker.cpp
         ./mainwindow.cpp
         ./mainwindow.h
+        ./layouts/layoutmanager.h
+        ./layouts/layoutmanager.cpp
         ./clipboard.h
         ./clipboard.cpp
         ./exporter.h
         ./exporter.cpp
-        ./utils.h
-        ./jsonutils.h
-        ./curve.h
-        ./curve.cpp
-        ./models.h
-        ./models.cpp
-        ./project.h
-        ./project.cpp
-        ./props.h
-        ./props.cpp
-        ./variables.h
-        ./variables.cpp
-        ./libraries/libv2.h
-        ./libraries/libv3.h
-        ./libraries/library.h
-        ./libraries/library.cpp
-        ./libraries/libversion.h
-        ./libraries/libversion.cpp
-        ./libraries/libraryversionmigrator.h
-        ./libraries/libraryversionmigrator.cpp
         ./widgets/graphwidget.h
         ./widgets/graphwidget.cpp
         ./widgets/librarywidget.h
@@ -268,15 +287,6 @@ set(PROJECT_SOURCES
         ./widgets/crashconsentdialog.cpp
         ./widgets/exportdialog.h
         ./widgets/exportdialog.cpp
-        ./graphics/texturerenderer.h
-        ./graphics/texturerenderer.cpp
-        ./graphics/noderenderer.h
-        ./graphics/noderenderer.cpp
-        ./graphics/renderworker.h
-        ./graphics/renderworker.cpp
-        ${LIBRARYV1}
-        ${LIBRARYV2}
-        ${LIBRARYV3}
 )
 
 set(PROJECT_RESOURCES
@@ -299,6 +309,27 @@ elseif(APPLE)
     list(APPEND PROJECT_RESOURCES ${APP_ICON_MACOS})
 endif()
 
+add_library(texturelab_core STATIC ${CORE_SOURCES})
+target_link_libraries(texturelab_core PUBLIC
+    Qt${QT_VERSION_MAJOR}::Widgets
+    Qt${QT_VERSION_MAJOR}::OpenGL
+    OpenGL::GL
+    colorpicker
+    viewer3d
+    rendersync
+    sentry
+    glslang::glslang
+    glslang::glslang-default-resource-limits
+    miniz
+    mikktspace
+)
+target_include_directories(texturelab_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ../colorpicker
+    ../viewer3d
+)
+
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
     qt_add_executable(texturelab
         MANUAL_FINALIZATION
@@ -313,7 +344,8 @@ else()
 endif()
 
 # note: openglwidgets is qt6 only
-target_link_libraries(texturelab PRIVATE Qt${QT_VERSION_MAJOR}::Widgets
+target_link_libraries(texturelab PRIVATE texturelab_core
+                                         Qt${QT_VERSION_MAJOR}::Widgets
                                          Qt${QT_VERSION_MAJOR}::Network
                                          Qt${QT_VERSION_MAJOR}::OpenGL
                                          Qt${QT_VERSION_MAJOR}::OpenGLWidgets
@@ -353,7 +385,7 @@ if(TEXTURELAB_CRASH_TEST_HOOK)
     target_compile_definitions(texturelab PRIVATE TEXTURELAB_CRASH_TEST_HOOK)
 endif()
 
-target_compile_definitions(texturelab PRIVATE
+target_compile_definitions(texturelab_core PUBLIC
     TEXTURELAB_VERSION="${PROJECT_VERSION}"
     TEXTURELAB_CHANNEL="${TEXTURELAB_CHANNEL}"
     TEXTURELAB_SENTRY_DSN="${TEXTURELAB_SENTRY_DSN}"
@@ -375,6 +407,7 @@ add_custom_target(texturelab_version
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/version.h"
     COMMENT "Generating version.h"
 )
+add_dependencies(texturelab_core texturelab_version)
 add_dependencies(texturelab texturelab_version)
 target_include_directories(texturelab PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -429,3 +462,8 @@ endif()
 if(QT_VERSION_MAJOR EQUAL 6)
     qt_finalize_executable(texturelab)
 endif()
+
+# Headless renderer: .texture in, PNGs out. For the desktop/web parity check
+# and golden images (scripts/parity.sh). Not shipped.
+add_executable(texturelab-render tools/render_main.cpp)
+target_link_libraries(texturelab-render PRIVATE texturelab_core)

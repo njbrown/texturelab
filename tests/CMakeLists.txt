@@ -76,3 +76,39 @@ target_include_directories(tst_variables PRIVATE
     ${CMAKE_SOURCE_DIR}/src/colorpicker)
 target_link_libraries(tst_variables PRIVATE
     Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::OpenGL)
+
+# Load/save round trips over the fixture corpus, and keeping what a newer
+# version wrote (unknown nodes, props and keys). Links the app's core library.
+texturelab_add_test(tst_project)
+target_link_libraries(tst_project PRIVATE texturelab_core)
+target_compile_definitions(tst_project PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
+
+# M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
+texturelab_add_test(tst_dependencies)
+target_link_libraries(tst_dependencies PRIVATE texturelab_core)
+
+# Zip fuzz harness (tests/fuzz) and adversarial zips through it.
+add_subdirectory(fuzz)
+texturelab_add_test(tst_zipfuzz)
+target_link_libraries(tst_zipfuzz PRIVATE zipinspect)
+
+# The renderer on a real GL context: retire list and render fences.
+texturelab_add_test(tst_renderer)
+target_link_libraries(tst_renderer PRIVATE texturelab_core)
+target_compile_definitions(tst_renderer PRIVATE
+    TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
+# Real GL: use the session's display (xvfb in CI), not the offscreen platform.
+set_tests_properties(tst_renderer PROPERTIES ENVIRONMENT "")
+
+# Editing layouts on a real (offscreen) ADS dock manager.
+texturelab_add_test(tst_layoutmanager)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+target_sources(tst_layoutmanager PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/texturelab/layouts/layoutmanager.cpp)
+target_include_directories(tst_layoutmanager PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/texturelab
+    ${CMAKE_SOURCE_DIR}/src/ads/src)
+target_link_libraries(tst_layoutmanager PRIVATE
+    qtadvanceddocking-qt6 Qt${QT_VERSION_MAJOR}::Widgets)

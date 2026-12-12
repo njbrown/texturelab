@@ -1,0 +1,90 @@
+{
+    "connections": [
+        {
+            "leftNodeId": "94844f23-dd53-48b0-ba5e-c33e06ff24e9",
+            "rightNodeId": "46cd737f-d771-4db3-bbd7-13155f0dedee",
+            "rightNodeInput": "image"
+        },
+        {
+            "leftNodeId": "e4795f6d-8a5e-42b0-af34-3674ec9e1135",
+            "rightNodeId": "59369797-d0b7-4def-b5f3-ec653be07d88",
+            "rightNodeInput": "colorB"
+        },
+        {
+            "leftNodeId": "94844f23-dd53-48b0-ba5e-c33e06ff24e9",
+            "rightNodeId": "59369797-d0b7-4def-b5f3-ec653be07d88",
+            "rightNodeInput": "colorA"
+        }
+    ],
+    "editor": {
+        "textureChannels": {
+        }
+    },
+    "export": {
+        "destination": "",
+        "filePattern": "${project}_${name}"
+    },
+    "nodes": [
+        {
+            "exportName": "",
+            "id": "46cd737f-d771-4db3-bbd7-13155f0dedee",
+            "properties": {
+                "name": ""
+            },
+            "randomSeed": 0,
+            "typeName": "copy"
+        },
+        {
+            "exportName": "",
+            "id": "59369797-d0b7-4def-b5f3-ec653be07d88",
+            "properties": {
+                "opacity": 1,
+                "type": 7
+            },
+            "randomSeed": 0,
+            "typeName": "blend"
+        },
+        {
+            "exportName": "",
+            "id": "94844f23-dd53-48b0-ba5e-c33e06ff24e9",
+            "properties": {
+                "image": ""
+            },
+            "randomSeed": 0,
+            "typeName": "image"
+        },
+        {
+            "exportName": "",
+            "id": "e4795f6d-8a5e-42b0-af34-3674ec9e1135",
+            "properties": {
+                "image": ""
+            },
+            "randomSeed": 0,
+            "typeName": "image"
+        }
+    ],
+    "scene": {
+        "comments": [
+        ],
+        "frames": [
+        ],
+        "nodes": {
+            "46cd737f-d771-4db3-bbd7-13155f0dedee": {
+                "x": 95.00000762939453,
+                "y": -137.49998474121094
+            },
+            "59369797-d0b7-4def-b5f3-ec653be07d88": {
+                "x": 301.6333312988281,
+                "y": -112.8861083984375
+            },
+            "94844f23-dd53-48b0-ba5e-c33e06ff24e9": {
+                "x": -5.166664123535156,
+                "y": -277
+            },
+            "e4795f6d-8a5e-42b0-af34-3674ec9e1135": {
+                "x": 50.33333206176758,
+                "y": 43.83333206176758
+            }
+        }
+    }
+}

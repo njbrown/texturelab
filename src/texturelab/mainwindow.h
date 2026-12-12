@@ -23,6 +23,7 @@ class View3DWidget;
 class TextureRenderer;
 class ExportDialog;
 class LauncherWindow;
+class LayoutManager;
 
 class TextureProject;
 typedef QSharedPointer<TextureProject> TextureProjectPtr;
@@ -41,11 +42,20 @@ public:
     // is ever shown) and from the Home button in the status bar.
     void showLauncher();
 
+    // Shared by the Open dialog, recent-files menu, and drag-and-drop:
+    // prompts to save if dirty, reads the file, offers the
+    // version-upgrade dialog if needed, then loads it.
+    void openProjectFromPath(const QString& filePath);
+    // Loads a bundled example by display name ("Copper"), as the Examples
+    // menu does. False if there's no such example or the user cancelled.
+    bool openExample(const QString& name);
+
 protected:
     void setupToolbar();
     void setupMenus();
     void setupDocks();
     void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     // Watches the application for QEvent::Quit (Cmd+Q, session logout) so the
     // launcher lets itself be closed instead of cancelling the quit.
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -55,10 +65,6 @@ protected:
     // menu callbacks
     void openProject();
 
-    // Shared by the Open dialog, recent-files menu, and drag-and-drop:
-    // prompts to save if dirty, reads the file, offers the
-    // version-upgrade dialog if needed, then loads it.
-    void openProjectFromPath(const QString& filePath);
     void newProject();
     void saveProject();
     void saveProjectAs();
@@ -109,6 +115,9 @@ private:
     QUndoStack* undoStack;
 
     ads::CDockManager* dockManager;
+    LayoutManager* layouts = nullptr;
+    // The toolbar's Export button; the layout switcher goes just before it.
+    QAction* exportButtonAction = nullptr;
     QString adsDefaultStyleSheet; // ADS's own default sheet, captured before we theme it
     QMenu* recentFilesMenu;
     QToolBar* toolBar;

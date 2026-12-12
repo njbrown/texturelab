@@ -31,6 +31,7 @@
 #include <QOpenGLFunctions>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLWidget>
+#include "rendersync.h"
 #include <QPaintEngine>
 #include <QOpenGLExtraFunctions>
 
@@ -603,7 +604,9 @@ void NodePreviewGraphicsItem::paint(QPainter* painter,
     shaderProgram->setUniformValue("checkerB",
                                    QVector3D(cb.redF(), cb.greenF(), cb.blueF()));
     
-    // Bind texture
+    // Bind texture, once the render worker's commands that wrote it are
+    // done (see rendersync.h).
+    rendersync::waitOnCurrentContext();
     f->glActiveTexture(GL_TEXTURE0);
     f->glBindTexture(GL_TEXTURE_2D, node->textureId());
     

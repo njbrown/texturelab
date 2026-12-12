@@ -58,17 +58,25 @@ mkdirSync(outDir, { recursive: true });
 // Run vite's binary directly (not through yarn) so server.kill() stops it.
 const server = spawn(join(webRoot, "node_modules/.bin/vite"), ["--port", String(port), "--strictPort"], {
     cwd: join(webRoot, "apps/playground"),
+    // Vite colours its output on GitHub Actions even through a pipe, which
+    // splits "Local:" with escape codes; ask for none, and strip any anyway.
+    env: { ...process.env, NO_COLOR: "1" },
     stdio: ["ignore", "pipe", "pipe"],
 });
 await new Promise<void>((resolveReady, reject) => {
-    const timer = setTimeout(() => reject(new Error("vite didn't start")), 30000);
-    server.stdout.on("data", (d: Buffer) => {
-        if (d.toString().includes("Local:")) {
+    let output = "";
+    const fail = (why: string) => reject(new Error(`${why}\n--- vite output ---\n${output}`));
+    const timer = setTimeout(() => fail("vite didn't start"), 30000);
+    const collect = (d: Buffer) => {
+        output += d.toString().replace(/\x1b\[[0-9;]*m/g, "");
+        if (output.includes("Local:")) {
             clearTimeout(timer);
             resolveReady();
         }
-    });
-    server.on("exit", (code) => reject(new Error(`vite exited with ${code}`)));
+    };
+    server.stdout.on("data", collect);
+    server.stderr.on("data", collect);
+    server.on("exit", (code) => fail(`vite exited with ${code}`));
 });
 
 const browser = await chromium.launch({

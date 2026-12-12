@@ -10,7 +10,7 @@ class TestJsonUtils : public QObject {
 private slots:
     void readsPlainNumbers();
     void readsNumbersStoredAsStrings();
-    void roundsFloatsStoredForInts();
+    void truncatesFloatsStoredForInts();
     void readsBoolsInEveryFormThatWasWritten();
     void readsNumbersStoredAsStringsForBools();
     void stringifiesNumbers();
@@ -34,14 +34,15 @@ void TestJsonUtils::readsNumbersStoredAsStrings()
     QCOMPARE(getFloat(QJsonValue(QStringLiteral("1e2"))), 100.0f);
 }
 
-void TestJsonUtils::roundsFloatsStoredForInts()
+void TestJsonUtils::truncatesFloatsStoredForInts()
 {
-    // An int prop saved as 3.0 (or 2.7 after a slider drag) must not truncate
-    // to something a step below what the user set.
+    // The Electron app stored ints like 4.72 (slider drags) and rendered them
+    // truncated, through gl.uniform1i. Read them the same way so old files
+    // look as they were authored, and as the web runtime shows them.
     QCOMPARE(getInt(QJsonValue(3.0)), 3);
-    QCOMPARE(getInt(QJsonValue(2.7)), 3);
-    QCOMPARE(getInt(QJsonValue(QStringLiteral("2.7"))), 3);
-    QCOMPARE(getInt(QJsonValue(-2.7)), -3);
+    QCOMPARE(getInt(QJsonValue(2.7)), 2);
+    QCOMPARE(getInt(QJsonValue(QStringLiteral("4.72"))), 4);
+    QCOMPARE(getInt(QJsonValue(-2.7)), -2);
 }
 
 void TestJsonUtils::readsBoolsInEveryFormThatWasWritten()
