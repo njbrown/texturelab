@@ -161,7 +161,8 @@ QStringList corpus()
     for (const QString root : {QStringLiteral(TEXTURELAB_FIXTURES_DIR),
                                QStringLiteral(TEXTURELAB_ASSETS_DIR "/examples"),
                                QStringLiteral(TEXTURELAB_ASSETS_DIR "/nodes")}) {
-        QDirIterator it(root, {"*.texture"}, QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(root, {"*.texture", "*.tlab"}, QDir::Files,
+                        QDirIterator::Subdirectories);
         while (it.hasNext())
             files << it.next();
     }
@@ -217,7 +218,7 @@ void TestPackage::legacyRoundTrip()
     QFETCH(QString, path);
     auto legacy = Project::loadTexture(path);
     QVERIFY(legacy);
-    QVERIFY(!legacy->package.fromPackage);
+    QCOMPARE(legacy->package.fromPackage, path.endsWith(".tlab"));
     const QJsonObject before = canonical(legacy);
 
     auto written = tlab::write(legacy, QByteArray(), "test");

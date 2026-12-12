@@ -185,8 +185,10 @@ export class ImageProp extends Prop {
         this.value = typeof val === "string" ? val : "";
     }
     fromJsonValue(val: unknown) {
-        const str = typeof val === "string" ? val : "";
-        this.value = str.includes(";base64,") ? str : "";
+        // The Electron app stored {"type": "inline", "src": "data:…"}.
+        const src = val !== null && typeof val === "object" ? (val as { src?: unknown }).src : val;
+        const str = typeof src === "string" ? src : "";
+        this.value = str.includes(";base64,") || str.startsWith("blob:") ? str : "";
     }
 }
 

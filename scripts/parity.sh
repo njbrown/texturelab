@@ -17,7 +17,11 @@ if [ $# -gt 0 ]; then
     # Absolute paths: the web half runs from inside web/.
     files=(); for f in "$@"; do files+=("$(realpath "$f")"); done
 else
-    files=("$root"/public/assets/examples/*.texture)
+    # The shipped examples, plus fixtures whose outputs come from embedded
+    # images, as a legacy file and as a golden .tlab.
+    files=("$root"/public/assets/examples/*.texture
+           "$root"/tests/fixtures/legacy/images.texture
+           "$root"/tests/fixtures/tlab/*.tlab)
 fi
 
 render="$root/$build/src/texturelab/texturelab-render"
@@ -29,7 +33,8 @@ res=256
 
 echo "== desktop"
 for f in "${files[@]}"; do
-    name="$(basename "$f" .texture)"
+    name="$(basename "$f")"
+    name="${name%.*}" # .texture or .tlab
     # Exit code 4 = some nodes skipped; still comparable.
     "$render" "$f" --out "$out/desktop/$name" --res "$res" || [ $? -eq 4 ]
 done
@@ -37,9 +42,30 @@ done
 echo "== web"
 (cd "$root/web" && node tests/parity.ts --out "$out/web" --res="$res" "${files[@]}")
 
+# The same files as .tlab packages, written by the desktop's own writer and
+# read by the web's parseProject (spec M1: "the web opens .tlab").
+echo "== web (.tlab)"
+tlabs=()
+for f in "${files[@]}"; do
+    case "$f" in *.tlab) continue ;; esac
+    t="$out/tlab/$(basename "$f" .texture).tlab"
+    mkdir -p "$out/tlab"
+    "$render" "$f" --write-tlab "$t" || [ $? -eq 4 ]
+    tlabs+=("$t")
+done
+if [ ${#tlabs[@]} -gt 0 ]; then
+    (cd "$root/web" && node tests/parity.ts --out "$out/web-tlab" --res="$res" "${tlabs[@]}")
+fi
+
 echo "== compare"
 # --bad-pct 2.5: per-pixel hash noise (Copper's roughness) lands a percent or
 # so of pixels in a different bucket across GPUs (Mesa llvmpipe in CI vs
 # SwiftShader); the mean error stays far under the 2.0 limit. A wrong node
 # shifts tens of percent.
-python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web" --bad-pct 2.5
+status=0
+python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web" --bad-pct 2.5 || status=1
+if [ ${#tlabs[@]} -gt 0 ]; then
+    echo "== compare (.tlab)"
+    python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web-tlab" --bad-pct 2.5 || status=1
+fi
+exit $status

@@ -1,0 +1,295 @@
+/**
+ * The .tlab project package (spec Part A): a flat zip with a manifest, texture
+ * graphs and content-addressed assets. Mirrors the desktop reader
+ * (src/texturelab/package/tlab.cpp) check for check; desktop/web parity CI
+ * renders the same packages with both.
+ *
+ * Everything in a package is untrusted. Limits are applied from the central
+ * directory before anything is inflated, and again to what inflates.
+ */
+import { unzip, type UnzipFileInfo } from "fflate";
+
+import { parseTexture, TextureParseError, type ParseOptions, type TextureDocument } from "./document.js";
+import { isObject } from "./json.js";
+
+export const PACKAGE_MIME_TYPE = "application/vnd.texturelab.project+zip";
+export const PACKAGE_FORMAT = "texturelab.project";
+export const PACKAGE_FORMAT_VERSION = 1;
+
+/** Format features this runtime can read (spec §A4.1). None exist yet. */
+export const KNOWN_FEATURES: readonly string[] = [];
+
+const KNOWN_LIBRARY_VERSIONS = new Set(["v1", "v2", "v3"]);
+const MAX_IMAGE_SIDE = 16384;
+
+export interface PackageLimits {
+    maxEntries: number;
+    maxEntryBytes: number;
+    maxTotalBytes: number;
+    /** Uncompressed : compressed, for entries over 1 MiB. */
+    maxRatio: number;
+}
+
+export const DEFAULT_PACKAGE_LIMITS: PackageLimits = {
+    maxEntries: 10000,
+    maxEntryBytes: 512 * 2 ** 20,
+    maxTotalBytes: 2048 * 2 ** 20,
+    maxRatio: 200,
+};
+
+export interface ProjectParseOptions extends ParseOptions {
+    limits?: Partial<PackageLimits>;
+}
+
+export interface PackageAsset {
+    id: string;
+    mime: string;
+    bytes: Uint8Array;
+    /** A blob: URL for the bytes; revoked by dispose(). */
+    url: string;
+}
+
+export interface TextureProject {
+    /** The entry texture, ready for createRuntime().evaluate(). */
+    document: TextureDocument;
+    textureId: string;
+    name: string;
+    /** Ids of the other textures in the file (multi-texture is phase 4w). */
+    otherTextures: string[];
+    assets: Map<string, PackageAsset>;
+    manifest: Record<string, unknown>;
+    /** Revoke the assets' blob URLs once the document is no longer rendered. */
+    dispose(): void;
+}
+
+/** "PK\x03\x04": a .tlab package. Legacy .texture files are JSON. */
+export function isPackage(data: ArrayBuffer | Uint8Array): boolean {
+    const b = data instanceof Uint8Array ? data : new Uint8Array(data);
+    return b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
+}
+
+/** One segment of [A-Za-z0-9._-], not starting with "." (spec §A3, flat). */
+export function isSafeEntryName(name: string): boolean {
+    return name.length > 0 && name.length <= 255 && !name.startsWith(".") && /^[A-Za-z0-9._-]+$/.test(name);
+}
+
+function damaged(detail: string): TextureParseError {
+    return new TextureParseError(`This file is damaged or isn't a TextureLab file (${detail})`);
+}
+
+function newer(detail: string): TextureParseError {
+    return new TextureParseError(`This file needs a newer version of TextureLab (${detail})`);
+}
+
+interface Listed {
+    name: string;
+    compression: number;
+    originalSize: number;
+}
+
+function unzipChecked(bytes: Uint8Array, limits: PackageLimits): Promise<{ listed: Listed[]; files: Record<string, Uint8Array> }> {
+    return new Promise((resolve, reject) => {
+        // fflate calls filter for every central-directory entry, in order,
+        // before inflating anything; refusing here means a bomb never inflates.
+        const listed: Listed[] = [];
+        const seen = new Set<string>();
+        let total = 0;
+        let problem: TextureParseError | null = null;
+        const filter = (file: UnzipFileInfo): boolean => {
+            if (problem) return false;
+            if (listed.length >= limits.maxEntries) problem = damaged("too many entries");
+            else if (!isSafeEntryName(file.name)) problem = damaged("bad entry name");
+            else if (seen.has(file.name)) problem = damaged("duplicate entry name");
+            else if (file.originalSize > limits.maxEntryBytes || total + file.originalSize > limits.maxTotalBytes)
+                problem = damaged("too large");
+            else if (file.size > 0 && file.originalSize / file.size > limits.maxRatio && file.originalSize > 2 ** 20)
+                problem = damaged("compression ratio too high");
+            else if (file.compression !== 0 && file.compression !== 8) problem = damaged("unsupported compression");
+            if (problem) return false;
+            seen.add(file.name);
+            total += file.originalSize;
+            listed.push({ name: file.name, compression: file.compression, originalSize: file.originalSize });
+            return true;
+        };
+        try {
+            unzip(bytes, { filter }, (err, files) => {
+                if (problem) return reject(problem);
+                if (err) return reject(damaged(err.message || "corrupt"));
+                for (const l of listed) {
+                    // The directory can lie about sizes.
+                    if (!files[l.name] || files[l.name]!.length !== l.originalSize) return reject(damaged("size mismatch"));
+                }
+                resolve({ listed, files });
+            });
+        } catch (e) {
+            reject(damaged((e as Error).message || "not a zip"));
+        }
+    });
+}
+
+const decoder = new TextDecoder();
+
+function parseJsonEntry(bytes: Uint8Array | undefined, what: string): Record<string, unknown> {
+    if (!bytes) throw damaged(`missing ${what}`);
+    let json: unknown;
+    try {
+        json = JSON.parse(decoder.decode(bytes));
+    } catch {
+        throw damaged(`unreadable ${what}`);
+    }
+    if (!isObject(json)) throw damaged(`unreadable ${what}`);
+    return json;
+}
+
+export function sniffImageMime(b: Uint8Array): string {
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+    if (b.length >= 12 && decoder.decode(b.subarray(0, 4)) === "RIFF" && decoder.decode(b.subarray(8, 12)) === "WEBP")
+        return "image/webp";
+    return "";
+}
+
+/** Width and height from the header, without decoding; null if unreadable. */
+export function imageSize(b: Uint8Array, mime: string): { width: number; height: number } | null {
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (mime === "image/png") {
+        if (b.length < 24) return null;
+        return { width: view.getUint32(16), height: view.getUint32(20) };
+    }
+    if (mime === "image/jpeg") {
+        // Walk the markers to the first SOFn.
+        let i = 2;
+        while (i + 9 < b.length) {
+            if (b[i] !== 0xff) return null;
+            const marker = b[i + 1]!;
+            const len = view.getUint16(i + 2);
+            const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+            if (isSof) return { height: view.getUint16(i + 5), width: view.getUint16(i + 7) };
+            i += 2 + len;
+        }
+        return null;
+    }
+    if (mime === "image/webp") {
+        if (b.length < 30) return null;
+        const chunk = decoder.decode(b.subarray(12, 16));
+        if (chunk === "VP8X") return { width: 1 + (view.getUint32(24, true) & 0xffffff), height: 1 + (view.getUint32(27, true) & 0xffffff) };
+        if (chunk === "VP8 ") return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+        if (chunk === "VP8L") {
+            const bits = view.getUint32(21, true);
+            return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff) };
+        }
+        return null;
+    }
+    return null;
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
+    return [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+function mapAssetRefs(value: unknown, urls: Map<string, string>): unknown {
+    if (typeof value === "string") {
+        if (!value.startsWith("asset:sha256:")) return value;
+        return urls.get(value.slice(6)) ?? "";
+    }
+    if (Array.isArray(value)) return value.map((v) => mapAssetRefs(v, urls));
+    if (isObject(value)) {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value)) out[k] = mapAssetRefs(v, urls);
+        return out;
+    }
+    return value;
+}
+
+/**
+ * Parse a .tlab package and its entry texture. Throws TextureParseError for a
+ * damaged file, or one that needs a newer TextureLab (unknown
+ * requiredFeatures, formatVersion or library version) — never a partial load.
+ */
+export async function parseProject(data: ArrayBuffer | Uint8Array, options: ProjectParseOptions = {}): Promise<TextureProject> {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (!isPackage(bytes)) throw damaged("not a zip");
+    const limits = { ...DEFAULT_PACKAGE_LIMITS, ...options.limits };
+    const { listed, files } = await unzipChecked(bytes, limits);
+
+    // mimetype first and stored.
+    const first = listed[0];
+    if (!first || first.name !== "mimetype" || first.compression !== 0 || decoder.decode(files.mimetype) !== PACKAGE_MIME_TYPE)
+        throw damaged("not a TextureLab project package");
+
+    const manifest = parseJsonEntry(files["manifest.json"], "manifest");
+    if (manifest.format !== PACKAGE_FORMAT) throw damaged("unknown format");
+    const formatVersion = typeof manifest.formatVersion === "number" ? manifest.formatVersion : 0;
+    if (formatVersion < 1) throw damaged("no format version");
+    if (formatVersion > PACKAGE_FORMAT_VERSION) throw newer(`format version ${formatVersion}`);
+
+    const required = Array.isArray(manifest.requiredFeatures) ? manifest.requiredFeatures : [];
+    const unknown = required.map((f) => (typeof f === "string" && f ? f : "?")).filter((f) => !KNOWN_FEATURES.includes(f));
+    if (unknown.length) throw newer(`features: ${unknown.join(", ")}`);
+
+    const maxLib = typeof manifest.maxLibraryVersion === "string" ? manifest.maxLibraryVersion : "";
+    if (maxLib && !KNOWN_LIBRARY_VERSIONS.has(maxLib)) throw newer(`node library ${maxLib}`);
+
+    const textures = Array.isArray(manifest.textures) ? manifest.textures.filter(isObject) : [];
+    if (!textures.length) throw damaged("no textures");
+    const entryId = typeof manifest.entryTexture === "string" && manifest.entryTexture ? manifest.entryTexture : String(textures[0]!.id ?? "");
+    const entry = textures.find((t) => t.id === entryId);
+    if (!entry) throw damaged("the entry texture is missing");
+    const seenIds = new Set<string>();
+    for (const t of textures) {
+        const id = typeof t.id === "string" ? t.id : "";
+        if (!id || seenIds.has(id)) throw damaged("bad texture id");
+        seenIds.add(id);
+        const path = typeof t.path === "string" ? t.path : "";
+        if (!isSafeEntryName(path) || !files[path]) throw damaged(`missing texture ${path}`);
+    }
+    const graph = parseJsonEntry(files[String(entry.path)], `texture ${String(entry.path)}`);
+
+    // Assets: verified, then exposed as blob URLs.
+    const assets = new Map<string, PackageAsset>();
+    const dispose = () => {
+        for (const a of assets.values()) URL.revokeObjectURL(a.url);
+    };
+    try {
+        for (const a of Array.isArray(manifest.assets) ? manifest.assets.filter(isObject) : []) {
+            const id = typeof a.id === "string" ? a.id : "";
+            const path = typeof a.path === "string" ? a.path : "";
+            const kind = typeof a.kind === "string" ? a.kind : "";
+            const mime = typeof a.mime === "string" ? a.mime : "";
+            if (kind !== "image") throw newer(`${kind} assets`);
+            const data = isSafeEntryName(path) ? files[path] : undefined;
+            if (!data) throw damaged(`missing asset ${path}`);
+            if (`sha256:${await sha256Hex(data)}` !== id) throw damaged(`asset ${path} doesn't match its hash`);
+            if (sniffImageMime(data) !== mime) throw damaged(`asset ${path} isn't a ${mime}`);
+            const size = imageSize(data, mime);
+            if (!size || size.width < 1 || size.height < 1) throw damaged(`asset ${path}: the image can't be read`);
+            if (size.width > MAX_IMAGE_SIDE || size.height > MAX_IMAGE_SIDE)
+                throw damaged(`asset ${path}: the image is larger than ${MAX_IMAGE_SIDE}×${MAX_IMAGE_SIDE}`);
+            const url = URL.createObjectURL(new Blob([data as Uint8Array<ArrayBuffer>], { type: mime }));
+            assets.set(id, { id, mime, bytes: data, url });
+        }
+
+        // The graph in the shape parseTexture reads: asset refs -> blob URLs,
+        // the manifest's export settings, the default output port dropped.
+        const urls = new Map([...assets.values()].map((a) => [a.id, a.url] as const));
+        const json = mapAssetRefs(graph, urls) as Record<string, unknown>;
+        delete json.id;
+        delete json.name;
+        if (isObject(manifest.export)) json.export = manifest.export;
+
+        const document = parseTexture(json, options);
+        return {
+            document,
+            textureId: entryId,
+            name: typeof entry.name === "string" ? entry.name : typeof graph.name === "string" ? graph.name : "",
+            otherTextures: textures.map((t) => String(t.id)).filter((id) => id !== entryId),
+            assets,
+            manifest,
+            dispose,
+        };
+    } catch (e) {
+        dispose();
+        throw e;
+    }
+}

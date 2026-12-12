@@ -193,7 +193,9 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
     const editor = isObject(json.editor) ? json.editor : {};
     const channels = isObject(editor.textureChannels) ? editor.textureChannels : {};
     for (const channel of TEXTURE_CHANNELS) {
-        const id = channels[channel];
+        // A node id (legacy .texture) or {node, port} (.tlab graph, spec §A5).
+        const value = channels[channel];
+        const id = isObject(value) ? value.node : value;
         if (typeof id === "string" && id) textureChannels[channel] = id;
     }
 

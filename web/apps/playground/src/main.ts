@@ -1,6 +1,8 @@
 import {
     applyPreset,
     createRuntime,
+    isPackage,
+    parseProject,
     parseTexture,
     resetVariables,
     setVariable,
@@ -80,6 +82,9 @@ const status: PlaygroundStatus = { state: "idle", warnings: [], channels: [] };
 (window as unknown as { __playground: unknown }).__playground = Object.assign(status, {
     supportedNodes,
     render: (name: string, text: string) => render(name, text),
+    /** Render a .tlab package passed as base64 (desktop/web parity check). */
+    renderPackage: (name: string, base64: string) =>
+        render(name, Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))),
     /** Set a variable and wait for the re-render (smoke test). */
     setVariable: async (name: string, value: VariableValue) => {
         if (!currentDoc) throw new Error("no document");
@@ -119,7 +124,8 @@ const status: PlaygroundStatus = { state: "idle", warnings: [], channels: [] };
 
 const runtime = createRuntime({ maxResolution: 2048 });
 const viewer = createViewer($("viewer"), { mesh: "sphere" });
-let current: { name: string; text: string } | null = null;
+// The open package's blob URLs, revoked when the next file loads.
+let disposePackage: (() => void) | null = null;
 let result: EvaluationResult | null = null;
 let abort: AbortController | null = null;
 
@@ -131,10 +137,10 @@ let currentDoc: TextureDocument | null = null;
 // Bumped when a new file loads; renders of an older document are discarded.
 let generation = 0;
 
-/** Load a file: parse it, build its variable controls and render it. */
-async function render(name: string, text: string): Promise<void> {
-    current = { name, text };
+/** Load a file (.texture text, or .tlab bytes): parse it, build its variable controls and render it. */
+async function render(name: string, source: string | Uint8Array): Promise<void> {
     generation++;
+    const gen = generation;
     abort?.abort();
 
     Object.assign(status, { state: "rendering", file: name, error: undefined, warnings: [], channels: [] });
@@ -144,7 +150,19 @@ async function render(name: string, text: string): Promise<void> {
     ui.warnings.replaceChildren();
 
     try {
-        currentDoc = parseTexture(text);
+        disposePackage?.();
+        disposePackage = null;
+        if (typeof source !== "string" && isPackage(source)) {
+            const project = await parseProject(source);
+            if (gen !== generation) {
+                project.dispose(); // another file was opened meanwhile
+                return;
+            }
+            disposePackage = project.dispose;
+            currentDoc = project.document;
+        } else {
+            currentDoc = parseTexture(typeof source === "string" ? source : new TextDecoder().decode(source));
+        }
     } catch (e) {
         currentDoc = null;
         const message = e instanceof TextureParseError ? e.message : `Couldn't load: ${(e as Error).message}`;
@@ -622,17 +640,18 @@ function thumbnail(pixels: ChannelPixels<Uint8Array | Float32Array>): HTMLCanvas
 // --- File input -----------------------------------------------------------------
 
 async function openFile(file: File): Promise<void> {
-    if (!file.name.endsWith(".texture") && file.type !== "application/json") {
+    const isTexture = file.name.endsWith(".texture") || file.name.endsWith(".tlab") || file.type === "application/json";
+    if (!isTexture) {
         ui.empty.hidden = true;
         ui.infoGroup.hidden = false;
         ui.fileName.textContent = file.name;
         ui.warnings.replaceChildren();
-        renderWarnings([{ kind: "error", message: "That isn't a .texture file." }], true);
+        renderWarnings([{ kind: "error", message: "That isn't a .tlab or .texture file." }], true);
         return;
     }
     ui.example.value = "";
     ui.nodeDemo.value = "";
-    await render(file.name, await file.text());
+    await render(file.name, new Uint8Array(await file.arrayBuffer()));
 }
 
 async function openUrl(path: string): Promise<void> {

@@ -1,0 +1,87 @@
+{
+  "libraryVersion": "v3",
+  "nodes": [
+    {
+      "typeName": "image",
+      "id": "img-png",
+      "exportName": "",
+      "randomSeed": 0,
+      "properties": {
+        "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAmElEQVR4nO3XQQrAMAgAQQP+/8vpB+oph1XZoac2hy4BwRMR+f/c4v1pdj5jNANoBtAMoGXkLT6d4n2v8xtugP6FNwbQDKBtCJgx76vzG26A/oU3BtAMoG0ImDHv3Qe6MoBmAG1DwIx57z7QlQE0A2gbAmbMe/eBrgygGUDbEDBj3rsPdGUAzQDahoAZ8959oCsDaAbQxgd8pJci9W5dBFgAAAAASUVORK5CYII="
+      }
+    },
+    {
+      "typeName": "image",
+      "id": "img-jpg",
+      "exportName": "",
+      "randomSeed": 0,
+      "properties": {
+        "image": {
+          "type": "inline",
+          "src": "data:image/jpeg;base64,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"
+        }
+      }
+    },
+    {
+      "typeName": "output",
+      "id": "out-albedo",
+      "exportName": "",
+      "randomSeed": 0,
+      "properties": {
+        "name": "albedo"
+      }
+    },
+    {
+      "typeName": "output",
+      "id": "out-rough",
+      "exportName": "",
+      "randomSeed": 0,
+      "properties": {
+        "name": "roughness"
+      }
+    }
+  ],
+  "connections": [
+    {
+      "leftNodeId": "img-png",
+      "rightNodeId": "out-albedo",
+      "rightNodeInput": "image"
+    },
+    {
+      "leftNodeId": "img-jpg",
+      "rightNodeId": "out-rough",
+      "rightNodeInput": "image"
+    }
+  ],
+  "scene": {
+    "nodes": {
+      "img-png": {
+        "x": 0,
+        "y": 0
+      },
+      "img-jpg": {
+        "x": 0,
+        "y": 200
+      },
+      "out-albedo": {
+        "x": 300,
+        "y": 0
+      },
+      "out-rough": {
+        "x": 300,
+        "y": 200
+      }
+    },
+    "comments": [],
+    "frames": []
+  },
+  "editor": {
+    "textureChannels": {
+      "albedo": "out-albedo",
+      "roughness": "out-rough"
+    }
+  },
+  "textureWidth": 256,
+  "textureHeight": 256,
+  "randomSeed": 0
+}

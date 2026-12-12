@@ -26,6 +26,18 @@ export {
     type ChannelPixels,
     type TextureMaps,
 } from "./runtime.js";
+export {
+    parseProject,
+    isPackage,
+    KNOWN_FEATURES,
+    PACKAGE_FORMAT_VERSION,
+    PACKAGE_MIME_TYPE,
+    DEFAULT_PACKAGE_LIMITS,
+    type TextureProject,
+    type PackageAsset,
+    type PackageLimits,
+    type ProjectParseOptions,
+} from "./package.js";
 export type { RenderTargetFormat } from "./gl/context.js";
 export { TextureNode, MultiPassNode } from "./node.js";
 export * from "./props.js";

@@ -73,13 +73,16 @@ await page.waitForFunction(() => (window as any).__playground);
 
 let failures = 0;
 for (const file of files) {
-    const name = basename(file).replace(/\.texture$/, "");
-    const text = readFileSync(file, "utf8");
-    const status = await page.evaluate(async ([n, t]) => {
+    const name = basename(file).replace(/\.(texture|tlab)$/, "");
+    // .tlab packages go in as base64 and through parseProject.
+    const isTlab = file.endsWith(".tlab");
+    const payload = isTlab ? readFileSync(file).toString("base64") : readFileSync(file, "utf8");
+    const status = await page.evaluate(async ([n, p, tlab]) => {
         const pg = (window as any).__playground;
-        await pg.render(n, t);
+        if (tlab) await pg.renderPackage(n, p);
+        else await pg.render(n, p);
         return JSON.parse(JSON.stringify(pg));
-    }, [name, text] as const);
+    }, [name, payload, isTlab] as const);
     const shaderErrors = (status.warnings ?? []).filter((w: any) => w.kind === "shader-error");
     if (status.state !== "done" || shaderErrors.length) {
         failures++;
