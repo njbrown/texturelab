@@ -29,6 +29,9 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
+  "dependencies": {
+    "fflate": "~0.8.3"
+  },
   "peerDependencies": {
     "three": ">=0.180.0",
     "@types/three": ">=0.180.0"

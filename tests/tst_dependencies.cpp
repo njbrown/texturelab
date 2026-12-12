@@ -28,7 +28,7 @@ void TestDependencies::minizRoundTrip()
 {
     mz_zip_archive zip = {};
     QVERIFY(mz_zip_writer_init_heap(&zip, 0, 0));
-    const QByteArray mimetype = "application/vnd.texturelab.package+zip";
+    const QByteArray mimetype = "application/vnd.texturelab.project+zip";
     const QByteArray graph = QByteArray(4096, 'x');
     QVERIFY(mz_zip_writer_add_mem(&zip, "mimetype", mimetype.constData(),
                                   mimetype.size(), MZ_NO_COMPRESSION));

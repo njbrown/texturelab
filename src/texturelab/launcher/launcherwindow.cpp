@@ -59,8 +59,11 @@ constexpr int kConsentPromptDelayMs = 250;
 
 bool isTextureFile(const QUrl& url)
 {
-    return url.isLocalFile() && url.toLocalFile().endsWith(QStringLiteral(".texture"),
-                                                           Qt::CaseInsensitive);
+    if (!url.isLocalFile())
+        return false;
+    const QString path = url.toLocalFile();
+    return path.endsWith(QStringLiteral(".tlab"), Qt::CaseInsensitive) ||
+           path.endsWith(QStringLiteral(".texture"), Qt::CaseInsensitive);
 }
 
 } // namespace
@@ -843,7 +846,7 @@ void LauncherWindow::locate(const catalog::TextureRecord& rec)
 
     const QString chosen = QFileDialog::getOpenFileName(
         this, tr("Locate “%1”").arg(rec.name), startDir,
-        tr("Texturelab File (*.texture)"));
+        tr("TextureLab Files (*.tlab *.texture)"));
 
     if (chosen.isEmpty())
         return;
@@ -1035,7 +1038,7 @@ void LauncherWindow::dragEnterEvent(QDragEnterEvent* event)
 
 void LauncherWindow::dropEvent(QDropEvent* event)
 {
-    // Dropping a .texture adds it and opens it — the explicit recovery path if
+    // Dropping a .tlab or .texture adds it and opens it — the explicit recovery path if
     // index.db is ever lost (LAUNCHER_PRD.md §1.1).
     for (const QUrl& url : event->mimeData()->urls()) {
         if (isTextureFile(url)) {

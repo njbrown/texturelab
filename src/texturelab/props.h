@@ -3,6 +3,7 @@
 #include "../colorpicker/gradient.h"
 #include "curve.h"
 #include "jsonutils.h"
+#include "package/assetstore.h"
 #include <QBuffer>
 #include <QColor>
 #include <QIODevice>
@@ -535,13 +536,19 @@ public:
 class ImageProp : public Prop {
 
 public:
+    // The image, as an AssetStore id ("sha256:…"), or "" for none. This is
+    // what's saved: "asset:<id>" in the file (spec §A5), and the same string
+    // is the prop's value for undo, variables and the clipboard.
+    QString assetId;
+
+    // The decoded image, from the AssetStore. Null when there's no image, or
+    // when the asset isn't in the store (a broken reference is still kept
+    // and saved back).
     QImage value;
 
     // when this is true, the next render should update the texture
     // with the image data
-    // std::atomic<bool> _textureDirty = true;
     bool _textureDirty = true;
-    // GLuint textureId = 0;
     QOpenGLTexture* texture = nullptr;
 
     ImageProp() : Prop() { type = PropType::Image; }
@@ -562,80 +569,63 @@ public:
 
     GLuint getTextureId() const;
 
-    QVariant getValue() override { return value; }
+    // "asset:<id>", or "" when there's no image.
+    QString ref() const { return AssetStore::refForId(assetId); }
 
+    void setAsset(const QString& id)
+    {
+        if (id == assetId && (id.isEmpty() || !value.isNull()))
+            return;
+        assetId = id;
+        value = id.isEmpty() ? QImage() : AssetStore::instance().image(id);
+        _textureDirty = true;
+    }
+
+    // Accepts what files and older builds hold: "asset:<id>", a legacy
+    // "data:image/…;base64,…" (decoded into the store), or "".
+    void setFromString(const QString& str)
+    {
+        if (AssetStore::isRef(str))
+            setAsset(AssetStore::idFromRef(str));
+        else if (str.startsWith(QLatin1String("data:")))
+            setAsset(AssetStore::instance().addDataUri(str));
+        else
+            setAsset(QString());
+    }
+
+    QVariant getValue() override { return ref(); }
+
+    // A string (see setFromString) or, from older call sites, a QImage, which
+    // is added to the store as PNG.
     void setValue(QVariant val) override
     {
-        value = val.value<QImage>();
-        _textureDirty = true; // Mark texture as dirty when value changes
+        if (val.canConvert<QImage>() && val.typeId() == QMetaType::QImage)
+            setAsset(AssetStore::instance().addImage(val.value<QImage>()));
+        else
+            setFromString(val.toString());
     }
 
     QJsonObject toJson() override
     {
         auto obj = Prop::toJson();
-        if (value.isNull()) {
-            obj["value"] = "";
-            return obj;
-        }
-
-        QBuffer buffer;
-        buffer.open(QIODevice::WriteOnly);
-        value.save(&buffer, "PNG");
-        QString encoded = buffer.data().toBase64();
-
-        obj["value"] = "data:image/png;base64," + encoded;
+        obj["value"] = ref();
         return obj;
     }
 
     void fromJson(const QJsonObject& obj) override
     {
         Prop::fromJson(obj);
-
-        auto stringData = obj["value"].toString();
-        if (stringData.isNull() || stringData.isEmpty())
-            return;
-
-        auto parts = stringData.split(";base64,");
-        if (parts.length() < 2)
-            return;
-
-        auto bytes = QByteArray::fromBase64(parts[1].toUtf8());
-
-        QImage image;
-        image.loadFromData(bytes);
-        this->value = image;
-        _textureDirty = true;
+        setFromString(obj["value"].toString());
     }
 
-    QJsonValue toJsonValue() override
-    {
-        if (value.isNull()) {
-            return "";
-        }
-
-        QBuffer buffer;
-        buffer.open(QIODevice::WriteOnly);
-        value.save(&buffer, "PNG");
-        QString encoded = buffer.data().toBase64();
-
-        return "data:image/png;base64," + encoded;
-    }
+    QJsonValue toJsonValue() override { return ref(); }
 
     void fromJsonValue(const QJsonValue& val) override
     {
-        auto stringData = val.toString();
-        if (stringData.isNull() || stringData.isEmpty())
-            return;
-
-        auto parts = stringData.split(";base64,");
-        if (parts.length() < 2)
-            return;
-
-        auto bytes = QByteArray::fromBase64(parts[1].toUtf8());
-
-        QImage image;
-        image.loadFromData(bytes);
-        this->value = image;
-        _textureDirty = true;
+        // The Electron app stored {"type": "inline", "src": "data:…"}.
+        if (val.isObject())
+            setFromString(val.toObject().value("src").toString());
+        else
+            setFromString(val.toString());
     }
 };

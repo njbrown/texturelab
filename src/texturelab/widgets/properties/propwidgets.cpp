@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -604,10 +605,10 @@ ImagePropWidget::ImagePropWidget()
 
     connect(clearButton, &QPushButton::clicked, [this]() {
         if (prop) {
-            prop->value = QImage();
+            prop->setAsset(QString());
             filePath.clear();
             updateImagePreview();
-            emit valueChanged(QImage());
+            emit valueChanged(QString());
         }
     });
 
@@ -647,15 +648,20 @@ bool ImagePropWidget::eventFilter(QObject* obj, QEvent* event)
 
         if (!fileName.isEmpty()) {
             filePath = fileName;
-            QImage image(fileName);
-            if (!image.isNull()) {
-                if (image.format() != QImage::Format_RGBA8888)
-                    image = image.convertToFormat(QImage::Format_RGBA8888);
-                if (prop) {
-                    prop->value = image;
-                    updateImagePreview();
-                    emit valueChanged(image);
-                }
+            // The file's bytes go into the project as they are (PNG, JPEG,
+            // WebP), or converted to PNG once (spec §A3).
+            QString error;
+            const QString id =
+                AssetStore::instance().addImageFile(fileName, &error);
+            if (id.isEmpty()) {
+                QMessageBox::warning(this, "Select Image",
+                                     QString("This image can't be used: %1.\n\n%2")
+                                         .arg(error, fileName));
+            }
+            else if (prop) {
+                prop->setAsset(id);
+                updateImagePreview();
+                emit valueChanged(prop->ref());
             }
         }
 

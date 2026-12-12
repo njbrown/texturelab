@@ -624,8 +624,8 @@ QWidget* VariablesWidget::createValueEditor(const TextureVariablePtr& var)
         static_cast<ImageProp*>(editorProp)->texture = nullptr;
         auto w = new ImagePropWidget();
         w->setProp(static_cast<ImageProp*>(editorProp));
-        connect(w, &ImagePropWidget::valueChanged, this, [this, id](const QImage& image) {
-            editVariable(id, "Change Variable", [&](TextureVariablePtr v) { v->setValue(image); },
+        connect(w, &ImagePropWidget::valueChanged, this, [this, id](const QString& ref) {
+            editVariable(id, "Change Variable", [&](TextureVariablePtr v) { v->setValue(ref); },
                          false, false);
         });
         return w;

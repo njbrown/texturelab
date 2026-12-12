@@ -20,11 +20,11 @@ render="$root/$build/src/texturelab/texturelab-render"
 status=0
 while IFS= read -r -d '' f; do
     rel="${f#"$root"/}"
-    name="$(echo "${rel%.texture}" | tr '/' '_')"
+    name="$(echo "${rel%.*}" | tr '/' '_')" # .texture or .tlab
     "$render" "$f" --out "$out/$name" --res "$res" --nodes || {
         code=$?
         # 4 = some nodes skipped (the forward-compat fixture): expected.
         [ $code -eq 4 ] || { echo "FAILED ($code): $rel"; status=1; }
     }
-done < <(find "$root/tests/fixtures" "$root/public/assets/examples" "$root/public/assets/nodes" -name '*.texture' -print0 | sort -z)
+done < <(find "$root/tests/fixtures" "$root/public/assets/examples" "$root/public/assets/nodes" \( -name '*.texture' -o -name '*.tlab' \) -print0 | sort -z)
 exit $status

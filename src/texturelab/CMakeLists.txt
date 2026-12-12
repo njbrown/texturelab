@@ -163,7 +163,19 @@ set(LIBRARYV3
 # Everything that loads, saves and renders a texture without a window: the
 # document model, the node libraries and the GL renderer. The app links it, and
 # so do the tests and texturelab-render (tools/), which is why it's separate.
+# The zip layer of the .tlab reader: plain C++ and miniz, so the libFuzzer
+# target (tests/fuzz) can link it without Qt.
+add_library(zipguard STATIC ./package/zipguard.h ./package/zipguard.cpp)
+target_link_libraries(zipguard PUBLIC miniz)
+target_include_directories(zipguard PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
 set(CORE_SOURCES
+    ./clipboard.h
+    ./clipboard.cpp
+    ./package/assetstore.h
+    ./package/assetstore.cpp
+    ./package/tlab.h
+    ./package/tlab.cpp
     ./telemetry.h
     ./telemetry.cpp
     ./systeminfo.h
@@ -223,8 +235,6 @@ set(PROJECT_SOURCES
         ./mainwindow.h
         ./layouts/layoutmanager.h
         ./layouts/layoutmanager.cpp
-        ./clipboard.h
-        ./clipboard.cpp
         ./exporter.h
         ./exporter.cpp
         ./widgets/graphwidget.h
@@ -321,6 +331,7 @@ target_link_libraries(texturelab_core PUBLIC
     glslang::glslang
     glslang::glslang-default-resource-limits
     miniz
+    zipguard
     mikktspace
 )
 target_include_directories(texturelab_core PUBLIC

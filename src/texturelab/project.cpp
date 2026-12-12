@@ -4,6 +4,7 @@
 #include "jsonutils.h"
 #include "libraries/libversion.h"
 #include "props.h"
+#include "package/tlab.h"
 #include <QFile>
 #include <QList>
 #include <algorithm>
@@ -37,17 +38,14 @@ static bool feedsInto(const TextureProjectPtr& texture, const QString& node,
 
 TextureProjectPtr Project::loadTexture(QString path)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    auto read = tlab::readFile(path);
+    if (!read.ok)
         return TextureProjectPtr(nullptr);
-    QJsonParseError error;
-    auto doc = QJsonDocument::fromJson(file.readAll(), &error);
-    file.close();
-
-    if (error.error != QJsonParseError::NoError || !doc.isObject())
-        return TextureProjectPtr(nullptr);
-
-    return Project::loadTextureFromJson(doc.object());
+    auto texture = Project::loadTextureFromJson(read.graph);
+    texture->package = read.package;
+    if (!read.name.isEmpty())
+        texture->name = read.name;
+    return texture;
 }
 
 TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
@@ -226,10 +224,13 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
             else if (key == "ao")
                 channel = TextureChannel::AO;
 
-            if (channel != TextureChannel::None) {
-                auto nodeId = channels[key].toString();
+            // A node id (legacy .texture), or {node, port} (.tlab, §A5).
+            const auto value = channels[key];
+            const QString nodeId = value.isObject()
+                                       ? value.toObject()["node"].toString()
+                                       : value.toString();
+            if (channel != TextureChannel::None && !nodeId.isEmpty())
                 texture->textureChannels[channel] = nodeId;
-            }
         }
     }
 
@@ -286,6 +287,12 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
 }
 
 QByteArray Project::saveTexture(TextureProjectPtr texture)
+{
+    return QJsonDocument(tlab::inlineAssets(saveTextureJson(texture)).toObject())
+        .toJson();
+}
+
+QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
 {
     QJsonObject json;
 
@@ -469,5 +476,5 @@ QByteArray Project::saveTexture(TextureProjectPtr texture)
     // What "Saved values" reverts to from now on.
     texture->savedVariableValues = variables::captureValues(texture->variables);
 
-    return QJsonDocument(json).toJson();
+    return json;
 }

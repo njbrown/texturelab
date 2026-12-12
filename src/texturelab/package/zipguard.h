@@ -1,8 +1,8 @@
 #pragma once
 
-// Hardened walk over an untrusted zip, as the .tlab reader will do it (spec
-// §A8, M1). This is the fuzz harness's target until the real PackageReader
-// exists; then fuzz_zip.cpp calls that instead and this file goes.
+// Hardened reading of an untrusted zip: the first layer of the .tlab reader
+// (spec §A3). Plain C++ and miniz, no Qt, so the libFuzzer target can link it
+// on its own.
 //
 // Every limit is checked against the central directory *and* against what
 // decompression actually produces, since the directory can lie.
@@ -10,8 +10,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
-namespace zipinspect {
+namespace zipguard {
 
 struct Limits {
     uint32_t maxEntries = 10000;
@@ -24,7 +25,8 @@ enum class Verdict {
     Ok,
     NotAZip,
     TooManyEntries,
-    BadName,       // absolute, "..", backslash, drive letter, control chars
+    BadName,       // not a flat [A-Za-z0-9._-] name (spec §A3)
+    DuplicateName, // two entries with the same name
     TooLarge,      // entry or total over the limit
     BombRatio,     // compression ratio over the limit
     Corrupt,       // decompression or CRC failed
@@ -33,9 +35,22 @@ enum class Verdict {
 
 const char* toString(Verdict v);
 
-// True if `name` is safe to use as a path inside the package.
+// True if `name` is a valid entry name: one segment of [A-Za-z0-9._-], not
+// starting with '.'. The package is flat, so this also rules out every path.
 bool isSafeEntryName(const std::string& name);
 
+struct Entry {
+    std::string name;
+    std::vector<uint8_t> data;
+    bool stored = false; // no compression
+};
+
+// Checks the whole archive without keeping anything.
 Verdict inspect(const uint8_t* data, size_t size, const Limits& limits = {});
 
-} // namespace zipinspect
+// Checks the whole archive and returns every entry's bytes, in archive order.
+// On anything but Ok, `out` is empty.
+Verdict readAll(const uint8_t* data, size_t size, std::vector<Entry>& out,
+                const Limits& limits = {});
+
+} // namespace zipguard

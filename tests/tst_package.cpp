@@ -1,0 +1,561 @@
+// The .tlab package (spec Part A, milestone M1): legacy import, the reader's
+// refusals, asset handling, and keeping what this version doesn't edit.
+
+#include "clipboard.h"
+#include "models.h"
+#include "package/assetstore.h"
+#include "package/tlab.h"
+#include "project.h"
+#include "props.h"
+
+#include <QBuffer>
+#include <QDirIterator>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <miniz.h>
+
+namespace {
+
+const QByteArray kMime = "application/vnd.texturelab.project+zip";
+
+struct ZipEntry {
+    QByteArray name;
+    QByteArray data;
+    bool store = false;
+};
+
+QByteArray makeZip(const QList<ZipEntry>& entries)
+{
+    mz_zip_archive zip = {};
+    mz_zip_writer_init_heap(&zip, 0, 0);
+    for (const auto& e : entries)
+        mz_zip_writer_add_mem(&zip, e.name.constData(), e.data.constData(),
+                              size_t(e.data.size()),
+                              e.store ? MZ_NO_COMPRESSION : MZ_DEFAULT_LEVEL);
+    void* buf = nullptr;
+    size_t size = 0;
+    mz_zip_writer_finalize_heap_archive(&zip, &buf, &size);
+    QByteArray bytes(static_cast<const char*>(buf), qsizetype(size));
+    mz_zip_writer_end(&zip);
+    mz_free(buf);
+    return bytes;
+}
+
+// name -> (bytes, stored?)
+QMap<QString, QPair<QByteArray, bool>> unzip(const QByteArray& zipBytes)
+{
+    QMap<QString, QPair<QByteArray, bool>> out;
+    mz_zip_archive zip = {};
+    if (!mz_zip_reader_init_mem(&zip, zipBytes.constData(), size_t(zipBytes.size()), 0))
+        return out;
+    for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); ++i) {
+        mz_zip_archive_file_stat st;
+        mz_zip_reader_file_stat(&zip, i, &st);
+        size_t size = 0;
+        void* p = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
+        out.insert(QString::fromLatin1(st.m_filename),
+                   {QByteArray(static_cast<const char*>(p), qsizetype(size)),
+                    st.m_method == 0});
+        mz_free(p);
+    }
+    mz_zip_reader_end(&zip);
+    return out;
+}
+
+QByteArray png(int w, int h, QColor color)
+{
+    QImage image(w, h, QImage::Format_RGBA8888);
+    image.fill(color);
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return bytes;
+}
+
+QString sha(const QByteArray& b)
+{
+    return AssetStore::idForBytes(b);
+}
+
+QByteArray json(const QJsonObject& o)
+{
+    return QJsonDocument(o).toJson();
+}
+
+// A minimal, valid package: one texture with one image node using `image`.
+struct Package {
+    QJsonObject manifest;
+    QJsonObject graph;
+    QByteArray image = png(4, 4, Qt::red);
+    QList<ZipEntry> extra;
+    bool mimetypeFirst = true;
+    bool mimetypeStored = true;
+    QByteArray mimetype = kMime;
+
+    Package()
+    {
+        const QString id = sha(image);
+        graph = QJsonObject{
+            {"id", "tex_a"},
+            {"name", "A"},
+            {"libraryVersion", "v3"},
+            {"nodes", QJsonArray{QJsonObject{{"typeName", "image"},
+                                             {"id", "n1"},
+                                             {"properties", QJsonObject{{"image", "asset:" + id}}}}}},
+            {"connections", QJsonArray()},
+            {"scene", QJsonObject{{"nodes", QJsonObject{}}}}};
+        manifest = QJsonObject{
+            {"format", "texturelab.project"},
+            {"formatVersion", 1},
+            {"entryTexture", "tex_a"},
+            {"requiredFeatures", QJsonArray()},
+            {"textures", QJsonArray{QJsonObject{{"id", "tex_a"}, {"name", "A"},
+                                                {"path", "tex_a.graph.json"}}}},
+            {"assets", QJsonArray{QJsonObject{{"id", id},
+                                              {"path", id.mid(7) + ".png"},
+                                              {"mime", "image/png"},
+                                              {"kind", "image"}}}}};
+    }
+
+    QByteArray bytes() const
+    {
+        QList<ZipEntry> entries;
+        ZipEntry mt{"mimetype", mimetype, mimetypeStored};
+        if (mimetypeFirst)
+            entries << mt;
+        entries << ZipEntry{"manifest.json", json(manifest)}
+                << ZipEntry{"tex_a.graph.json", json(graph)}
+                << ZipEntry{sha(image).mid(7).toLatin1() + ".png", image, true};
+        entries << extra;
+        if (!mimetypeFirst)
+            entries << mt;
+        return makeZip(entries);
+    }
+};
+
+TextureProjectPtr load(const tlab::ReadResult& r)
+{
+    auto t = Project::loadTextureFromJson(r.graph);
+    t->package = r.package;
+    if (!r.name.isEmpty())
+        t->name = r.name;
+    return t;
+}
+
+// Comparable form of a texture: saveTextureJson minus what legitimately
+// differs between a legacy file and its package (nothing, so far).
+QJsonObject canonical(const TextureProjectPtr& t)
+{
+    return Project::saveTextureJson(t);
+}
+
+QStringList corpus()
+{
+    QStringList files;
+    for (const QString root : {QStringLiteral(TEXTURELAB_FIXTURES_DIR),
+                               QStringLiteral(TEXTURELAB_ASSETS_DIR "/examples"),
+                               QStringLiteral(TEXTURELAB_ASSETS_DIR "/nodes")}) {
+        QDirIterator it(root, {"*.texture", "*.tlab"}, QDir::Files,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext())
+            files << it.next();
+    }
+    files.sort();
+    return files;
+}
+
+} // namespace
+
+class TestPackage : public QObject {
+    Q_OBJECT
+
+private slots:
+    void sniffsFileKind();
+
+    void legacyRoundTrip_data();
+    void legacyRoundTrip();
+    void writeIsAFixedPoint();
+
+    void readsMinimalPackage();
+    void refuses_data();
+    void refuses();
+
+    void electronImageObjectBecomesAsset();
+    void dropsUnusedAutoAssetsKeepsProjectAssets();
+    void keepsWhatItDoesNotEdit();
+    void copiesUnchangedAssetsRaw();
+    void legacyExportInlinesImages();
+    void clipboardCarriesAssetBytes();
+};
+
+void TestPackage::sniffsFileKind()
+{
+    QCOMPARE(tlab::sniff("PK\x03\x04rest"), tlab::FileKind::Package);
+    QCOMPARE(tlab::sniff("{\"nodes\":[]}"), tlab::FileKind::LegacyJson);
+    QCOMPARE(tlab::sniff("\xEF\xBB\xBF \n\t{"), tlab::FileKind::LegacyJson);
+    QCOMPARE(tlab::sniff("<html>"), tlab::FileKind::Unknown);
+    QCOMPARE(tlab::sniff(""), tlab::FileKind::Unknown);
+}
+
+void TestPackage::legacyRoundTrip_data()
+{
+    QTest::addColumn<QString>("path");
+    for (const auto& f : corpus())
+        QTest::newRow(qPrintable(QFileInfo(f).fileName())) << f;
+}
+
+// Legacy .texture -> package -> back: the same texture (spec M1: "legacy
+// import gives identical pixels" starts from an identical document; the
+// pixel check is scripts/render-corpus.sh over converted packages).
+void TestPackage::legacyRoundTrip()
+{
+    QFETCH(QString, path);
+    auto legacy = Project::loadTexture(path);
+    QVERIFY(legacy);
+    QCOMPARE(legacy->package.fromPackage, path.endsWith(".tlab"));
+    const QJsonObject before = canonical(legacy);
+
+    auto written = tlab::write(legacy, QByteArray(), "test");
+    QVERIFY2(written.ok, qPrintable(written.error));
+    QVERIFY(written.missingAssets.isEmpty());
+
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    QVERIFY(read.package.fromPackage);
+    QCOMPARE(read.package.textureId, legacy->package.textureId);
+    auto reloaded = load(read);
+    QCOMPARE(canonical(reloaded), before);
+}
+
+void TestPackage::writeIsAFixedPoint()
+{
+    for (const auto& path : corpus()) {
+        auto t = Project::loadTexture(path);
+        auto first = tlab::write(t, QByteArray(), "test");
+        auto again = tlab::write(load(tlab::readBytes(first.bytes)), QByteArray(), "test");
+        const auto a = unzip(first.bytes), b = unzip(again.bytes);
+        QCOMPARE(a.keys(), b.keys());
+        for (const auto& name : a.keys())
+            QVERIFY2(a[name] == b[name], qPrintable(path + ": " + name));
+        // mimetype first and stored; images stored, JSON compressed.
+        QVERIFY(first.bytes.mid(30, 8) == "mimetype");
+        QVERIFY(a["mimetype"].second);
+        QVERIFY(!a["manifest.json"].second);
+    }
+}
+
+void TestPackage::readsMinimalPackage()
+{
+    Package p;
+    auto r = tlab::readBytes(p.bytes());
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.name, QString("A"));
+    QCOMPARE(r.package.textureId, QString("tex_a"));
+    QVERIFY(!r.graph.contains("id"));
+    auto t = load(r);
+    auto image = static_cast<ImageProp*>(t->nodes["n1"]->props["image"]);
+    QCOMPARE(image->assetId, sha(p.image));
+    QCOMPARE(image->value.size(), QSize(4, 4));
+    QCOMPARE(QColor(image->value.pixel(0, 0)), QColor(Qt::red));
+}
+
+void TestPackage::refuses_data()
+{
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<QString>("expect"); // a fragment of the error
+
+    auto with = [](auto edit) {
+        Package p;
+        edit(p);
+        return p.bytes();
+    };
+    auto asset = [](Package& p) -> QJsonObject {
+        return p.manifest["assets"].toArray()[0].toObject();
+    };
+    auto setAsset = [](Package& p, const QJsonObject& a) {
+        p.manifest["assets"] = QJsonArray{a};
+    };
+
+    QTest::newRow("unknown required feature")
+        << with([](Package& p) { p.manifest["requiredFeatures"] = QJsonArray{"textureInstances", "teleport"}; })
+        << "features: textureInstances, teleport";
+    QTest::newRow("newer format version")
+        << with([](Package& p) { p.manifest["formatVersion"] = 2; }) << "format version 2";
+    QTest::newRow("newer library")
+        << with([](Package& p) { p.manifest["maxLibraryVersion"] = "v9"; }) << "node library v9";
+    QTest::newRow("wrong format")
+        << with([](Package& p) { p.manifest["format"] = "something.else"; }) << "unknown format";
+    QTest::newRow("no format version")
+        << with([](Package& p) { p.manifest.remove("formatVersion"); }) << "no format version";
+    QTest::newRow("wrong mimetype")
+        << with([](Package& p) { p.mimetype = "application/zip"; }) << "not a TextureLab project";
+    QTest::newRow("mimetype not first")
+        << with([](Package& p) { p.mimetypeFirst = false; }) << "not a TextureLab project";
+    QTest::newRow("mimetype compressed")
+        << with([](Package& p) { p.mimetypeStored = false; }) << "not a TextureLab project";
+    QTest::newRow("no manifest") << makeZip({{"mimetype", kMime, true}}) << "no manifest";
+    QTest::newRow("bad manifest")
+        << makeZip({{"mimetype", kMime, true}, {"manifest.json", "{nope"}}) << "unreadable manifest";
+    QTest::newRow("missing graph")
+        << with([](Package& p) {
+               p.manifest["textures"] = QJsonArray{QJsonObject{{"id", "tex_a"}, {"path", "tex_b.graph.json"}}};
+           })
+        << "missing texture";
+    QTest::newRow("graph path not flat")
+        << with([](Package& p) {
+               p.manifest["textures"] = QJsonArray{QJsonObject{{"id", "tex_a"}, {"path", "../tex_a.graph.json"}}};
+           })
+        << "missing texture";
+    QTest::newRow("hash mismatch")
+        << with([&](Package& p) {
+               auto a = asset(p);
+               // Same name, different bytes.
+               p.image = png(4, 4, Qt::green);
+               a["path"] = sha(p.image).mid(7) + ".png";
+               setAsset(p, a);
+           })
+        << "doesn't match its hash";
+    QTest::newRow("mime mismatch")
+        << with([&](Package& p) {
+               auto a = asset(p);
+               a["mime"] = "image/jpeg";
+               setAsset(p, a);
+           })
+        << "isn't a image/jpeg";
+    QTest::newRow("model asset")
+        << with([&](Package& p) {
+               auto a = asset(p);
+               a["kind"] = "model";
+               setAsset(p, a);
+           })
+        << "model assets";
+    QTest::newRow("missing asset")
+        << with([&](Package& p) {
+               auto a = asset(p);
+               a["path"] = "nothere.png";
+               setAsset(p, a);
+           })
+        << "missing asset";
+    QTest::newRow("folder entry")
+        << makeZip({{"mimetype", kMime, true}, {"textures/a.graph.json", "{}"}}) << "bad entry name";
+    QTest::newRow("too big image")
+        << with([&](Package& p) {
+               // A PNG header claiming 20000x20000.
+               QByteArray b = png(1, 1, Qt::red);
+               b[16] = 0; b[17] = 0; b[18] = char(0x4E); b[19] = char(0x20);
+               b[20] = 0; b[21] = 0; b[22] = char(0x4E); b[23] = char(0x20);
+               // IHDR's CRC covers its type and data (bytes 12..28).
+               const mz_ulong crc = mz_crc32(MZ_CRC32_INIT,
+                   reinterpret_cast<const unsigned char*>(b.constData()) + 12, 17);
+               for (int i = 0; i < 4; ++i)
+                   b[29 + i] = char((crc >> (24 - 8 * i)) & 0xff);
+               p.image = b;
+               auto a = asset(p);
+               a["id"] = sha(b);
+               a["path"] = sha(b).mid(7) + ".png";
+               setAsset(p, a);
+           })
+        << "larger than";
+    QTest::newRow("not a zip") << QByteArray("PK\x03\x04garbage") << "damaged";
+    QTest::newRow("not anything") << QByteArray("hello") << "damaged";
+}
+
+void TestPackage::refuses()
+{
+    QFETCH(QByteArray, bytes);
+    QFETCH(QString, expect);
+    auto r = tlab::readBytes(bytes);
+    QVERIFY(!r.ok);
+    QVERIFY2(r.error.contains(expect), qPrintable(r.error));
+}
+
+void TestPackage::electronImageObjectBecomesAsset()
+{
+    const QByteArray image = png(2, 2, Qt::blue);
+    const QJsonObject electronImage{
+        {"type", "inline"},
+        {"src", "data:image/png;base64," + QString::fromLatin1(image.toBase64())}};
+    const QJsonObject node{{"typeName", "image"},
+                           {"id", "n1"},
+                           {"properties", QJsonObject{{"image", electronImage}}}};
+    const QJsonObject legacy{{"libraryVersion", "v2"}, {"nodes", QJsonArray{node}}};
+    auto t = Project::loadTextureFromJson(legacy);
+    auto prop = static_cast<ImageProp*>(t->nodes["n1"]->props["image"]);
+    QCOMPARE(prop->assetId, sha(image)); // the bytes, as they were
+    QCOMPARE(prop->value.size(), QSize(2, 2));
+    QCOMPARE(AssetStore::instance().bytes(prop->assetId), image);
+}
+
+void TestPackage::dropsUnusedAutoAssetsKeepsProjectAssets()
+{
+    Package p;
+    const QByteArray spare = png(3, 3, Qt::yellow);   // imported, unused: kept
+    const QByteArray orphan = png(5, 5, Qt::magenta); // auto, unused: dropped
+    auto assets = p.manifest["assets"].toArray();
+    assets.append(QJsonObject{{"id", sha(spare)}, {"path", sha(spare).mid(7) + ".png"},
+                              {"mime", "image/png"}, {"kind", "image"},
+                              {"origin", "project"}, {"name", "spare.png"}});
+    assets.append(QJsonObject{{"id", sha(orphan)}, {"path", sha(orphan).mid(7) + ".png"},
+                              {"mime", "image/png"}, {"kind", "image"}, {"origin", "auto"}});
+    p.manifest["assets"] = assets;
+    p.extra << ZipEntry{sha(spare).mid(7).toLatin1() + ".png", spare, true}
+            << ZipEntry{sha(orphan).mid(7).toLatin1() + ".png", orphan, true};
+
+    auto r = tlab::readBytes(p.bytes());
+    QVERIFY2(r.ok, qPrintable(r.error));
+    auto t = load(r);
+
+    auto names = unzip(tlab::write(t, {}, "test").bytes).keys();
+    QVERIFY(names.contains(sha(p.image).mid(7) + ".png")); // used
+    QVERIFY(names.contains(sha(spare).mid(7) + ".png"));   // project
+    QVERIFY(!names.contains(sha(orphan).mid(7) + ".png")); // gone
+
+    // Clearing the image: the asset was "auto", so it goes on the next save.
+    static_cast<ImageProp*>(t->nodes["n1"]->props["image"])->setAsset(QString());
+    names = unzip(tlab::write(t, {}, "test").bytes).keys();
+    QVERIFY(!names.contains(sha(p.image).mid(7) + ".png"));
+    QVERIFY(names.contains(sha(spare).mid(7) + ".png"));
+}
+
+void TestPackage::keepsWhatItDoesNotEdit()
+{
+    Package p;
+    p.manifest["futureKey"] = QJsonObject{{"x", 1}};
+    auto textures = p.manifest["textures"].toArray();
+    auto entry = textures[0].toObject();
+    entry["color"] = "#ff0000";
+    textures[0] = entry;
+    // A second texture, using its own image.
+    const QByteArray other = png(6, 6, Qt::cyan);
+    QJsonObject otherGraph{
+        {"id", "tex_b"}, {"libraryVersion", "v2"},
+        {"nodes", QJsonArray{QJsonObject{{"typeName", "image"}, {"id", "m1"},
+                                         {"properties", QJsonObject{{"image", "asset:" + sha(other)}}}}}}};
+    textures.append(QJsonObject{{"id", "tex_b"}, {"name", "B"}, {"path", "tex_b.graph.json"}});
+    p.manifest["textures"] = textures;
+    auto assets = p.manifest["assets"].toArray();
+    auto first = assets[0].toObject();
+    first["name"] = "scan.png";
+    first["license"] = "CC0";
+    assets[0] = first;
+    assets.append(QJsonObject{{"id", sha(other)}, {"path", sha(other).mid(7) + ".png"},
+                              {"mime", "image/png"}, {"kind", "image"}});
+    p.manifest["assets"] = assets;
+    p.extra << ZipEntry{"tex_b.graph.json", json(otherGraph)}
+            << ZipEntry{sha(other).mid(7).toLatin1() + ".png", other, true};
+
+    auto r = tlab::readBytes(p.bytes());
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.package.otherTextures.size(), 1);
+    auto t = load(r);
+    auto out = unzip(tlab::write(t, {}, "test").bytes);
+
+    const auto manifest = QJsonDocument::fromJson(out["manifest.json"].first).object();
+    QCOMPARE(manifest["futureKey"].toObject()["x"].toInt(), 1);
+    QCOMPARE(manifest["entryTexture"].toString(), QString("tex_a"));
+    QCOMPARE(manifest["maxLibraryVersion"].toString(), QString("v3"));
+    const auto outTextures = manifest["textures"].toArray();
+    QCOMPARE(outTextures.size(), 2);
+    QCOMPARE(outTextures[0].toObject()["color"].toString(), QString("#ff0000"));
+    QCOMPARE(outTextures[1].toObject()["name"].toString(), QString("B"));
+    // The other texture's graph, byte for byte, and its image.
+    QCOMPARE(out["tex_b.graph.json"].first, json(otherGraph));
+    QVERIFY(out.contains(sha(other).mid(7) + ".png"));
+    // Asset metadata this version doesn't write itself.
+    bool found = false;
+    for (const auto& a : manifest["assets"].toArray()) {
+        if (a.toObject()["id"].toString() == sha(p.image)) {
+            QCOMPARE(a.toObject()["name"].toString(), QString("scan.png"));
+            QCOMPARE(a.toObject()["license"].toString(), QString("CC0"));
+            found = true;
+        }
+    }
+    QVERIFY(found);
+}
+
+void TestPackage::copiesUnchangedAssetsRaw()
+{
+    // A package written by someone else, with the image DEFLATEd. Our writer
+    // stores images, so a deflated entry in the output means it was copied.
+    Package p;
+    QList<ZipEntry> entries{{"mimetype", kMime, true},
+                            {"manifest.json", json(p.manifest)},
+                            {"tex_a.graph.json", json(p.graph)},
+                            {sha(p.image).mid(7).toLatin1() + ".png", p.image, false}};
+    QTemporaryDir dir;
+    const QString path = dir.filePath("raw.tlab");
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(makeZip(entries));
+    }
+    auto r = tlab::readFile(path);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    auto t = load(r);
+    const QString assetName = sha(p.image).mid(7) + ".png";
+
+    auto out = unzip(tlab::write(t, {}, "test").bytes);
+    QVERIFY(!out[assetName].second); // copied raw, still deflated
+    QCOMPARE(out[assetName].first, p.image);
+
+    // The file changed on disk since: write from the store instead.
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::Append));
+        f.write("x");
+    }
+    out = unzip(tlab::write(t, {}, "test").bytes);
+    QVERIFY(out[assetName].second); // written fresh, stored
+    QCOMPARE(out[assetName].first, p.image);
+}
+
+void TestPackage::legacyExportInlinesImages()
+{
+    Package p;
+    auto t = load(tlab::readBytes(p.bytes()));
+    const auto legacy = QJsonDocument::fromJson(Project::saveTexture(t)).object();
+    const QString value =
+        legacy["nodes"].toArray()[0].toObject()["properties"].toObject()["image"].toString();
+    QVERIFY(value.startsWith("data:image/png;base64,"));
+    QCOMPARE(QByteArray::fromBase64(value.mid(22).toLatin1()), p.image);
+    QVERIFY(!legacy.contains("id"));
+    // And it loads back to the same image.
+    auto again = Project::loadTextureFromJson(legacy);
+    QCOMPARE(static_cast<ImageProp*>(again->nodes["n1"]->props["image"])->assetId,
+             sha(p.image));
+}
+
+void TestPackage::clipboardCarriesAssetBytes()
+{
+    Package p;
+    auto t = load(tlab::readBytes(p.bytes()));
+    Clipboard::copyItems(t, {"n1"}, {}, {});
+
+    // As if pasted into another instance of the app.
+    AssetStore::instance().clear();
+    auto target = TextureProject::createEmpty();
+    QList<TextureNodePtr> nodes;
+    QList<ConnectionPtr> connections;
+    QList<CommentPtr> comments;
+    QList<FramePtr> frames;
+    QVERIFY(Clipboard::pasteItems(target, {}, nodes, connections, comments, frames));
+    QCOMPARE(nodes.size(), 1);
+    auto image = static_cast<ImageProp*>(nodes[0]->props["image"]);
+    QCOMPARE(image->assetId, sha(p.image));
+    QCOMPARE(image->value.size(), QSize(4, 4));
+
+    // A clipboard needing a feature this version doesn't know: refused.
+    auto text = QGuiApplication::clipboard()->text();
+    text.replace("\"requiredFeatures\":[]", "\"requiredFeatures\":[\"teleport\"]");
+    QGuiApplication::clipboard()->setText(text);
+    QVERIFY(!Clipboard::pasteItems(target, {}, nodes, connections, comments, frames));
+}
+
+QTEST_MAIN(TestPackage)
+#include "tst_package.moc"

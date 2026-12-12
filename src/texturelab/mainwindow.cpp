@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QEventLoop>
 #include <QProgressDialog>
+#include <QBuffer>
 #include <QSaveFile>
 #include <QSet>
 #include <QSettings>
@@ -61,6 +62,7 @@
 #include "libraries/libversion.h"
 #include "models.h"
 #include "project.h"
+#include "package/tlab.h"
 #include "props.h"
 
 #include "graph/scene.h"
@@ -552,6 +554,8 @@ void MainWindow::setupMenus()
                         [=]() { this->saveProject(); });
     fileMenu->addAction("Save As...", QKeySequence::SaveAs,
                         [=]() { this->saveProjectAs(); });
+    fileMenu->addAction("Export as Legacy .texture...",
+                        [=]() { this->exportLegacyTexture(); });
     fileMenu->addSeparator();
 
     recentFilesMenu = fileMenu->addMenu("Open Recent");
@@ -911,11 +915,21 @@ void MainWindow::showLauncher()
     launcher->activateWindow();
 }
 
+static const QString kOpenFileFilter =
+    "TextureLab Files (*.tlab *.texture);;TextureLab Project (*.tlab);;"
+    "Legacy TextureLab File (*.texture)";
+
+static bool isProjectFilePath(const QString& path)
+{
+    return path.endsWith(".tlab", Qt::CaseInsensitive) ||
+           path.endsWith(".texture", Qt::CaseInsensitive);
+}
+
 void MainWindow::openProject()
 {
     // openProjectFromPath() asks to save; asking here too prompted twice.
     auto filePath = QFileDialog::getOpenFileName(dialogParent(), "Open Texture File", "",
-                                                 "Texturelab File (*.texture)");
+                                                 kOpenFileFilter);
 
     if (filePath.isNull() || filePath.isEmpty())
         return;
@@ -952,25 +966,16 @@ void MainWindow::openProjectFromPath(const QString& filePath)
     if (!promptSaveIfDirty())
         return;
 
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
+    // A .tlab package or a legacy .texture, told apart by content. Never bind
+    // a document we couldn't read to the real path: one Ctrl+S would
+    // overwrite the (possibly recoverable) file with an empty project.
+    auto read = tlab::readFile(filePath);
+    if (!read.ok) {
         QMessageBox::warning(dialogParent(), "Open Texture",
-                             "Could not open file:\n" + filePath);
+                             read.error + "\n\n" + filePath);
         return;
     }
-    QJsonParseError parseError;
-    auto doc = QJsonDocument::fromJson(file.readAll(), &parseError);
-    file.close();
-
-    // Never bind a document we couldn't parse to the real path: one Ctrl+S
-    // would overwrite the (possibly recoverable) file with an empty project.
-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        QMessageBox::warning(dialogParent(), "Open Texture",
-                             "This file is damaged or isn't a TextureLab "
-                             "texture, so it can't be opened:\n" + filePath);
-        return;
-    }
-    auto json = doc.object();
+    auto json = read.graph;
 
     // A file from a newer TextureLab would otherwise be read as the current
     // library version, its unknown nodes dropped, and re-saved as such.
@@ -1011,8 +1016,9 @@ void MainWindow::openProjectFromPath(const QString& filePath)
     auto project = Project::loadTextureFromJson(json, &skippedTypes);
 
     QFileInfo fileInfo(filePath);
-    project->name = fileInfo.baseName();
+    project->name = read.name.isEmpty() ? fileInfo.completeBaseName() : read.name;
     project->filePath = filePath;
+    project->package = read.package;
 
     // Deliberately no file name or path: the consent prompt promises counts and
     // settings, not what the user is working on.
@@ -1053,8 +1059,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent* event)
     }
 
     for (const auto& url : event->mimeData()->urls()) {
-        if (url.isLocalFile() &&
-            url.toLocalFile().endsWith(".texture", Qt::CaseInsensitive)) {
+        if (url.isLocalFile() && isProjectFilePath(url.toLocalFile())) {
             event->acceptProposedAction();
             return;
         }
@@ -1069,7 +1074,7 @@ void MainWindow::dropEvent(QDropEvent* event)
             continue;
 
         auto filePath = url.toLocalFile();
-        if (!filePath.endsWith(".texture", Qt::CaseInsensitive))
+        if (!isProjectFilePath(filePath))
             continue;
 
         event->acceptProposedAction();
@@ -1089,8 +1094,7 @@ void MainWindow::upgradeCurrentProjectLibrary()
     // "Upgrade" button in the Library dock goes through the exact same
     // pure-JSON migration path as opening a legacy file does.
     graphWidget->syncPositionsToModel();
-    auto bytes = Project::saveTexture(this->project);
-    auto json = QJsonDocument::fromJson(bytes).object();
+    auto json = Project::saveTextureJson(this->project);
 
     LibraryVersionMigrator migrator(json);
     if (!migrator.needsMigration())
@@ -1111,6 +1115,7 @@ void MainWindow::upgradeCurrentProjectLibrary()
     auto newProject = Project::loadTextureFromJson(migrator.migrate());
     newProject->name = this->project->name;
     newProject->filePath = this->project->filePath;
+    newProject->package = this->project->package;
 
     const qint64 textureId = catalogTextureId; // same file, same catalog row
     setProject(newProject);
@@ -1131,33 +1136,86 @@ void MainWindow::newProject()
 
 void MainWindow::saveProject()
 {
-    QString filePath = project->filePath;
-    if (filePath.isEmpty()) {
-        filePath = QFileDialog::getSaveFileName(
-            this, "Save Texture...", QString(), "Texturelab File (*.texture)");
-
-        if (filePath.isEmpty())
-            return;
-
-        if (!filePath.endsWith(".texture", Qt::CaseInsensitive))
-            filePath += ".texture";
+    // A legacy .texture (or an example, or a new texture) is saved as a .tlab
+    // next to it, never over it (spec §A9).
+    if (project->filePath.isEmpty() || !project->package.fromPackage) {
+        saveProjectAs();
+        return;
     }
-
-    saveProjectTo(filePath);
+    saveProjectTo(project->filePath);
 }
 
 void MainWindow::saveProjectAs()
 {
+    // Suggest the current name as a .tlab, in the current file's folder.
+    QString suggestion;
+    if (!project->filePath.isEmpty()) {
+        const QFileInfo info(project->filePath);
+        suggestion = info.absoluteDir().filePath(info.completeBaseName() + ".tlab");
+    }
+    else if (!project->name.isEmpty()) {
+        suggestion = project->name + ".tlab";
+    }
+
     QString filePath = QFileDialog::getSaveFileName(
-        this, "Save Texture As...", QString(), "Texturelab File (*.texture)");
+        this, "Save Texture As...", suggestion, "TextureLab Project (*.tlab)");
 
     if (filePath.isEmpty())
         return;
 
+    if (!filePath.endsWith(".tlab", Qt::CaseInsensitive))
+        filePath += ".tlab";
+
+    saveProjectTo(filePath);
+}
+
+void MainWindow::exportLegacyTexture()
+{
+    if (!project)
+        return;
+    // Allowed while the file uses no format features (spec §A4.1); none
+    // exist yet, so always.
+    QString suggestion = project->name + ".texture";
+    if (!project->filePath.isEmpty()) {
+        const QFileInfo info(project->filePath);
+        suggestion = info.absoluteDir().filePath(info.completeBaseName() + ".texture");
+    }
+    QString filePath = QFileDialog::getSaveFileName(
+        this, "Export as Legacy .texture", suggestion,
+        "Legacy TextureLab File (*.texture)");
+    if (filePath.isEmpty())
+        return;
     if (!filePath.endsWith(".texture", Qt::CaseInsensitive))
         filePath += ".texture";
 
-    saveProjectTo(filePath);
+    graphWidget->syncPositionsToModel();
+    // Exporting doesn't change what "Saved values" means for this document.
+    const auto savedValues = project->savedVariableValues;
+    const QByteArray bytes = Project::saveTexture(project);
+    project->savedVariableValues = savedValues;
+
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) < 0 || !file.commit()) {
+        QMessageBox::warning(this, "Export as Legacy .texture",
+                             QString("Could not write:\n%1\n\n%2")
+                                 .arg(filePath, file.errorString()));
+    }
+}
+
+QByteArray MainWindow::grabPackageThumbnail()
+{
+    auto* viewer = view3DWidget ? view3DWidget->viewer : nullptr;
+    if (!viewer || !viewer->isValid())
+        return QByteArray();
+    QImage frame = viewer->grabFramebuffer();
+    if (frame.isNull())
+        return QByteArray();
+    frame = frame.scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    frame.save(&buffer, "PNG");
+    return png;
 }
 
 bool MainWindow::saveProjectTo(const QString& filePath)
@@ -1168,20 +1226,28 @@ bool MainWindow::saveProjectTo(const QString& filePath)
                           {{"node_count", (int64_t)project->nodes.size()},
                            {"resolution", (int64_t)project->textureWidth}});
 
+    // The name is the file's; set before serializing so the manifest has it.
+    const QString previousName = project->name;
+    project->name = QFileInfo(filePath).completeBaseName();
+    auto written = tlab::write(project, grabPackageThumbnail(),
+                               QCoreApplication::applicationVersion());
+
     // QSaveFile writes to a temp file and renames on commit(), so a failed
     // write (read-only location, full disk) leaves the existing file intact.
     QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly) ||
-        file.write(Project::saveTexture(project)) < 0 || !file.commit()) {
+    if (!written.ok || !file.open(QIODevice::WriteOnly) ||
+        file.write(written.bytes) < 0 || !file.commit()) {
+        project->name = previousName;
         QMessageBox::warning(this, "Save Texture",
                              QString("Could not save the texture to:\n%1\n\n%2")
-                                 .arg(filePath, file.errorString()));
+                                 .arg(filePath, written.ok ? file.errorString()
+                                                           : written.error));
         return false;
     }
 
-    // Only adopt the new path/name once the write has succeeded.
+    // Only adopt the new path once the write has succeeded.
     project->filePath = filePath;
-    project->name = QFileInfo(filePath).baseName();
+    tlab::markSaved(project->package, filePath, written);
 
     undoStack->setClean();
     onCleanChanged(true); // name may have changed while already clean

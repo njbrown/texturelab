@@ -6,10 +6,10 @@
 //    directory) given on the command line through the same entry point,
 //    so crashes found by the fuzzer become regression inputs anyone can run.
 //
-// The target is zipinspect::inspect for now; the .tlab PackageReader replaces
+// The target is zipguard::inspect for now; the .tlab PackageReader replaces
 // it in M1 (spec §A8, "Zip hardening passes fuzzing").
 
-#include "zipinspect.h"
+#include "package/zipguard.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -21,11 +21,12 @@
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     // Small limits so the fuzzer can reach the limit paths cheaply.
-    zipinspect::Limits limits;
+    zipguard::Limits limits;
     limits.maxEntries = 64;
     limits.maxEntryBytes = 1 << 20;
     limits.maxTotalBytes = 4 << 20;
-    zipinspect::inspect(data, size, limits);
+    std::vector<zipguard::Entry> entries;
+    zipguard::readAll(data, size, entries, limits);
     return 0;
 }
 
@@ -35,10 +36,10 @@ static int runFile(const std::filesystem::path& path)
     std::ifstream in(path, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
-    zipinspect::Limits limits;
-    auto verdict = zipinspect::inspect(bytes.data(), bytes.size(), limits);
+    zipguard::Limits limits;
+    auto verdict = zipguard::inspect(bytes.data(), bytes.size(), limits);
     std::printf("%-40s %s\n", path.filename().string().c_str(),
-                zipinspect::toString(verdict));
+                zipguard::toString(verdict));
     return LLVMFuzzerTestOneInput(bytes.data(), bytes.size());
 }
 

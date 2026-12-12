@@ -2,7 +2,7 @@
 // must be classified, never crash. Set TEXTURELAB_FUZZ_SEED_DIR to also write
 // them out as a seed corpus for the libFuzzer build.
 
-#include "zipinspect.h"
+#include "package/zipguard.h"
 
 #include <miniz.h>
 
@@ -10,7 +10,7 @@
 #include <QFile>
 #include <QtTest>
 
-using zipinspect::Verdict;
+using zipguard::Verdict;
 
 namespace {
 
@@ -40,7 +40,7 @@ QByteArray makeZip(const QList<Entry>& entries)
 
 QByteArray validPackage()
 {
-    return makeZip({{"mimetype", "application/vnd.texturelab.package+zip", true},
+    return makeZip({{"mimetype", "application/vnd.texturelab.project+zip", true},
                     {"manifest.json", R"({"format":1,"textures":[]})"},
                     {"tex_a.graph.json", QByteArray(2000, ' ') + "{}"}});
 }
@@ -57,9 +57,9 @@ void putU32(QByteArray& b, int at, quint32 v)
         b[at + i] = char((v >> (8 * i)) & 0xff);
 }
 
-Verdict run(const QByteArray& bytes, const zipinspect::Limits& limits = {})
+Verdict run(const QByteArray& bytes, const zipguard::Limits& limits = {})
 {
-    return zipinspect::inspect(reinterpret_cast<const uint8_t*>(bytes.constData()),
+    return zipguard::inspect(reinterpret_cast<const uint8_t*>(bytes.constData()),
                                size_t(bytes.size()), limits);
 }
 
@@ -149,13 +149,13 @@ void TestZipFuzz::badNames()
 
 void TestZipFuzz::safeNames()
 {
-    QVERIFY(zipinspect::isSafeEntryName("manifest.json"));
-    QVERIFY(zipinspect::isSafeEntryName("tex_a1b2.graph.json"));
-    QVERIFY(zipinspect::isSafeEntryName("tex_a1b2.thumb.png"));
-    QVERIFY(zipinspect::isSafeEntryName("noise.lib.glsl"));
-    QVERIFY(zipinspect::isSafeEntryName(
+    QVERIFY(zipguard::isSafeEntryName("manifest.json"));
+    QVERIFY(zipguard::isSafeEntryName("tex_a1b2.graph.json"));
+    QVERIFY(zipguard::isSafeEntryName("tex_a1b2.thumb.png"));
+    QVERIFY(zipguard::isSafeEntryName("noise.lib.glsl"));
+    QVERIFY(zipguard::isSafeEntryName(
         "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png"));
-    QVERIFY(zipinspect::isSafeEntryName("a..b.json"));
+    QVERIFY(zipguard::isSafeEntryName("a..b.json"));
 }
 
 void TestZipFuzz::bomb()
@@ -167,7 +167,7 @@ void TestZipFuzz::bomb()
     QCOMPARE(run(zip), Verdict::BombRatio);
 
     // Under the ratio limit but over the size limit.
-    zipinspect::Limits small;
+    zipguard::Limits small;
     small.maxEntryBytes = 1000;
     QCOMPARE(run(validPackage(), small), Verdict::TooLarge);
 }
@@ -190,7 +190,7 @@ void TestZipFuzz::sizeLie()
     seed("sizelie.zip", zip);
     const auto v = run(zip);
     QVERIFY2(v == Verdict::SizeMismatch || v == Verdict::Corrupt,
-             zipinspect::toString(v));
+             zipguard::toString(v));
 }
 
 void TestZipFuzz::corruptData()
@@ -213,7 +213,7 @@ void TestZipFuzz::tooManyEntries()
     for (int i = 0; i < 5; ++i)
         entries.append({QByteArray("e") + QByteArray::number(i), "x"});
     auto zip = makeZip(entries);
-    zipinspect::Limits limits;
+    zipguard::Limits limits;
     limits.maxEntries = 3;
     QCOMPARE(run(zip, limits), Verdict::TooManyEntries);
 }
