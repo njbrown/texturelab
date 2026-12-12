@@ -1,5 +1,6 @@
 #include "pastecommand.h"
 
+#include "../graphnodes.h"
 #include "../clipboard.h"
 #include "../graphics/texturerenderer.h"
 #include "../telemetry.h"
@@ -32,14 +33,7 @@ bool PasteCommand::isEmpty() const
 
 void PasteCommand::addNodeToScene(const TextureNodePtr& node)
 {
-    auto gnode = nodegraph::Node::create();
-    gnode->setId(node->id);
-    gnode->setName(node->title);
-    for (auto& input : node->inputs)
-        gnode->addInPort(input);
-    gnode->addOutPort("output");
-    gnode->setCenter(node->pos.x(), node->pos.y());
-    _scene->addNode(gnode);
+    _scene->addNode(createGraphNode(node));
 }
 
 void PasteCommand::redo()

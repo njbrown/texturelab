@@ -97,6 +97,10 @@ target_compile_definitions(tst_package PRIVATE
 texturelab_add_test(tst_document)
 target_link_libraries(tst_document PRIVATE texturelab_core)
 
+# Shader textures (spec Part B): interface, diagnostics, @texture nodes.
+texturelab_add_test(tst_shadertexture)
+target_link_libraries(tst_shadertexture PRIVATE texturelab_core)
+
 # M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
 texturelab_add_test(tst_dependencies)
 target_link_libraries(tst_dependencies PRIVATE texturelab_core)

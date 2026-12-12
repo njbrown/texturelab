@@ -132,4 +132,6 @@ signals:
     void variablesChanged();
     // "Go to variable" / the link chip: show this variable.
     void variableActivated(const QString& variableId);
+    // "Edit Code" on a shader node.
+    void editShaderRequested(const TextureNodePtr& node);
 };

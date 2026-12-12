@@ -43,4 +43,8 @@ struct Result {
 // against the WebGL2 limits. Thread-safe.
 Result validateFragmentEs300(const QString& source);
 
+// The same for desktop GLSL 1.50 core ("#version 150 core" first), which is
+// what the desktop renderer compiles.
+Result validateFragmentDesktop150(const QString& source);
+
 } // namespace glsl

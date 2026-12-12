@@ -29,6 +29,7 @@ class LauncherWindow;
 class LayoutManager;
 class ProjectPanel;
 class ScenePanel;
+class ShaderEditorWidget;
 
 class TextureProject;
 typedef QSharedPointer<TextureProject> TextureProjectPtr;
@@ -107,6 +108,20 @@ protected:
     void applySceneToViewer();
     // The Presentation layout's default arrangement (spec §C5.1).
     void arrangePresentationLayout();
+    // The Shader layout's default arrangement (spec §B4.2): the Shader
+    // Editor in the centre, the 2D and 3D views on the left, Properties on
+    // the right, the graph below.
+    void arrangeShaderLayout();
+    // Shows `shader` in the Shader Editor.
+    // `nodeId` (in the texture being edited) is the context: the node the 2D
+    // view shows; empty picks the first node using the shader, if any.
+    // `switchLayout`: go to the Shader layout and focus the code.
+    void openShader(const TextureProjectPtr& shader, QString nodeId,
+                    bool switchLayout);
+    // The shader panels follow a compile of the shader they show.
+    void showShaderProblems(const QString& shaderId);
+    // Compiles the shaders edited since the last call (see shaderChanged).
+    void compilePendingShaders();
     void syncChannelLabelsToScene();
 
     // Opens `document`: a fresh renderer and undo history, on its entry
@@ -193,6 +208,10 @@ private:
     ads::CDockWidget* projectDock = nullptr;
     ScenePanel* scenePanel = nullptr;
     ads::CDockWidget* sceneDock = nullptr;
+    ShaderEditorWidget* shaderEditor = nullptr;
+    ads::CDockWidget* shaderEditorDock = nullptr;
+    // Shaders edited in this event, and whether their interface changed.
+    QHash<TextureProjectPtr, bool> pendingShaderCompiles;
     // The texture whose channels the 3D view has bound.
     TextureProjectPtr boundSceneTexture;
     // After the saved layout was put back at startup.

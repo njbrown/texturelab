@@ -1,4 +1,5 @@
 #include "clipboard.h"
+#include "shaderinstancenode.h"
 #include "jsonutils.h"
 #include "libraries/library.h"
 #include "props.h"
@@ -42,6 +43,8 @@ void Clipboard::copyItems(TextureProjectPtr project,
         for (auto key : node->props.keys())
             props[key] = node->props[key]->toJsonValue();
         obj["properties"] = props;
+        if (node->isShaderInstance())
+            static_cast<ShaderInstanceNode*>(node.data())->writeJson(obj);
 
         // propName -> variable id, for props linked to a variable
         QJsonObject links;
@@ -216,6 +219,8 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         node->id = nodeIdMap[obj["id"].toString()];
         node->exportName = obj["exportName"].toString();
         node->randomSeed = jsonutils::getLong(obj["randomSeed"]);
+        if (node->isShaderInstance())
+            static_cast<ShaderInstanceNode*>(node.data())->readJson(obj);
         node->pos = QVector2D((float)(jsonutils::getDouble(obj["x"]) + offsetX),
                               (float)(jsonutils::getDouble(obj["y"]) + offsetY));
 

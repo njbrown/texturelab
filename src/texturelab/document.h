@@ -11,6 +11,7 @@
 #include "models.h"
 #include "package/packagestate.h"
 #include "scene.h"
+#include "shadertexture.h"
 
 #include <QObject>
 #include <QSet>
@@ -83,6 +84,27 @@ public:
     void renameTexture(const TextureProjectPtr& texture, const QString& name);
     void setEntryTexture(const QString& id);
 
+    // How many textures are graphs (a document always keeps one).
+    int graphTextureCount() const;
+    // The textures that are graphs, in order.
+    QList<TextureProjectPtr> graphTextures() const;
+
+    // --- shader textures (spec Part B) ---------------------------------
+
+    // Every @texture node, in any graph, that uses the shader `shaderId`.
+    QList<QPair<TextureProjectPtr, TextureNodePtr>>
+    shaderInstances(const QString& shaderId) const;
+    // Builds a @texture node's ports and props from the shader it refers
+    // to (or marks it missing).
+    void bindInstance(const TextureProjectPtr& texture, const TextureNodePtr& node);
+    // Rebinds every node using `shaderId` and marks them dirty.
+    void syncShaderInstances(const QString& shaderId);
+
+    // Edits; each emits shaderChanged. Undo commands call these.
+    void setShaderCode(const TextureProjectPtr& shader, const QString& code);
+    void setShaderDefinition(const TextureProjectPtr& shader,
+                             const ShaderDefinition& definition);
+
     // --- assets ---------------------------------------------------------
 
     // Every asset any texture refers to: node image props, variables,
@@ -136,6 +158,9 @@ public:
     void setActiveScene(const ScenePtr& scene);
 
 signals:
+    // A shader texture's code or interface changed (`interfaceChanged`:
+    // its nodes' ports and props were rebuilt, or it was renamed).
+    void shaderChanged(const TextureProjectPtr& shader, bool interfaceChanged);
     void scenesChanged();
     void sceneChanged(const ScenePtr& scene);
     void activeSceneChanged();

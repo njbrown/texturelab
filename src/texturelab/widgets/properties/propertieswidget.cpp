@@ -1,4 +1,7 @@
 #include "propertieswidget.h"
+#include "shaderinstancenode.h"
+#include <QHBoxLayout>
+#include <QPushButton>
 #include "../../models.h"
 #include "../../props.h"
 #include "../../undo/undocommands.h"
@@ -381,6 +384,30 @@ void PropertiesWidget::setSelectedNode(const TextureNodePtr& node)
     this->selectedNode = node;
 
     auto layout = (QVBoxLayout*)this->layout();
+
+    // A shader node: its shader, a way into its code, and why any of its
+    // ports or values are being ignored (interface drift).
+    if (node->isShaderInstance()) {
+        auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+        auto* row = new QWidget(this);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        auto* name = new QLabel(QStringLiteral("</>  %1").arg(node->title), row);
+        name->setObjectName("PropSectionTitle");
+        rowLayout->addWidget(name, 1);
+        auto* edit = new QPushButton("Edit Code", row);
+        edit->setEnabled(instance->isBound());
+        connect(edit, &QPushButton::clicked, this,
+                [this, node]() { emit editShaderRequested(node); });
+        rowLayout->addWidget(edit);
+        layout->addWidget(row);
+        for (const auto& warning : instance->driftWarnings()) {
+            auto* w = new QLabel(QStringLiteral("⚠ ") + warning, this);
+            w->setObjectName("PropWarning");
+            w->setWordWrap(true);
+            layout->addWidget(w);
+        }
+    }
 
     this->addBasePropsToLayout();
 

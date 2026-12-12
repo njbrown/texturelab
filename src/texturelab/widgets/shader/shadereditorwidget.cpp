@@ -1,0 +1,411 @@
+#include "shadereditorwidget.h"
+
+#include "codeeditor.h"
+#include "glslhighlighter.h"
+#include "problemswidget.h"
+#include "shaderinterfacewidget.h"
+#include "shaderinstancenode.h"
+#include "shadertexture.h"
+#include "undo/documentcommands.h"
+#include "widgets/themedicon.h"
+
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSettings>
+#include <QEvent>
+#include <QStyle>
+#include <QSplitter>
+#include <QTimer>
+#include <QToolButton>
+#include <QUndoStack>
+#include <QVBoxLayout>
+
+namespace {
+constexpr int kDebounceMs = 400;
+
+QToolButton* headerButton(const QString& icon, const QString& text, const QString& tip,
+                          QWidget* parent)
+{
+    auto* b = new QToolButton(parent);
+    if (!icon.isEmpty())
+        b->setIcon(themedToolIcon(icon));
+    b->setText(text);
+    b->setToolTip(tip);
+    b->setAutoRaise(true);
+    b->setToolButtonStyle(icon.isEmpty() ? Qt::ToolButtonTextOnly
+                                         : Qt::ToolButtonTextBesideIcon);
+    return b;
+}
+} // namespace
+
+ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
+{
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    // Header: ◀ Graph | name — context | [Add to Graph] [Auto] [▶ Compile]
+    auto* header = new QWidget(this);
+    header->setObjectName("ShaderEditorHeader");
+    auto* hl = new QHBoxLayout(header);
+    hl->setContentsMargins(4, 3, 4, 3);
+    hl->setSpacing(4);
+    backButton = headerButton(":/icons/arrow-left.svg", "Graph",
+                              "Back to the Graph layout (Esc)", header);
+    connect(backButton, &QToolButton::clicked, this, [this]() {
+        commit();
+        emit backToGraphRequested();
+    });
+    hl->addWidget(backButton);
+    title = new QLabel(header);
+    title->setObjectName("ShaderEditorTitle");
+    QFont tf = title->font();
+    tf.setBold(true);
+    title->setFont(tf);
+    hl->addWidget(title);
+    contextLabel = new QLabel(header);
+    contextLabel->setObjectName("ShaderEditorContext");
+    contextLabel->setTextFormat(Qt::PlainText);
+    hl->addWidget(contextLabel, 1);
+    addButton = headerButton(":/icons/plus.svg", "Add to Graph",
+                             "Add a node using this shader to the graph", header);
+    connect(addButton, &QToolButton::clicked, this, [this]() {
+        if (current)
+            emit addToGraphRequested(current);
+    });
+    hl->addWidget(addButton);
+    autoButton = headerButton(QString(), "Auto", "Compile 400 ms after typing stops", header);
+    autoButton->setCheckable(true);
+    autoButton->setChecked(QSettings().value("shaderEditor/autoCompile", true).toBool());
+    connect(autoButton, &QToolButton::toggled, this, [this](bool on) {
+        QSettings().setValue("shaderEditor/autoCompile", on);
+        if (on)
+            debounce->start();
+    });
+    hl->addWidget(autoButton);
+    compileButton = headerButton(":/icons/play.svg", "Compile", "Compile (Ctrl+Enter)", header);
+    connect(compileButton, &QToolButton::clicked, this, [this]() {
+        commit();
+        editor->setFocus();
+    });
+    hl->addWidget(compileButton);
+    layout->addWidget(header);
+
+    hint = new QLabel("Changes apply everywhere this shader is used.", this);
+    hint->setObjectName("ShaderEditorHint");
+    hint->setContentsMargins(8, 2, 8, 2);
+    hint->setVisible(!QSettings().value("shaderEditor/hintShown", false).toBool());
+    layout->addWidget(hint);
+
+    // The declarations the interface generates, read-only, folded.
+    declarationsToggle = new QToolButton(this);
+    declarationsToggle->setObjectName("ShaderEditorDeclarationsToggle");
+    declarationsToggle->setCheckable(true);
+    declarationsToggle->setAutoRaise(true);
+    declarationsToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    // A long list of names is cut, not allowed to widen the code column
+    // (and squeeze the Interface pane); the full list is the tooltip.
+    declarationsToggle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    declarationsToggle->setMinimumWidth(0);
+    declarations = new QPlainTextEdit(this);
+    declarations->setObjectName("ShaderEditorDeclarations");
+    declarations->setReadOnly(true);
+    declarations->setLineWrapMode(QPlainTextEdit::NoWrap);
+    declarations->setMaximumHeight(120);
+    declarations->setVisible(false);
+    connect(declarationsToggle, &QToolButton::toggled, this, [this](bool open) {
+        declarations->setVisible(open);
+        refreshDeclarations();
+    });
+
+    // The code over its problems; the problems fold down to their header.
+    splitter = new QSplitter(Qt::Vertical, this);
+    splitter->setObjectName("ShaderEditorSplitter");
+    splitter->setChildrenCollapsible(false);
+    // The code column: the generated declarations (folded) over the code.
+    auto* code = new QWidget(splitter);
+    auto* codeLayout = new QVBoxLayout(code);
+    codeLayout->setContentsMargins(0, 0, 0, 0);
+    codeLayout->setSpacing(0);
+    codeLayout->addWidget(declarationsToggle);
+    codeLayout->addWidget(declarations);
+    editor = new CodeEditor(code);
+    highlighter = new GlslHighlighter(editor->document());
+    codeLayout->addWidget(editor, 1);
+    problemsSection = new ProblemsWidget(splitter);
+    splitter->addWidget(code);
+    splitter->addWidget(problemsSection);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 0);
+    // The interface (shader.json) to the right of the code.
+    columns = new QSplitter(Qt::Horizontal, this);
+    columns->setObjectName("ShaderEditorColumns");
+    columns->setChildrenCollapsible(false);
+    columns->addWidget(splitter);
+    // It scrolls on its own: a long form mustn't push the code's Problems
+    // section out of the panel.
+    auto* interfaceScroll = new QScrollArea(columns);
+    interfaceScroll->setObjectName("ShaderEditorInterface");
+    interfaceScroll->setWidgetResizable(true);
+    interfaceScroll->setFrameShape(QFrame::NoFrame);
+    interfaceScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    interfaceScroll->setMinimumWidth(240);
+    interfacePanel = new ShaderInterfaceWidget(interfaceScroll);
+    interfaceScroll->setWidget(interfacePanel);
+    // Sized and padded to fit its form (fitInterfacePane).
+    this->interfaceScroll = interfaceScroll;
+    interfacePanel->installEventFilter(this);
+    interfaceScroll->verticalScrollBar()->installEventFilter(this);
+    columns->addWidget(interfaceScroll);
+    columns->setStretchFactor(0, 1);
+    columns->setStretchFactor(1, 0);
+    columns->setSizes({700, 320});
+    layout->addWidget(columns, 1);
+    connect(problemsSection, &ProblemsWidget::lineActivated, this,
+            &ShaderEditorWidget::goToLine);
+    connect(problemsSection, &ProblemsWidget::interfaceItemActivated, interfacePanel,
+            &ShaderInterfaceWidget::selectItem);
+    connect(problemsSection, &ProblemsWidget::expandedChanged, this,
+            &ShaderEditorWidget::fitProblems);
+    fitProblems(problemsSection->isExpanded());
+    declarations->setFont(editor->font());
+    new GlslHighlighter(declarations->document());
+
+    debounce = new QTimer(this);
+    debounce->setSingleShot(true);
+    debounce->setInterval(kDebounceMs);
+    connect(debounce, &QTimer::timeout, this, [this]() {
+        if (autoButton->isChecked())
+            commit();
+    });
+    connect(editor, &QPlainTextEdit::textChanged, this, [this]() {
+        if (settingText || !current)
+            return;
+        debounce->start();
+    });
+    connect(editor, &CodeEditor::compileRequested, this, &ShaderEditorWidget::commit);
+    connect(editor, &CodeEditor::focusLost, this, &ShaderEditorWidget::commit);
+
+    clear();
+}
+
+bool ShaderEditorWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    const auto type = event->type();
+    if ((watched == interfacePanel && type == QEvent::LayoutRequest) ||
+        (watched == interfaceScroll->verticalScrollBar() &&
+         (type == QEvent::Show || type == QEvent::Hide)))
+        fitInterfacePane();
+    return QWidget::eventFilter(watched, event);
+}
+
+void ShaderEditorWidget::fitInterfacePane()
+{
+    // The same gap either side of the fields: on the right the scroll bar,
+    // when it shows, is part of it.
+    constexpr int kPadding = 12;
+    auto* bar = interfaceScroll->verticalScrollBar();
+    const int barWidth = interfaceScroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const int right = bar->isVisible() ? qMax(2, kPadding - barWidth) : kPadding;
+    if (auto* layout = interfacePanel->layout()) {
+        const QMargins m = layout->contentsMargins();
+        if (m.right() != right || m.left() != kPadding)
+            layout->setContentsMargins(kPadding, m.top(), right, m.bottom());
+    }
+    // Never narrower than the form (and the scroll bar), or its right edge
+    // would be cut off.
+    interfaceScroll->setMinimumWidth(
+        qMax(240, interfacePanel->minimumSizeHint().width() + barWidth + 2));
+}
+
+void ShaderEditorWidget::setDocument(const TextureDocumentPtr& doc, QUndoStack* undoStack)
+{
+    if (document)
+        disconnect(document.data(), nullptr, this, nullptr);
+    document = doc;
+    stack = undoStack;
+    interfacePanel->setDocument(doc, undoStack);
+    clear();
+    if (!document)
+        return;
+    connect(document.data(), &TextureDocument::shaderChanged, this,
+            &ShaderEditorWidget::onShaderChanged);
+    connect(document.data(), &TextureDocument::textureRemoved, this,
+            [this](const TextureProjectPtr& t) {
+                if (t == current)
+                    clear();
+                else if (t == graph)
+                    showShader(current, TextureProjectPtr(), QString());
+            });
+    connect(document.data(), &TextureDocument::textureAdded, this,
+            [this](const TextureProjectPtr&) { refreshHeader(); });
+}
+
+void ShaderEditorWidget::clear()
+{
+    debounce->stop();
+    current.reset();
+    graph.reset();
+    nodeId.clear();
+    settingText = true;
+    editor->setPlainText(QString());
+    settingText = false;
+    editor->setReadOnly(true);
+    editor->setProblems({});
+    problemsSection->setProblems(QString(), {});
+    interfacePanel->showShader({});
+    title->setText("No shader");
+    contextLabel->setText("Select a shader node, or add one with Add Custom Shader.");
+    addButton->setVisible(false);
+    compileButton->setEnabled(false);
+    declarationsToggle->setVisible(false);
+    declarations->setVisible(false);
+}
+
+void ShaderEditorWidget::showShader(const TextureProjectPtr& shader,
+                                    const TextureProjectPtr& contextGraph,
+                                    const QString& contextNode)
+{
+    if (!shader || !shader->isShader() || !shader->shader) {
+        clear();
+        return;
+    }
+    if (shader != current)
+        commit(); // what was typed for the previous shader
+    const bool sameShader = shader == current;
+    current = shader;
+    graph = contextGraph;
+    nodeId = contextNode;
+    editor->setReadOnly(false);
+    compileButton->setEnabled(true);
+    declarationsToggle->setVisible(true);
+    declarations->setVisible(declarationsToggle->isChecked());
+    if (!sameShader) {
+        settingText = true;
+        editor->setPlainText(shader->shader->code);
+        settingText = false;
+        editor->document()->clearUndoRedoStacks();
+        editor->setProblems({});
+    }
+    interfacePanel->showShader(shader);
+    refreshHeader();
+    refreshDeclarations();
+    if (!hint->isHidden())
+        QSettings().setValue("shaderEditor/hintShown", true);
+}
+
+void ShaderEditorWidget::refreshHeader()
+{
+    if (!current)
+        return;
+    title->setText(current->name);
+    QString context;
+    TextureNodePtr node = graph ? graph->getNodeById(nodeId) : TextureNodePtr();
+    if (graph && node)
+        context = QStringLiteral("— editing in %1 › node '%2'").arg(graph->name, node->title);
+    else if (graph)
+        context = QStringLiteral("— not used in %1").arg(graph->name);
+    else
+        context = QStringLiteral("— no graph open");
+    contextLabel->setText(context);
+    addButton->setVisible(graph && !node);
+}
+
+void ShaderEditorWidget::refreshDeclarations()
+{
+    if (!current || !current->shader)
+        return;
+    const ShaderDefinition& def = current->shader->definition;
+    QStringList names;
+    QSet<QString> declared;
+    for (const auto& in : def.inputs) {
+        names << in.name;
+        declared << in.name << in.name + QStringLiteral("_connected");
+    }
+    for (const auto& p : def.params) {
+        // Text parameters have no uniform: nothing to use in code.
+        if (p.type == PropType::String || p.type == PropType::Unknown)
+            continue;
+        names << QStringLiteral("prop_") + p.name;
+        declared << QStringLiteral("prop_") + p.name;
+    }
+    highlighter->setDeclaredNames(declared);
+    const QString summary = names.isEmpty() ? QStringLiteral("nothing declared yet")
+                                            : names.join(QStringLiteral(" · "));
+    declarationsToggle->setText(
+        (declarationsToggle->isChecked() ? QStringLiteral("▾ generated: ")
+                                         : QStringLiteral("▸ generated: ")) +
+        summary);
+    declarationsToggle->setToolTip(names.join("\n"));
+    if (declarations->isVisible())
+        declarations->setPlainText(
+            QStringLiteral("// Generated from the Interface panel (read-only).\n"
+                           "// Also available: uv, _seed, _textureSize, randomFloat(),\n"
+                           "// sampleGradient(), evalCurve().\n") +
+            def.declarations().trimmed());
+}
+
+void ShaderEditorWidget::onShaderChanged(const TextureProjectPtr& shader, bool interfaceChanged)
+{
+    if (shader != current)
+        return;
+    if (interfaceChanged) {
+        refreshHeader();
+        refreshDeclarations();
+    }
+    // Undo or redo changed the code: show it, keeping the cursor's line.
+    if (shader->shader->code != editor->toPlainText()) {
+        debounce->stop();
+        const int line = editor->textCursor().blockNumber() + 1;
+        settingText = true;
+        editor->setPlainText(shader->shader->code);
+        settingText = false;
+        editor->goToLine(line);
+    }
+}
+
+void ShaderEditorWidget::setProblems(const QList<ShaderProblem>& problems)
+{
+    editor->setProblems(problems);
+    problemsSection->setProblems(current ? current->name : QString(), problems);
+}
+
+void ShaderEditorWidget::fitProblems(bool expanded)
+{
+    const int total = qMax(splitter->height(), 200);
+    if (expanded) {
+        problemsSection->setMaximumHeight(QWIDGETSIZE_MAX);
+        const int section = qMin(140, total / 3);
+        splitter->setSizes({total - section, section});
+    }
+    else {
+        // Only the header row: the code takes the rest.
+        const int header = problemsSection->headerHeight();
+        problemsSection->setMaximumHeight(header);
+        splitter->setSizes({total - header, header});
+    }
+}
+
+void ShaderEditorWidget::goToLine(int line)
+{
+    editor->goToLine(line);
+}
+
+void ShaderEditorWidget::focusCode()
+{
+    editor->setFocus();
+}
+
+void ShaderEditorWidget::commit()
+{
+    debounce->stop();
+    if (!current || !current->shader || !document || !stack)
+        return;
+    const QString text = editor->toPlainText();
+    if (text == current->shader->code)
+        return;
+    stack->push(new ShaderCodeCommand(document, current, current->shader->code, text));
+}

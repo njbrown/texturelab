@@ -312,9 +312,9 @@ void TestPackage::refuses_data()
         p.manifest["assets"] = QJsonArray{a};
     };
 
-    QTest::newRow("unknown required feature")
+    QTest::newRow("unknown required feature (known ones are fine)")
         << with([](Package& p) { p.manifest["requiredFeatures"] = QJsonArray{"textureInstances", "teleport"}; })
-        << "features: textureInstances, teleport";
+        << "features: teleport";
     QTest::newRow("newer format version")
         << with([](Package& p) { p.manifest["formatVersion"] = 2; }) << "format version 2";
     QTest::newRow("newer library")

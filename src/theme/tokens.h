@@ -72,4 +72,20 @@ constexpr const char* CurveHandleDot    = "curve.handle.dot";
 constexpr const char* CurveHandleHover  = "curve.handle.hover";
 constexpr const char* CurveHandleCorner = "curve.handle.corner";
 
+// --- shader editor (surface B) ---
+constexpr const char* SyntaxKeyword      = "syntax.keyword";
+constexpr const char* SyntaxType         = "syntax.type";
+constexpr const char* SyntaxBuiltin      = "syntax.builtin";
+constexpr const char* SyntaxFunction     = "syntax.function";
+constexpr const char* SyntaxNumber       = "syntax.number";
+constexpr const char* SyntaxComment      = "syntax.comment";
+constexpr const char* SyntaxPreprocessor = "syntax.preprocessor";
+constexpr const char* SyntaxDeclared     = "syntax.declared";
+constexpr const char* EditorBg           = "editor.bg";
+constexpr const char* EditorGutter       = "editor.gutter";
+constexpr const char* EditorGutterText   = "editor.gutterText";
+constexpr const char* EditorCurrentLine  = "editor.currentLine";
+constexpr const char* DiagError          = "diag.error";
+constexpr const char* DiagWarning        = "diag.warning";
+
 } // namespace Tokens

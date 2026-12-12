@@ -1,5 +1,8 @@
 #include "mainwindow.h"
+#include "shaderinstancenode.h"
+#include "widgets/shader/shadereditorwidget.h"
 
+#include <utility>
 #include <vector>
 
 #include <QCoreApplication>
@@ -14,6 +17,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPixmap>
+#include <QShortcut>
 #include <QLayout>
 #include <QList>
 #include <QMenu>
@@ -229,11 +233,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     this->setupDocks();
     applySplitterWidth();
 
-    // Editing layouts. Only Graph (today's arrangement) for now; Shader and
-    // Presentation layouts register here as they land (spec §B4.2, §C5).
+    // Editing layouts (spec §B4.2, §C5): Graph is the arrangement above;
+    // Shader and Presentation rearrange the same docks.
     layouts = new LayoutManager(dockManager, this);
     layouts->addLayout("graph", "Graph");
-    // Ctrl+3: Ctrl+2 is kept for the Shader layout (M4).
+    layouts->addLayout("shader", "Shader", 2, [this]() { arrangeShaderLayout(); });
     layouts->addLayout("presentation", "Presentation", 3,
                        [this]() { arrangePresentationLayout(); });
     connect(layouts, &LayoutManager::layoutChanged, this, [this](const QString& id) {
@@ -251,7 +255,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
             [this](const TextureNodePtr& node) {
                 if (!!node) {
                     this->propWidget->setSelectedNode(node);
-                    // this->view2DWidget->setSelectedNode(node);
+                    // A shader node: the shader panels show its shader.
+                    if (node->isShaderInstance())
+                        if (auto shader = static_cast<ShaderInstanceNode*>(node.data())
+                                              ->shaderTexture.toStrongRef())
+                            openShader(shader, node->id, false);
                 }
                 else {
                     this->propWidget->clearSelection();
@@ -267,6 +275,34 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                 else {
                     this->view2DWidget->clearSelection();
                 }
+            });
+
+    // Shader nodes (spec §B5).
+    auto editShaderOf = [this](const TextureNodePtr& node) {
+        if (!node || !node->isShaderInstance())
+            return;
+        auto shader =
+            static_cast<ShaderInstanceNode*>(node.data())->shaderTexture.toStrongRef();
+        if (!shader)
+            return;
+        view2DWidget->setSelectedNode(node);
+        openShader(shader, node->id, true);
+    };
+    connect(propWidget, &PropertiesWidget::editShaderRequested, this, editShaderOf);
+    connect(graphWidget, &GraphWidget::shaderNodeAdded, this,
+            [this, editShaderOf](const TextureProjectPtr& shader, const QString& nodeId,
+                                 bool isNew) {
+                auto node = project ? project->nodes.value(nodeId) : TextureNodePtr();
+                if (isNew)
+                    editShaderOf(node);
+                else
+                    openShader(shader, nodeId, false);
+            });
+    connect(shaderEditor, &ShaderEditorWidget::backToGraphRequested, this,
+            [this]() { layouts->switchTo("graph"); });
+    connect(shaderEditor, &ShaderEditorWidget::addToGraphRequested, this,
+            [this](const TextureProjectPtr& shader) {
+                graphWidget->addShaderNode(shader, false, graphWidget->viewCenter());
             });
 
     connect(this->graphWidget, &GraphWidget::frameSelectionChanged,
@@ -657,6 +693,51 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
             propWidget->clearSelection();
     });
 
+    // Shader textures (spec Part B). An edit recompiles the shader; the
+    // nodes using it follow the compile (shaderCompiled).
+    // Compiled once the edit is done: a rename changes the interface and the
+    // code in one undo step, and compiling between the two would report an
+    // error the user never made.
+    connect(d, &TextureDocument::shaderChanged, this,
+            [this](const TextureProjectPtr& shader, bool interfaceChanged) {
+                const bool first = pendingShaderCompiles.isEmpty();
+                pendingShaderCompiles[shader] |= interfaceChanged;
+                if (first)
+                    QTimer::singleShot(0, this, &MainWindow::compilePendingShaders);
+            });
+    connect(renderer, &TextureRenderer::shaderCompiled, this,
+            [this](const QString& id, bool ok, const QList<ShaderProblem>&) {
+                graphWidget->syncShaderNodes(id, !ok);
+                showShaderProblems(id);
+            });
+    // Adding, removing or renaming a shader texture rebinds the nodes using
+    // it (missing, or healed by an undo).
+    auto resyncShader = [this](const TextureProjectPtr& t) {
+        if (!t->isShader())
+            return;
+        graphWidget->syncShaderNodes(
+            t->textureId, renderer && !renderer->shaderCompiledOk(t->textureId));
+        propWidget->refreshFromModel();
+        if (renderer)
+            renderer->update();
+    };
+    connect(d, &TextureDocument::textureAdded, this, resyncShader);
+    connect(d, &TextureDocument::textureRenamed, this,
+            [this, resyncShader](const TextureProjectPtr& t) {
+                resyncShader(t);
+                if (t == shaderEditor->shader())
+                    openShader(t, shaderEditor->contextNodeId(), false);
+            });
+    connect(d, &TextureDocument::textureRemoved, this,
+            [this, resyncShader](const TextureProjectPtr& t) {
+                if (t == shaderEditor->shader()) {
+                    shaderEditor->clear();
+                }
+                resyncShader(t);
+            });
+    shaderEditor->clear();
+    shaderEditor->setDocument(doc, documentStack);
+
     projectPanel->setDocument(doc);
     scenePanel->setDocument(doc, documentStack);
     boundSceneTexture.reset();
@@ -668,7 +749,8 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
 void MainWindow::setActiveTexture(const TextureProjectPtr& texture)
 {
-    if (!texture || texture == this->project)
+    // A shader texture isn't a graph to edit: it opens in the shader panels.
+    if (!texture || texture == this->project || texture->isShader())
         return;
 
     // Leaving a texture: keep where its nodes were dragged.
@@ -1000,6 +1082,23 @@ void MainWindow::setupDocks()
                 propertiesDock->setAsCurrentTab();
                 undoGroup->setActiveStack(documentStack);
             });
+
+    // The shader panels (spec §B5). Closed in the Graph layout; the Shader
+    // layout arranges them (arrangeShaderLayout).
+    shaderEditor = new ShaderEditorWidget();
+    shaderEditorDock = dockManager->createDockWidget("Shader Editor");
+    // The editor lays its parts out itself (the Interface pane scrolls).
+    shaderEditorDock->setWidget(shaderEditor, ads::CDockWidget::ForceNoScrollArea);
+    dockManager->addDockWidgetTabToArea(shaderEditorDock, graphArea);
+    shaderEditorDock->toggleView(false);
+    graphArea->setCurrentDockWidget(graphArea->dockWidget(0));
+    // Esc in the shader panels: back to the graph.
+    auto* back = new QShortcut(QKeySequence(Qt::Key_Escape), shaderEditor);
+    back->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(back, &QShortcut::activated, this, [this]() {
+        if (layouts && layouts->currentLayout() == QLatin1String("shader"))
+            layouts->switchTo("graph");
+    });
 
     auto* viewer = view3DWidget->viewer;
     // Orbiting, panning and zooming move the scene's camera. Not an undo
@@ -1469,9 +1568,19 @@ void MainWindow::exportLegacyTexture()
 {
     if (!project)
         return;
-    // Allowed while the file uses no format features (spec §A4.1); none
-    // exist yet, so always. A .texture holds one texture: the active one.
-    if (document->textures.size() > 1) {
+    // Allowed while the texture uses no format features (spec §A4.1): a
+    // shader node has no .texture form.
+    for (const auto& node : std::as_const(project->nodes))
+        if (node && node->isShaderInstance()) {
+            QMessageBox::information(
+                this, "Export as Legacy .texture",
+                QString("\"%1\" uses shader textures, which a .texture file can't "
+                        "hold. Save it as a .tlab instead.")
+                    .arg(project->name));
+            return;
+        }
+    // A .texture holds one texture: the active one.
+    if (document->graphTextureCount() > 1) {
         auto choice = QMessageBox::information(
             this, "Export as Legacy .texture",
             QString("A .texture file holds a single texture, so only \"%1\" "
@@ -1481,7 +1590,7 @@ void MainWindow::exportLegacyTexture()
         if (choice != QMessageBox::Ok)
             return;
     }
-    QString suggestion = (document->textures.size() > 1 ? project->name : document->name) +
+    QString suggestion = (document->graphTextureCount() > 1 ? project->name : document->name) +
                          ".texture";
     if (!document->filePath.isEmpty()) {
         const QFileInfo info(document->filePath);
@@ -1684,7 +1793,7 @@ void MainWindow::handleExport(const QString& destination,
     }
 
     const QList<TextureProjectPtr> textures =
-        allTextures ? document->textures : QList<TextureProjectPtr>{project};
+        allTextures ? document->graphTextures() : QList<TextureProjectPtr>{project};
     bool anyOutputs = false;
     for (const auto& t : textures)
         anyOutputs = anyOutputs || !outputNodesOf(t).isEmpty();
@@ -2002,8 +2111,12 @@ MainWindow::~MainWindow()
 void MainWindow::connectProjectPanel()
 {
     auto* p = projectPanel;
-    connect(p, &ProjectPanel::textureActivated, this,
-            [this](const TextureProjectPtr& t) { setActiveTexture(t); });
+    connect(p, &ProjectPanel::textureActivated, this, [this](const TextureProjectPtr& t) {
+        if (t && t->isShader())
+            openShader(t, QString(), true);
+        else
+            setActiveTexture(t);
+    });
     connect(p, &ProjectPanel::newTextureRequested, this, &MainWindow::addNewTexture);
     connect(p, &ProjectPanel::duplicateTextureRequested, this,
             &MainWindow::duplicateTexture);
@@ -2111,7 +2224,20 @@ void MainWindow::duplicateTexture(const TextureProjectPtr& texture)
     // The saved form is a complete copy: nodes, variables, presets, nodes
     // this build can't load. Node ids stay as they are; they're only unique
     // within a texture.
-    auto copy = Project::loadTextureFromJson(Project::saveTextureJson(texture));
+    TextureProjectPtr copy;
+    if (texture->isShader()) {
+        const auto& data = *texture->shader;
+        copy = Project::createShaderTexture(data.invalidDefinitionJson.isEmpty()
+                                                ? data.definition.toJson()
+                                                : data.invalidDefinitionJson,
+                                            data.code);
+    }
+    else {
+        const auto doc = document;
+        copy = Project::loadTextureFromJson(
+            Project::saveTextureJson(texture), nullptr,
+            [doc](const QString& id) { return doc->textureById(id); });
+    }
     copy->name = document->uniqueTextureName(texture->name + " Copy");
     copy->filePath = document->filePath;
     copy->packageEntry = texture->packageEntry;
@@ -2122,9 +2248,30 @@ void MainWindow::duplicateTexture(const TextureProjectPtr& texture)
 
 void MainWindow::deleteTexture(const TextureProjectPtr& texture)
 {
-    if (!document || !texture || document->textures.size() < 2)
+    if (!document || !texture)
         return;
-    // Undoable (Ctrl+Z in the Project panel), so no confirmation.
+    if (!texture->isShader() && document->graphTextureCount() < 2)
+        return; // a document keeps one graph
+    // Undoable (Ctrl+Z in the Project panel), so no confirmation, unless
+    // nodes use the shader: they stay, marked missing, until an undo brings
+    // it back.
+    if (texture->isShader()) {
+        const auto uses = document->shaderInstances(texture->textureId);
+        if (!uses.isEmpty()) {
+            QStringList lines;
+            for (const auto& [graph, node] : uses)
+                lines << QString::fromUtf8("%1 › %2").arg(graph->name, node->title);
+            lines.removeDuplicates();
+            const auto answer = QMessageBox::question(
+                dialogParent(), "Delete Shader",
+                QString("\"%1\" is used by:\n\n%2\n\nThose nodes will show it as "
+                        "missing. Delete it anyway?")
+                    .arg(texture->name, lines.join("\n")),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer != QMessageBox::Yes)
+                return;
+        }
+    }
     documentStack->push(new RemoveTextureCommand(document, texture));
 }
 
@@ -2293,13 +2440,92 @@ void MainWindow::applySceneToViewer()
     view3DWidget->reRender();
 }
 
+void MainWindow::arrangeShaderLayout()
+{
+    // Centre: the Shader Editor (code, problems, interface) over the graph.
+    // Left: the 2D view over the 3D view (already there). Right: Properties.
+    auto dock = [this](const QString& title) { return dockManager->findDockWidget(title); };
+    for (const QString& title : {"Library", "Variables", "Project", "Scene"})
+        if (auto* d = dock(title))
+            d->toggleView(false);
+
+    auto* graphDock = dock("Graph");
+    auto* centre = graphDock->dockAreaWidget();
+    shaderEditorDock->toggleView(true);
+    dockManager->addDockWidgetTabToArea(shaderEditorDock, centre);
+    dockManager->addDockWidget(ads::BottomDockWidgetArea, graphDock, centre);
+
+    for (auto* d : {graphDock, shaderEditorDock, propertiesDock})
+        d->toggleView(true);
+    // The editor over the graph. The columns keep the Graph layout's widths.
+    setWidgetRatiosInArea(centre, {0.6f, 0.4f});
+}
+
+void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
+                            bool switchLayout)
+{
+    if (!shader || !shader->isShader() || !document)
+        return;
+    // The context: the node asked for, else the first one using the shader
+    // in the texture being edited.
+    if (nodeId.isEmpty() && project)
+        for (const auto& [texture, node] : document->shaderInstances(shader->textureId))
+            if (texture == project) {
+                nodeId = node->id;
+                break;
+            }
+    shaderEditor->showShader(shader, project, nodeId);
+    if (renderer)
+        renderer->compileShader(shader); // the first time it's shown
+    showShaderProblems(shader->textureId);
+
+    if (switchLayout) {
+        layouts->switchTo("shader");
+        shaderEditorDock->toggleView(true);
+        shaderEditorDock->setAsCurrentTab();
+        shaderEditor->focusCode();
+    }
+}
+
+void MainWindow::compilePendingShaders()
+{
+    const auto pending = std::exchange(pendingShaderCompiles, {});
+    if (!renderer || !document)
+        return;
+    for (auto it = pending.begin(); it != pending.end(); ++it) {
+        const auto& shader = it.key();
+        if (!document->textures.contains(shader))
+            continue;
+        renderer->compileShader(shader);
+        if (it.value()) {
+            graphWidget->syncShaderNodes(shader->textureId,
+                                         !renderer->shaderCompiledOk(shader->textureId));
+            // Properties may show one of its nodes.
+            propWidget->refreshFromModel();
+        }
+    }
+    renderer->update();
+    view2DWidget->reRenderNode();
+    view3DWidget->reRender();
+}
+
+void MainWindow::showShaderProblems(const QString& shaderId)
+{
+    auto shader = shaderEditor->shader();
+    if (!shader || shader->textureId != shaderId || !renderer)
+        return;
+    const auto problems = renderer->shaderProblems(shaderId);
+    shaderEditor->setProblems(problems);
+}
+
 void MainWindow::arrangePresentationLayout()
 {
     // Centre: the 3D view. Left: Scene over Project. Right: Properties.
     // The graph, 2D view, Library and Variables are closed (Window ›
     // Panels brings them back).
     auto dock = [this](const QString& title) { return dockManager->findDockWidget(title); };
-    for (const QString& title : {"Graph", "2D View", "Library", "Variables"})
+    for (const QString& title : {"Graph", "2D View", "Library", "Variables",
+                                 "Shader Editor"})
         if (auto* d = dock(title))
             d->toggleView(false);
 

@@ -12,6 +12,8 @@
 #include "package/assetstore.h"
 #include "props.h"
 #include "undo/documentcommands.h"
+#include "shaderinstancenode.h"
+#include "shadertexture.h"
 #include <QUndoStack>
 #include "rendersync.h"
 
@@ -46,6 +48,44 @@ bool renderToCompletion(TextureRenderer& r, int timeoutMs = 30000)
     return r.isRenderComplete();
 }
 
+// A document with one graph holding a @texture node that uses a shader
+// returning prop_tint. The node is the albedo channel.
+struct ShaderScene {
+    TextureDocumentPtr doc;
+    TextureProjectPtr graph;
+    TextureProjectPtr shader;
+    TextureNodePtr node;
+};
+
+ShaderScene makeShaderScene(const QString& code)
+{
+    ShaderScene s;
+    s.graph = TextureProject::createEmpty();
+    s.graph->textureWidth = s.graph->textureHeight = 64;
+    s.doc = TextureDocument::wrap(s.graph);
+
+    ShaderDefinition def;
+    ShaderParam tint;
+    tint.id = "p_tint";
+    tint.name = "tint";
+    tint.type = PropType::Color;
+    tint.defaultValue = QJsonObject{{"r", 1.0}, {"g", 0.0}, {"b", 0.0}, {"a", 1.0}};
+    def.params.append(tint);
+    def.outputs = shadersource::filterTemplateDefinition().outputs;
+    s.shader = Project::createShaderTexture(def.toJson(), code);
+    s.shader->name = "Tint";
+    s.doc->insertTexture(1, s.shader);
+
+    auto* inst = new ShaderInstanceNode();
+    inst->refTextureId = s.shader->textureId;
+    s.node = TextureNodePtr(inst);
+    s.graph->addNode(s.node);
+    s.graph->textureChannels[TextureChannel::Albedo] = s.node->id;
+    return s;
+}
+
+const QString kTintCode = QStringLiteral("vec4 process(vec2 uv)\n{\n    return prop_tint;\n}\n");
+
 } // namespace
 
 class TestRenderer : public QObject {
@@ -60,6 +100,10 @@ private slots:
     void removedTextureIsFreed();
     void rendersAnImageAsset();
     void clearingAndRestoringAnImageRendersTheSame();
+    void rendersAShaderInstance();
+    void failedCompileKeepsTheLastGoodResult();
+    void brokenShaderRendersTheErrorChecker();
+    void everyParamTypeRendersOnTheDriver();
 };
 
 void TestRenderer::initTestCase()
@@ -285,6 +329,113 @@ void TestRenderer::clearingAndRestoringAnImageRendersTheSame()
     QVERIFY(renderToCompletion(renderer));
     for (const auto& n : t->nodes)
         QVERIFY2(renderer.readNodeImage(n) == before.value(n->id), qPrintable(n->typeName));
+}
+
+void TestRenderer::rendersAShaderInstance()
+{
+    auto s = makeShaderScene(kTintCode);
+    s.node->setProp("p_tint", QColor(0, 0, 255));
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(compiled.size(), 1);
+    QVERIFY(compiled[0][1].toBool());
+    QCOMPARE(renderer.readNodeImage(s.node).pixelColor(32, 32), QColor(0, 0, 255));
+
+    // Two nodes share one compiled program.
+    auto* second = new ShaderInstanceNode();
+    second->refTextureId = s.shader->textureId;
+    TextureNodePtr node2(second);
+    s.graph->addNode(node2);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(compiled.size(), 1);
+    QCOMPARE(node2->shader, s.node->shader);
+    QCOMPARE(renderer.readNodeImage(node2).pixelColor(32, 32), QColor(255, 0, 0));
+}
+
+void TestRenderer::failedCompileKeepsTheLastGoodResult()
+{
+    auto s = makeShaderScene(kTintCode);
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(s.node).pixelColor(8, 8), QColor(255, 0, 0));
+
+    QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
+    s.doc->setShaderCode(s.shader, "vec4 process(vec2 uv)\n{\n    return prop_tnit;\n}\n");
+    QVERIFY(s.node->isDirty);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(compiled.size(), 1);
+    QVERIFY(!compiled[0][1].toBool());
+    const auto problems = compiled[0][2].value<QList<ShaderProblem>>();
+    QVERIFY(!problems.isEmpty());
+    QCOMPARE(problems.first().line, 3);
+    // Still the last good program's output.
+    QCOMPARE(renderer.readNodeImage(s.node).pixelColor(8, 8), QColor(255, 0, 0));
+
+    // Fixed: renders the new code.
+    s.doc->setShaderCode(s.shader, "vec4 process(vec2 uv)\n{\n    return vec4(0.0, 1.0, 0.0, 1.0);\n}\n");
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.shaderCompiledOk(s.shader->textureId));
+    QCOMPARE(renderer.readNodeImage(s.node).pixelColor(8, 8), QColor(0, 255, 0));
+}
+
+// Each parameter type the Interface panel adds, used in code, compiles and
+// links on the real driver, not only in glslang.
+void TestRenderer::everyParamTypeRendersOnTheDriver()
+{
+    auto s = makeShaderScene("vec4 process(vec2 uv) { return prop_tint; }");
+    auto def = s.shader->shader->definition;
+    for (auto type : {PropType::Float, PropType::Int, PropType::Bool, PropType::Enum,
+                      PropType::Gradient, PropType::Curve, PropType::Image, PropType::String})
+        def.params.append(def.newParam(type));
+    s.doc->setShaderDefinition(s.shader, def);
+    s.doc->setShaderCode(
+        s.shader,
+        "vec4 process(vec2 uv)\n"
+        "{\n"
+        "    vec4 c = prop_tint;\n"
+        "    c.rgb *= vec3(prop_amount) * 2.0 * float(prop_amount2);\n"
+        "    if (prop_enabled) c.b = 1.0;\n"
+        "    if (prop_mode == 1) c.g = 1.0;\n"
+        "    c.rgb *= sampleGradient(prop_gradient, 1.0) * evalCurve(prop_curve, 1.0);\n"
+        "    c.a = 1.0 - texture(prop_image, uv).a * 0.0;\n"
+        "    return c;\n"
+        "}\n");
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(compiled.size(), 1);
+    QStringList text;
+    for (const auto& p : compiled[0][2].value<QList<ShaderProblem>>())
+        text << QString("%1: %2").arg(p.line).arg(p.message);
+    QVERIFY2(compiled[0][1].toBool(), qPrintable(text.join("\n")));
+    // Red tint, amount 0.5 * 2 * 1, default gradient and curve end at white
+    // and 1: still red.
+    const QColor c = renderer.readNodeImage(s.node).pixelColor(32, 32);
+    QCOMPARE(c.red(), 255);
+}
+
+void TestRenderer::brokenShaderRendersTheErrorChecker()
+{
+    auto s = makeShaderScene("vec4 process(vec2 uv) { return nonsense; }");
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(!renderer.shaderCompiledOk(s.shader->textureId));
+    const QImage image = renderer.readNodeImage(s.node);
+    // 8x8 cells of magenta and black.
+    QSet<QRgb> colors;
+    for (int i = 0; i < 64; i += 8)
+        colors.insert(image.pixelColor(i + 4, 4).rgb());
+    QVERIFY(colors.contains(QColor(255, 0, 255).rgb()));
+    QVERIFY(colors.contains(QColor(0, 0, 0).rgb()));
 }
 
 int main(int argc, char** argv)

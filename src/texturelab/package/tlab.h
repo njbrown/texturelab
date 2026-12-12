@@ -24,9 +24,11 @@ inline const char kMimeType[] = "application/vnd.texturelab.project+zip";
 inline const char kFormatName[] = "texturelab.project";
 constexpr int kFormatVersion = 1;
 
-// Format features this version can read (spec §A4.1). None yet: M1 ships the
-// gate itself, so that it refuses the files later versions write.
+// Format features this version can read (spec §A4.1): shader textures and
+// the @texture node that uses them.
 QStringList knownFeatures();
+inline const char kCustomShadersFeature[] = "customShaders";
+inline const char kTextureInstancesFeature[] = "textureInstances";
 
 enum class FileKind { Unknown, Package, LegacyJson };
 
@@ -48,8 +50,14 @@ struct ReadResult {
         // As JSON for Project::loadTextureFromJson, carrying the manifest's
         // export settings like a legacy file does.
         QJsonObject graph;
-        // Manifest entry keys other than id/name/path.
+        // Manifest entry keys other than id/name/path (and kind/code for a
+        // shader).
         QJsonObject entry;
+        // A shader texture (manifest kind "shader", spec §B3.2): its
+        // shader.json and code. `graph` is empty then.
+        bool isShader = false;
+        QJsonObject shaderDefinition;
+        QString shaderCode;
     };
     // In manifest order. A legacy file gives one.
     QList<Texture> textures;

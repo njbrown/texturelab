@@ -5,6 +5,8 @@
 #include "libraries/libversion.h"
 #include "props.h"
 #include "package/tlab.h"
+#include "shaderinstancenode.h"
+#include "shadertexture.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QList>
@@ -53,9 +55,28 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
 {
     auto doc = TextureDocument::create();
     doc->package = read.package;
+
+    // Shader textures first: graphs build their @texture nodes from them.
+    QMap<QString, TextureProjectPtr> shaders;
     for (const auto& t : read.textures) {
+        if (!t.isShader)
+            continue;
+        auto shader = createShaderTexture(t.shaderDefinition, t.shaderCode);
+        shader->textureId = t.id;
+        shader->packageEntry = t.entry;
+        shader->name = t.name.isEmpty() ? QStringLiteral("Shader") : t.name;
+        shader->document = doc.data();
+        shaders.insert(t.id, shader);
+    }
+    auto lookup = [&shaders](const QString& id) { return shaders.value(id); };
+
+    for (const auto& t : read.textures) {
+        if (t.isShader) {
+            doc->textures.append(shaders.value(t.id));
+            continue;
+        }
         QStringList skipped;
-        auto texture = loadTextureFromJson(t.graph, &skipped);
+        auto texture = loadTextureFromJson(t.graph, &skipped, lookup);
         texture->textureId = t.id;
         texture->packageEntry = t.entry;
         if (!t.name.isEmpty())
@@ -64,6 +85,7 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
             for (const auto& type : skipped)
                 if (!skippedTypes->contains(type))
                     skippedTypes->append(type);
+        texture->document = doc.data();
         doc->textures.append(texture);
     }
     doc->entryTextureId = read.entryTextureId;
@@ -76,6 +98,30 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
         doc->exportDestination = entry->exportDestination;
     }
     return doc;
+}
+
+TextureProjectPtr Project::createShaderTexture(const QJsonObject& definition,
+                                               const QString& code)
+{
+    TextureProjectPtr texture(new TextureProject());
+    texture->kind = TextureKind::Shader;
+    texture->name = QStringLiteral("Shader");
+    auto data = QSharedPointer<ShaderTextureData>::create();
+    QList<ShaderProblem> problems;
+    data->definition = ShaderDefinition::fromJson(definition, &problems);
+    problems += data->definition.validate();
+    if (!problems.isEmpty()) {
+        // Hand-edited into something unusable: run on an empty interface
+        // and keep the file's version for the save (spec §B3.1).
+        data->invalidDefinitionJson = definition;
+        data->loadProblems = problems;
+        ShaderDefinition empty;
+        empty.outputs = shadersource::filterTemplateDefinition().outputs;
+        data->definition = empty;
+    }
+    data->code = code;
+    texture->shader = data;
+    return texture;
 }
 
 TextureDocumentPtr Project::loadDocumentFile(const QString& path)
@@ -91,8 +137,29 @@ TextureDocumentPtr Project::loadDocumentFile(const QString& path)
     return doc;
 }
 
-TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
-                                                QStringList* skippedTypes)
+void Project::bindShaderInstances(
+    const TextureProjectPtr& texture,
+    const std::function<TextureProjectPtr(const QString&)>& shaderLookup)
+{
+    for (const auto& node : std::as_const(texture->nodes)) {
+        if (!node || !node->isShaderInstance())
+            continue;
+        auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+        QSet<QString> connected;
+        for (const auto& con : std::as_const(texture->connections))
+            if (con->rightNode == node)
+                connected.insert(con->rightNodeInputName);
+        auto shader = shaderLookup ? shaderLookup(instance->refTextureId)
+                                   : TextureProjectPtr();
+        if (shader && !shader->isShader())
+            shader.reset();
+        instance->bind(shader, connected);
+    }
+}
+
+TextureProjectPtr Project::loadTextureFromJson(
+    QJsonObject json, QStringList* skippedTypes,
+    const std::function<TextureProjectPtr(const QString&)>& shaderLookup)
 {
     TextureProjectPtr texture(new TextureProject());
 
@@ -134,6 +201,8 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
         node->exportName = nodeDef["exportName"].toString("");
         node->id = nodeDef["id"].toString();
         node->randomSeed = jsonutils::getLong(nodeDef["randomSeed"]);
+        if (node->isShaderInstance())
+            static_cast<ShaderInstanceNode*>(node.data())->readJson(nodeDef);
 
         // get position from scene
         // we're converging the scene and designer props into one
@@ -277,6 +346,10 @@ TextureProjectPtr Project::loadTextureFromJson(QJsonObject json,
         }
     }
 
+    // @texture nodes take their ports and props from their shader before
+    // variables link to the props.
+    bindShaderInstances(texture, shaderLookup);
+
     // Variables last: their links are validated against the loaded nodes.
     // Applying them makes linked props match the variable (the source of
     // truth) even in a hand-edited file.
@@ -353,6 +426,8 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
             propObj[key] = node->props[key]->toJsonValue();
         }
         nodeDef["properties"] = propObj;
+        if (node->isShaderInstance())
+            static_cast<ShaderInstanceNode*>(node.data())->writeJson(nodeDef);
 
         nodeArray.append(nodeDef);
     }

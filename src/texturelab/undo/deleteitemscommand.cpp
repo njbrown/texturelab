@@ -1,5 +1,6 @@
 #include "deleteitemscommand.h"
 
+#include "../graphnodes.h"
 #include "../graphics/texturerenderer.h"
 #include "../libraries/library.h"
 #include "../props.h"
@@ -10,14 +11,7 @@
 
 static void addNodeToScene(nodegraph::ScenePtr scene, const TextureNodePtr& node)
 {
-    auto gnode = nodegraph::Node::create();
-    gnode->setId(node->id);
-    gnode->setName(node->title);
-    for (auto& input : node->inputs)
-        gnode->addInPort(input);
-    gnode->addOutPort("output");
-    gnode->setCenter(node->pos.x(), node->pos.y());
-    scene->addNode(gnode);
+    scene->addNode(createGraphNode(node));
 }
 
 DeleteItemsCommand::DeleteItemsCommand(TextureProjectPtr project,

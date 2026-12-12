@@ -1,0 +1,618 @@
+// Shader textures (spec Part B, M4): the shader.json interface, validation
+// and budgets, generated declarations, glslang diagnostics on the right
+// lines, the @texture node's binding and drift rules, and package round
+// trips.
+
+#include "document.h"
+#include "libraries/library.h"
+#include "models.h"
+#include "package/tlab.h"
+#include "project.h"
+#include "props.h"
+#include "shaderinstancenode.h"
+#include "shadertexture.h"
+#include "undo/documentcommands.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QUndoStack>
+#include <QtTest>
+
+#include <miniz.h>
+
+namespace {
+
+struct Fixture {
+    TextureDocumentPtr doc;
+    TextureProjectPtr graph;
+    TextureProjectPtr shader;
+    TextureNodePtr instance;
+    TextureNodePtr color;
+
+    ShaderInstanceNode* node() const
+    {
+        return static_cast<ShaderInstanceNode*>(instance.data());
+    }
+};
+
+Fixture makeFixture()
+{
+    Fixture f;
+    f.graph = TextureProject::createEmpty();
+    f.graph->name = QStringLiteral("Graph");
+    f.doc = TextureDocument::wrap(f.graph);
+
+    f.shader = Project::createShaderTexture(
+        shadersource::filterTemplateDefinition().toJson(),
+        shadersource::filterTemplateCode());
+    f.shader->name = QStringLiteral("Checker");
+    f.doc->insertTexture(1, f.shader);
+
+    f.color = f.graph->library->createNode(QStringLiteral("color"));
+    f.graph->addNode(f.color);
+    auto* inst = new ShaderInstanceNode();
+    inst->refTextureId = f.shader->textureId;
+    f.instance = TextureNodePtr(inst);
+    f.graph->addNode(f.instance);
+    f.graph->addConnection(f.color, f.instance, QStringLiteral("i_image"));
+    return f;
+}
+
+QJsonObject manifestOf(const QByteArray& zipBytes)
+{
+    mz_zip_archive zip = {};
+    if (!mz_zip_reader_init_mem(&zip, zipBytes.constData(), size_t(zipBytes.size()), 0))
+        return {};
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_file_to_heap(&zip, "manifest.json", &size, 0);
+    QJsonObject obj;
+    if (data) {
+        obj = QJsonDocument::fromJson(QByteArray(static_cast<const char*>(data), int(size))).object();
+        mz_free(data);
+    }
+    mz_zip_reader_end(&zip);
+    return obj;
+}
+
+// The package with its manifest replaced.
+QByteArray withManifest(const QByteArray& zipBytes, const QJsonObject& manifest)
+{
+    mz_zip_archive in = {}, out = {};
+    mz_zip_reader_init_mem(&in, zipBytes.constData(), size_t(zipBytes.size()), 0);
+    mz_zip_writer_init_heap(&out, 0, 0);
+    for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&in); ++i) {
+        mz_zip_archive_file_stat st;
+        mz_zip_reader_file_stat(&in, i, &st);
+        if (QByteArray(st.m_filename) == "manifest.json") {
+            const QByteArray m = QJsonDocument(manifest).toJson();
+            mz_zip_writer_add_mem(&out, "manifest.json", m.constData(), size_t(m.size()),
+                                  MZ_DEFAULT_LEVEL);
+        }
+        else {
+            mz_zip_writer_add_from_zip_reader(&out, &in, i);
+        }
+    }
+    void* buf = nullptr;
+    size_t size = 0;
+    mz_zip_writer_finalize_heap_archive(&out, &buf, &size);
+    QByteArray result(static_cast<const char*>(buf), int(size));
+    mz_zip_writer_end(&out);
+    mz_zip_reader_end(&in);
+    mz_free(buf);
+    return result;
+}
+
+} // namespace
+
+class TestShaderTexture : public QObject {
+    Q_OBJECT
+
+private slots:
+    void definitionRoundTripsAndKeepsUnknownKeys();
+    void validationRejectsBadInterfaces();
+    void budgetsFollowWebGL2();
+    void declarationsMatchBuiltInNodes();
+    void templateCompilesEverywhere();
+    void everyNewParamCompiles();
+    void interfaceRenamesFollowInTheCode();
+    void errorsLandOnTheEditorLine();
+    void desktopOnlyGlslIsAnError();
+    void driverLogsAreParsed();
+    void instanceTakesPortsAndPropsFromTheShader();
+    void onlyOverridesAreSaved();
+    void renamesKeepConnectionsAndOverrides();
+    void removedItemsDriftAndUndoHeals();
+    void typeChangeKeepsOverrideButIgnoresIt();
+    void packageRoundTripKeepsCodeAndOverrides();
+    void packageRequiresShaderFeatures();
+    void invalidDefinitionIsKeptForTheSave();
+    void deletingShaderLeavesNodesMissing();
+};
+
+void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
+{
+    auto def = shadersource::filterTemplateDefinition();
+    QJsonObject json = def.toJson();
+    json.insert("futureKey", 42);
+    QJsonArray params = json.value("params").toArray();
+    QJsonObject p0 = params[0].toObject();
+    p0.insert("futureParamKey", "x");
+    params[0] = p0;
+    json.insert("params", params);
+
+    QList<ShaderProblem> problems;
+    auto back = ShaderDefinition::fromJson(json, &problems);
+    QVERIFY(problems.isEmpty());
+    QCOMPARE(back.toJson(), json);
+    QVERIFY(back.isValid());
+}
+
+// Adding a parameter of any type from the Interface panel must leave the
+// shader compiling: the generated declarations are ours, not the user's.
+void TestShaderTexture::everyNewParamCompiles()
+{
+    const QList<PropType::Value> types = {
+        PropType::Float, PropType::Int,      PropType::Bool,  PropType::Color, PropType::Enum,
+        PropType::Gradient, PropType::Curve, PropType::Image, PropType::String};
+    auto all = shadersource::filterTemplateDefinition();
+    for (auto type : types) {
+        auto def = shadersource::filterTemplateDefinition();
+        def.params.append(def.newParam(type));
+        all.params.append(all.newParam(type));
+        for (const auto& d : {def}) {
+            const auto problems = d.validate() +
+                                  shadersource::validate(d, shadersource::filterTemplateCode());
+            QStringList text;
+            for (const auto& p : problems)
+                text << QString("%1: %2").arg(p.line).arg(p.message);
+            QVERIFY2(problems.isEmpty(),
+                     qPrintable(QString("type %1:\n%2\n%3")
+                                    .arg(int(type))
+                                    .arg(text.join("\n"), d.declarations())));
+        }
+    }
+    // And all of them together.
+    const auto problems = all.validate() +
+                          shadersource::validate(all, shadersource::filterTemplateCode());
+    QStringList text;
+    for (const auto& p : problems)
+        text << QString("%1: %2").arg(p.line).arg(p.message);
+    QVERIFY2(problems.isEmpty(), qPrintable(text.join("\n") + "\n" + all.declarations()));
+
+    // Code using every one of them, the way the Interface panel says to.
+    const QString code = QStringLiteral(
+        "vec4 process(vec2 uv)\n"
+        "{\n"
+        "    vec4 c = texture(image, uv) * prop_scale * prop_tint;\n"
+        "    c.rgb += vec3(prop_amount) + vec3(float(prop_amount2));\n"
+        "    if (prop_enabled) c *= prop_color;\n"
+        "    if (prop_mode == 1) c.r = 0.0;\n"
+        "    c.rgb *= sampleGradient(prop_gradient, uv.x);\n"
+        "    c.g *= evalCurve(prop_curve, uv.y);\n"
+        "    c += texture(prop_image2, uv);\n"
+        "    return c;\n"
+        "}\n");
+    const auto used = shadersource::validate(all, code);
+    text.clear();
+    for (const auto& p : used)
+        text << QString("%1: %2").arg(p.line).arg(p.message);
+    QVERIFY2(used.isEmpty(), qPrintable(text.join("\n")));
+}
+
+void TestShaderTexture::interfaceRenamesFollowInTheCode()
+{
+    // Whole identifiers only, comments untouched.
+    QCOMPARE(shadersource::renameIdentifier(
+                 "float a = prop_scale * prop_scale2; // prop_scale\n/* prop_scale */ x(prop_scale)",
+                 "prop_scale", "prop_size"),
+             QString("float a = prop_size * prop_scale2; // prop_scale\n/* prop_scale */ x(prop_size)"));
+
+    // The template, its input and a parameter renamed: still compiles.
+    const auto before = shadersource::filterTemplateDefinition();
+    auto after = before;
+    after.inputs[0].name = "source";
+    for (auto& p : after.params)
+        if (p.name == "scale")
+            p.name = "size";
+    const QString code =
+        shadersource::renameInCode(shadersource::filterTemplateCode(), before, after);
+    QVERIFY(code.contains("texture(source, uv)"));
+    QVERIFY(code.contains("source_connected"));
+    QVERIFY(code.contains("prop_size"));
+    QVERIFY(!code.contains("prop_scale"));
+    QVERIFY(shadersource::validate(after, code).isEmpty());
+    // Unchanged names leave the code as it is.
+    QCOMPARE(shadersource::renameInCode(code, after, after), code);
+}
+
+void TestShaderTexture::validationRejectsBadInterfaces()
+{
+    auto base = shadersource::filterTemplateDefinition();
+    QVERIFY(base.validate().isEmpty());
+
+    auto dup = base;
+    dup.params[1].name = dup.params[0].name;
+    QVERIFY(!dup.isValid());
+
+    auto reserved = base;
+    reserved.params[0].name = QStringLiteral("_seed");
+    QVERIFY(!reserved.isValid());
+
+    auto keyword = base;
+    keyword.inputs[0].name = QStringLiteral("float");
+    QVERIFY(!keyword.isValid());
+
+    auto badIdent = base;
+    badIdent.params[0].name = QStringLiteral("2fast");
+    QVERIFY(!badIdent.isValid());
+
+    auto outOfRange = base;
+    outOfRange.params[0].defaultValue = 100.0; // max 32
+    QVERIFY(!outOfRange.isValid());
+
+    auto twoOutputs = base;
+    auto out = twoOutputs.outputs[0];
+    out.id = QStringLiteral("o_2");
+    out.name = QStringLiteral("second");
+    twoOutputs.outputs.append(out);
+    QVERIFY(!twoOutputs.isValid()); // B-1: one output
+
+    auto noOptions = base;
+    ShaderParam e;
+    e.id = QStringLiteral("p_e");
+    e.name = QStringLiteral("mode");
+    e.type = PropType::Enum;
+    noOptions.params.append(e);
+    QVERIFY(!noOptions.isValid());
+}
+
+void TestShaderTexture::budgetsFollowWebGL2()
+{
+    ShaderDefinition def = shadersource::filterTemplateDefinition();
+    // 1 input (+1 connected flag) and two scalars.
+    QCOMPARE(def.uniformVectors(), 3);
+    QCOMPARE(def.samplers(), 1);
+
+    ShaderParam curve;
+    curve.type = PropType::Curve;
+    ShaderParam gradient;
+    gradient.type = PropType::Gradient;
+    for (int i = 0; i < 2; ++i) {
+        curve.id = QStringLiteral("p_c%1").arg(i);
+        curve.name = QStringLiteral("c%1").arg(i);
+        def.params.append(curve);
+    }
+    // 3 + 2*97 = 197: fits.
+    QCOMPARE(def.uniformVectors(), 197);
+    QVERIFY(def.isValid());
+    gradient.id = QStringLiteral("p_g");
+    gradient.name = QStringLiteral("g");
+    def.params.append(gradient);
+    QCOMPARE(def.uniformVectors(), 262);
+    QVERIFY(!def.isValid());
+
+    ShaderDefinition samplers = shadersource::filterTemplateDefinition();
+    for (int i = 0; i < 15; ++i) {
+        ShaderPort in;
+        in.id = QStringLiteral("i_%1").arg(i);
+        in.name = QStringLiteral("in%1").arg(i);
+        samplers.inputs.append(in);
+    }
+    QCOMPARE(samplers.samplers(), 16);
+    QVERIFY(!samplers.isValid());
+}
+
+void TestShaderTexture::declarationsMatchBuiltInNodes()
+{
+    auto def = shadersource::filterTemplateDefinition();
+    const QString decl = def.declarations();
+    QVERIFY(decl.contains("uniform sampler2D image;"));
+    QVERIFY(decl.contains("uniform bool image_connected;"));
+    QVERIFY(decl.contains("uniform float prop_scale;"));
+    QVERIFY(decl.contains("uniform vec4 prop_tint;"));
+}
+
+void TestShaderTexture::templateCompilesEverywhere()
+{
+    const auto problems = shadersource::validate(shadersource::filterTemplateDefinition(),
+                                                 shadersource::filterTemplateCode());
+    for (const auto& p : problems)
+        qWarning() << p.line << p.message;
+    QVERIFY(problems.isEmpty());
+
+    // No clamp: the assembled main writes the result as it is.
+    auto def = shadersource::filterTemplateDefinition();
+    def.clampOutput = false;
+    const QString src = shadersource::assemble(def, shadersource::filterTemplateCode(), false);
+    QVERIFY(!src.contains("clamp(result"));
+    QVERIFY(shadersource::validate(def, shadersource::filterTemplateCode()).isEmpty());
+}
+
+void TestShaderTexture::errorsLandOnTheEditorLine()
+{
+    const QString code = QStringLiteral("vec4 process(vec2 uv)\n"
+                                        "{\n"
+                                        "    return vec4(prop_scal);\n"
+                                        "}\n");
+    const auto problems =
+        shadersource::validate(shadersource::filterTemplateDefinition(), code);
+    QVERIFY(!problems.isEmpty());
+    QCOMPARE(problems.first().line, 3);
+    QCOMPARE(problems.first().severity, ShaderProblem::Error);
+    QVERIFY2(problems.first().message.contains("prop_scal"),
+             qPrintable(problems.first().message));
+
+    // The same on the first line.
+    const auto first = shadersource::validate(shadersource::filterTemplateDefinition(),
+                                              QStringLiteral("vec4 process(vec2 uv) { return nope; }\n"));
+    QVERIFY(!first.isEmpty());
+    QCOMPARE(first.first().line, 1);
+}
+
+void TestShaderTexture::desktopOnlyGlslIsAnError()
+{
+    // texture2D is desktop-compatibility GLSL, not ES 3.00.
+    const auto t2d = shadersource::validate(
+        shadersource::filterTemplateDefinition(),
+        QStringLiteral("vec4 process(vec2 uv)\n{\n    return texture2D(image, uv);\n}\n"));
+    QVERIFY(!t2d.isEmpty());
+    QCOMPARE(t2d.first().line, 3);
+
+    // Implicit int -> float works on some desktop drivers, never in ES.
+    const auto implicit = shadersource::validate(
+        shadersource::filterTemplateDefinition(),
+        QStringLiteral("vec4 process(vec2 uv)\n{\n    float x = 1;\n    return vec4(x);\n}\n"));
+    QVERIFY(!implicit.isEmpty());
+    QCOMPARE(implicit.first().line, 3);
+}
+
+void TestShaderTexture::driverLogsAreParsed()
+{
+    // codeLine 100: the code's line 1 is the source's line 100.
+    const auto mesa = shadersource::parseDriverLog(
+        "0:102(7): error: `foo' undeclared\n", 100);
+    QCOMPARE(mesa.size(), 1);
+    QCOMPARE(mesa[0].line, 3);
+    QVERIFY(mesa[0].message.contains("foo"));
+
+    const auto nvidia = shadersource::parseDriverLog(
+        "0(101) : error C1008: undefined variable \"foo\"\n", 100);
+    QCOMPARE(nvidia.size(), 1);
+    QCOMPARE(nvidia[0].line, 2);
+
+    const auto amd = shadersource::parseDriverLog(
+        "ERROR: 0:104: 'foo' : undeclared identifier\n", 100);
+    QCOMPARE(amd.size(), 1);
+    QCOMPARE(amd[0].line, 5);
+
+    const auto unknown = shadersource::parseDriverLog("something odd happened", 100);
+    QCOMPARE(unknown.size(), 1);
+    QCOMPARE(unknown[0].line, 0);
+    QCOMPARE(unknown[0].message, QStringLiteral("something odd happened"));
+}
+
+void TestShaderTexture::instanceTakesPortsAndPropsFromTheShader()
+{
+    auto f = makeFixture();
+    QVERIFY(f.node()->isBound());
+    QCOMPARE(f.instance->title, QStringLiteral("Checker"));
+    QCOMPARE(f.instance->inputs, QStringList{"i_image"});
+    QCOMPARE(f.instance->inputLabel("i_image"), QStringLiteral("Image"));
+    QCOMPARE(f.instance->inputUniformName("i_image"), QStringLiteral("image"));
+    QVERIFY(f.instance->props.contains("p_scale"));
+    QVERIFY(f.instance->props.contains("p_tint"));
+    QCOMPARE(f.instance->propUniformName("p_scale"), QStringLiteral("scale"));
+    QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 8.0);
+    QCOMPARE(f.instance->props["p_scale"]->displayName, QStringLiteral("Scale"));
+    QCOMPARE(f.doc->shaderInstances(f.shader->textureId).size(), 1);
+}
+
+void TestShaderTexture::onlyOverridesAreSaved()
+{
+    auto f = makeFixture();
+    QVERIFY(f.node()->overrides().isEmpty());
+    f.instance->setProp("p_scale", 4.0);
+    const QJsonObject ov = f.node()->overrides();
+    QCOMPARE(ov.size(), 1);
+    QCOMPARE(ov["p_scale"].toObject()["type"].toString(), QStringLiteral("float"));
+    QCOMPARE(ov["p_scale"].toObject()["value"].toDouble(), 4.0);
+
+    // A new default reaches the nodes that didn't override it.
+    auto def = f.shader->shader->definition;
+    def.params[1].defaultValue = QJsonObject{{"r", 0.0}, {"g", 1.0}, {"b", 0.0}, {"a", 1.0}};
+    f.doc->setShaderDefinition(f.shader, def);
+    QCOMPARE(static_cast<ColorProp*>(f.instance->props["p_tint"])->value, QColor(0, 255, 0));
+    QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 4.0);
+    QVERIFY(f.instance->isDirty);
+}
+
+void TestShaderTexture::renamesKeepConnectionsAndOverrides()
+{
+    auto f = makeFixture();
+    f.instance->setProp("p_scale", 4.0);
+    Prop* scaleProp = f.instance->props["p_scale"];
+
+    auto def = f.shader->shader->definition;
+    def.params[0].name = QStringLiteral("size");
+    def.params[0].label = QStringLiteral("Size");
+    def.inputs[0].name = QStringLiteral("source");
+    f.doc->setShaderDefinition(f.shader, def);
+
+    QCOMPARE(f.instance->propUniformName("p_scale"), QStringLiteral("size"));
+    QCOMPARE(f.instance->inputUniformName("i_image"), QStringLiteral("source"));
+    QCOMPARE(f.instance->props["p_scale"]->displayName, QStringLiteral("Size"));
+    // Same prop object: the Properties panel's pointer stays good.
+    QCOMPARE(f.instance->props["p_scale"], scaleProp);
+    QCOMPARE(static_cast<FloatProp*>(scaleProp)->value, 4.0);
+    QCOMPARE(f.graph->connections.size(), 1);
+    QVERIFY(!f.instance->isInputMissing("i_image"));
+}
+
+void TestShaderTexture::removedItemsDriftAndUndoHeals()
+{
+    auto f = makeFixture();
+    f.instance->setProp("p_scale", 4.0);
+    QUndoStack stack;
+    const auto before = f.shader->shader->definition;
+
+    auto def = before;
+    def.inputs.clear();
+    def.params.removeFirst(); // scale
+    stack.push(new ShaderDefinitionCommand(f.doc, f.shader, before, def,
+                                           QStringLiteral("Remove")));
+
+    // The connection stays, on a port drawn as missing.
+    QCOMPARE(f.graph->connections.size(), 1);
+    QVERIFY(f.instance->isInputMissing("i_image"));
+    QVERIFY(f.instance->inputs.contains("i_image"));
+    QVERIFY(f.instance->inputLabel("i_image").contains("missing"));
+    // The override is kept verbatim.
+    QVERIFY(!f.instance->props.contains("p_scale"));
+    QCOMPARE(f.node()->overrides()["p_scale"].toObject()["value"].toDouble(), 4.0);
+    QVERIFY(!f.node()->driftWarnings().isEmpty());
+
+    stack.undo();
+    QVERIFY(!f.instance->isInputMissing("i_image"));
+    QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 4.0);
+    QCOMPARE(f.shader->shader->definition, before);
+    QVERIFY(f.node()->driftWarnings().isEmpty());
+}
+
+void TestShaderTexture::typeChangeKeepsOverrideButIgnoresIt()
+{
+    auto f = makeFixture();
+    f.instance->setProp("p_scale", 4.0);
+    auto def = f.shader->shader->definition;
+    def.params[0].type = PropType::Int;
+    def.params[0].defaultValue = 2;
+    f.doc->setShaderDefinition(f.shader, def);
+
+    QCOMPARE(f.instance->props["p_scale"]->type, PropType::Int);
+    QCOMPARE(static_cast<IntProp*>(f.instance->props["p_scale"])->value, 2L);
+    const auto ov = f.node()->overrides()["p_scale"].toObject();
+    QCOMPARE(ov["type"].toString(), QStringLiteral("float"));
+    QCOMPARE(ov["value"].toDouble(), 4.0);
+    QCOMPARE(f.node()->driftWarnings().size(), 1);
+}
+
+void TestShaderTexture::packageRoundTripKeepsCodeAndOverrides()
+{
+    auto f = makeFixture();
+    f.instance->setProp("p_scale", 4.0);
+    f.instance->randomSeed = 7;
+    const QString code = f.shader->shader->code + QStringLiteral("// trailing — ünïcode\n");
+    f.doc->setShaderCode(f.shader, code);
+
+    auto written = tlab::write(*f.doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY2(written.ok, qPrintable(written.error));
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    auto doc = Project::loadDocument(read);
+
+    QCOMPARE(doc->textures.size(), 2);
+    QCOMPARE(doc->graphTextureCount(), 1);
+    auto shader = doc->textureById(f.shader->textureId);
+    QVERIFY(shader && shader->isShader());
+    QCOMPARE(shader->name, QStringLiteral("Checker"));
+    QCOMPARE(shader->shader->code, code);
+    QCOMPARE(shader->shader->definition, f.shader->shader->definition);
+    QCOMPARE(doc->entryTexture()->name, QStringLiteral("Graph"));
+
+    auto graph = doc->entryTexture();
+    auto node = graph->getNodeById(f.instance->id);
+    QVERIFY(node && node->isShaderInstance());
+    auto* inst = static_cast<ShaderInstanceNode*>(node.data());
+    QVERIFY(inst->isBound());
+    QCOMPARE(node->randomSeed, 7L);
+    QCOMPARE(static_cast<FloatProp*>(node->props["p_scale"])->value, 4.0);
+    QCOMPARE(graph->connections.size(), 1);
+    QCOMPARE(graph->connections.first()->rightNodeInputName, QStringLiteral("i_image"));
+}
+
+void TestShaderTexture::packageRequiresShaderFeatures()
+{
+    auto f = makeFixture();
+    auto written = tlab::write(*f.doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    // The manifest lists the features, so older readers refuse the file.
+    const QJsonObject manifest = manifestOf(written.bytes);
+    const QJsonArray required = manifest.value("requiredFeatures").toArray();
+    QVERIFY(required.contains(QJsonValue("customShaders")));
+    QVERIFY(required.contains(QJsonValue("textureInstances")));
+    QVERIFY(tlab::knownFeatures().contains("customShaders"));
+    QVERIFY(tlab::knownFeatures().contains("textureInstances"));
+    // The manifest entry points at both files, flat (no folders).
+    bool sawShader = false;
+    for (const auto& t : manifest.value("textures").toArray()) {
+        const auto e = t.toObject();
+        if (e.value("kind").toString() == "shader") {
+            sawShader = true;
+            QCOMPARE(e.value("path").toString(), f.shader->textureId + ".shader.json");
+            QCOMPARE(e.value("code").toString(), f.shader->textureId + ".shader.glsl");
+        }
+    }
+    QVERIFY(sawShader);
+
+    // A graph-only document still writes no required features.
+    auto plain = TextureDocument::wrap(TextureProject::createEmpty());
+    auto plainWritten = tlab::write(*plain, QByteArray(), QStringLiteral("test"));
+    QVERIFY(plainWritten.ok);
+    QVERIFY(manifestOf(plainWritten.bytes).value("requiredFeatures").toArray().isEmpty());
+
+    // A reader without the feature refuses it: simulate with an unknown one.
+    QJsonObject newer = manifest;
+    QJsonArray req = required;
+    req.append("someFutureFeature");
+    newer.insert("requiredFeatures", req);
+    QVERIFY(!tlab::readBytes(withManifest(written.bytes, newer)).ok);
+}
+
+void TestShaderTexture::invalidDefinitionIsKeptForTheSave()
+{
+    auto def = shadersource::filterTemplateDefinition().toJson();
+    QJsonArray params = def["params"].toArray();
+    QJsonObject p1 = params[1].toObject();
+    p1["name"] = "scale"; // duplicate
+    params[1] = p1;
+    def["params"] = params;
+
+    auto shader = Project::createShaderTexture(def, QStringLiteral("vec4 process(vec2 uv) { return vec4(1.0); }"));
+    QVERIFY(!shader->shader->loadProblems.isEmpty());
+    QVERIFY(shader->shader->definition.params.isEmpty());
+    QCOMPARE(shader->shader->invalidDefinitionJson, def);
+
+    auto graph = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(graph);
+    shader->name = "Broken";
+    doc->insertTexture(1, shader);
+    auto written = tlab::write(*doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY(read.ok);
+    bool found = false;
+    for (const auto& t : read.textures)
+        if (t.isShader) {
+            QCOMPARE(t.shaderDefinition, def);
+            found = true;
+        }
+    QVERIFY(found);
+}
+
+void TestShaderTexture::deletingShaderLeavesNodesMissing()
+{
+    auto f = makeFixture();
+    f.instance->setProp("p_scale", 4.0);
+    f.doc->removeTexture(f.shader);
+    QVERIFY(!f.node()->isBound());
+    QVERIFY(f.instance->isInputMissing("i_image"));
+    // The node's values survive for the undo.
+    QCOMPARE(f.node()->overrides()["p_scale"].toObject()["value"].toDouble(), 4.0);
+
+    f.doc->insertTexture(1, f.shader);
+    QVERIFY(f.node()->isBound());
+    QVERIFY(!f.instance->isInputMissing("i_image"));
+    QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 4.0);
+}
+
+QTEST_MAIN(TestShaderTexture)
+#include "tst_shadertexture.moc"

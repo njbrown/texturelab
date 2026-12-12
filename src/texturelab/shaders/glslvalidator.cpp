@@ -62,7 +62,8 @@ std::once_flag initOnce;
 
 } // namespace
 
-Result validateFragmentEs300(const QString& source)
+static Result validateFragment(const QString& source, int version,
+                               EProfile profile)
 {
     // InitializeProcess is process-wide and cheap to keep; it's never
     // finalized, since glslang may be used again at any point.
@@ -81,7 +82,7 @@ Result validateFragmentEs300(const QString& source)
     Result result;
     const auto messages =
         static_cast<EShMessages>(EShMsgDefault | EShMsgRelaxedErrors);
-    result.ok = shader.parse(&resources, 300, EEsProfile, false, false,
+    result.ok = shader.parse(&resources, version, profile, false, false,
                              messages);
     result.log = QString::fromUtf8(shader.getInfoLog());
 
@@ -101,6 +102,16 @@ Result validateFragmentEs300(const QString& source)
         result.diagnostics.append(d);
     }
     return result;
+}
+
+Result validateFragmentEs300(const QString& source)
+{
+    return validateFragment(source, 300, EEsProfile);
+}
+
+Result validateFragmentDesktop150(const QString& source)
+{
+    return validateFragment(source, 150, ECoreProfile);
 }
 
 } // namespace glsl
