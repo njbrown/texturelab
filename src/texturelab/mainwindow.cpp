@@ -36,6 +36,7 @@
 
 #include "DockAreaWidget.h"
 #include "DockSplitter.h"
+#include "layouts/layoutmanager.h"
 
 #include "catalogservice.h"
 #include "exporter.h"
@@ -184,6 +185,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
     this->setupDocks();
     applySplitterWidth();
+
+    // Editing layouts. Only Graph (today's arrangement) for now; Shader and
+    // Presentation layouts register here as they land (spec §B4.2, §C5).
+    layouts = new LayoutManager(dockManager, this);
+    layouts->addLayout("graph", "Graph");
+    toolBar->insertWidget(exportButtonAction, layouts->createSwitcher(toolBar));
 
     // After the docks: the Edit menu reuses the graph's clipboard actions.
     this->setupMenus();
@@ -598,6 +605,9 @@ void MainWindow::setupMenus()
         });
     }
 
+    auto windowMenu = this->menuBar()->addMenu("Window");
+    layouts->populateMenu(windowMenu);
+
     auto optionsMenu = this->menuBar()->addMenu("Help");
     optionsMenu->addAction("About", [this]() {
         AboutDialog dialog(this);
@@ -699,7 +709,7 @@ void MainWindow::setupToolbar()
     exportBtn->setMenu(exportMenu);
     exportBtn->setPopupMode(QToolButton::MenuButtonPopup);
 
-    toolBar->addWidget(exportBtn);
+    exportButtonAction = toolBar->addWidget(exportBtn);
 
     // behavior
     toolBar->setMovable(false);
@@ -1506,6 +1516,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         return;
     }
     event->accept();
+    layouts->save();
 
     // Closing the editor quits, even if the launcher is up; otherwise the
     // launcher stays open, and closing it reopens the editor — no way out.
@@ -1513,6 +1524,18 @@ void MainWindow::closeEvent(QCloseEvent* event)
         launcher->setQuitting(true);
         launcher->close();
     }
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    // The first time the editor appears (it starts hidden behind the
+    // launcher): once it has its real size, record the default layout and
+    // put back the user's saved one.
+    if (!layouts->isReady())
+        QTimer::singleShot(0, this, [this]() {
+            layouts->captureDefaultsAndRestore();
+        });
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)

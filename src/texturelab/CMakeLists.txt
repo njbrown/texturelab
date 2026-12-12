@@ -221,6 +221,8 @@ set(PROJECT_SOURCES
         ./update/updatechecker.cpp
         ./mainwindow.cpp
         ./mainwindow.h
+        ./layouts/layoutmanager.h
+        ./layouts/layoutmanager.cpp
         ./clipboard.h
         ./clipboard.cpp
         ./exporter.h

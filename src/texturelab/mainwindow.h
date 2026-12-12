@@ -23,6 +23,7 @@ class View3DWidget;
 class TextureRenderer;
 class ExportDialog;
 class LauncherWindow;
+class LayoutManager;
 
 class TextureProject;
 typedef QSharedPointer<TextureProject> TextureProjectPtr;
@@ -54,6 +55,7 @@ protected:
     void setupMenus();
     void setupDocks();
     void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     // Watches the application for QEvent::Quit (Cmd+Q, session logout) so the
     // launcher lets itself be closed instead of cancelling the quit.
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -113,6 +115,9 @@ private:
     QUndoStack* undoStack;
 
     ads::CDockManager* dockManager;
+    LayoutManager* layouts = nullptr;
+    // The toolbar's Export button; the layout switcher goes just before it.
+    QAction* exportButtonAction = nullptr;
     QString adsDefaultStyleSheet; // ADS's own default sheet, captured before we theme it
     QMenu* recentFilesMenu;
     QToolBar* toolBar;

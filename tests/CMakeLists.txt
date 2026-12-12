@@ -101,3 +101,14 @@ target_compile_definitions(tst_renderer PRIVATE
     TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
 # Real GL: use the session's display (xvfb in CI), not the offscreen platform.
 set_tests_properties(tst_renderer PROPERTIES ENVIRONMENT "")
+
+# Editing layouts on a real (offscreen) ADS dock manager.
+texturelab_add_test(tst_layoutmanager)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+target_sources(tst_layoutmanager PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/texturelab/layouts/layoutmanager.cpp)
+target_include_directories(tst_layoutmanager PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/texturelab
+    ${CMAKE_SOURCE_DIR}/src/ads/src)
+target_link_libraries(tst_layoutmanager PRIVATE
+    qtadvanceddocking-qt6 Qt${QT_VERSION_MAJOR}::Widgets)
