@@ -29,7 +29,10 @@
 #include <QSurfaceFormat>
 #include <QTimer>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <thread>
 
 static QString channelName(TextureChannel channel)
 {
@@ -118,6 +121,17 @@ int main(int argc, char* argv[])
     QElapsedTimer timer;
     timer.start();
     const qint64 timeoutMs = parser.value(timeoutOpt).toLongLong() * 1000;
+
+    // The timeout below only fires while the event loop runs. If a GL call
+    // blocks the GUI thread (a driver deadlock, say), nothing would ever
+    // return, so a watchdog thread ends the process instead of letting CI
+    // hang. It allows extra time for reading back and writing the images.
+    std::thread([timeoutMs]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(timeoutMs + 60000));
+        std::fprintf(stderr, "render hung: no progress after %llds, exiting\n",
+                     (long long)(timeoutMs / 1000 + 60));
+        std::_Exit(3);
+    }).detach();
 
     // The renderer works through the graph one node per worker round trip,
     // driven by its own signals; just spin the event loop until it's done.

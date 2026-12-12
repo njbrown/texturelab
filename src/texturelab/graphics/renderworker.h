@@ -118,6 +118,7 @@ public:
 
     // Must be called from main thread before run() - Windows requires surface creation on GUI thread
     void initSurface();
+    QOpenGLContext* context() const { return ctx; }
     void setup();
 
 private:

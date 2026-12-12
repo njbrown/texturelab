@@ -938,6 +938,9 @@ void TextureRenderer::initRenderWorker()
     renderThread = new QThread();
 
     renderWorker->moveToThread(renderThread);
+    // Created on this thread by initSurface(); made current on the render
+    // thread only.
+    renderWorker->context()->moveToThread(renderThread);
 
     QObject::connect(renderThread, &QThread::started, renderWorker,
                      &RenderWorker::run);
