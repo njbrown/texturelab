@@ -84,3 +84,12 @@ target_link_libraries(tst_project PRIVATE texturelab_core)
 target_compile_definitions(tst_project PRIVATE
     TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
+
+# M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
+texturelab_add_test(tst_dependencies)
+target_link_libraries(tst_dependencies PRIVATE texturelab_core)
+
+# Zip fuzz harness (tests/fuzz) and adversarial zips through it.
+add_subdirectory(fuzz)
+texturelab_add_test(tst_zipfuzz)
+target_link_libraries(tst_zipfuzz PRIVATE zipinspect)
