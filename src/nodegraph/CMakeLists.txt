@@ -64,6 +64,7 @@ add_executable(nodegraph_app
             ${NODEGRAPH_SRCS}
             main.cpp
         )
+target_link_libraries(nodegraph_app PRIVATE rendersync)
 target_link_libraries(nodegraph_app PRIVATE Qt${QT_VERSION_MAJOR}::Core
                                             Qt${QT_VERSION_MAJOR}::Gui
                                             Qt${QT_VERSION_MAJOR}::OpenGLWidgets
