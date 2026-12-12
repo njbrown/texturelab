@@ -63,7 +63,8 @@ QToolButton* barButton(const QString& icon, const QString& text, const QString& 
 ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(4, 4, 4, 4);
+    // Room either side, so fields don't touch the pane's edge or its scroll bar.
+    layout->setContentsMargins(12, 6, 12, 8);
     layout->setSpacing(4);
 
     title = new QLabel(this);

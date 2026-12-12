@@ -14,6 +14,8 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QSettings>
+#include <QEvent>
+#include <QStyle>
 #include <QSplitter>
 #include <QTimer>
 #include <QToolButton>
@@ -152,6 +154,10 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     interfaceScroll->setMinimumWidth(240);
     interfacePanel = new ShaderInterfaceWidget(interfaceScroll);
     interfaceScroll->setWidget(interfacePanel);
+    // Never narrower than the form (plus the scroll bar), or its right edge
+    // and padding would be cut off.
+    this->interfaceScroll = interfaceScroll;
+    interfacePanel->installEventFilter(this);
     columns->addWidget(interfaceScroll);
     columns->setStretchFactor(0, 1);
     columns->setStretchFactor(1, 0);
@@ -183,6 +189,16 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     connect(editor, &CodeEditor::focusLost, this, &ShaderEditorWidget::commit);
 
     clear();
+}
+
+bool ShaderEditorWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == interfacePanel && event->type() == QEvent::LayoutRequest) {
+        const int bar = interfaceScroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+        interfaceScroll->setMinimumWidth(
+            qMax(240, interfacePanel->minimumSizeHint().width() + bar + 2));
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ShaderEditorWidget::setDocument(const TextureDocumentPtr& doc, QUndoStack* undoStack)

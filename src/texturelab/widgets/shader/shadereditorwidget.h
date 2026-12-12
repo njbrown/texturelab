@@ -19,6 +19,7 @@
 class CodeEditor;
 class GlslHighlighter;
 class ProblemsWidget;
+class QScrollArea;
 class QSplitter;
 class ShaderInterfaceWidget;
 class QLabel;
@@ -56,6 +57,9 @@ signals:
     // The shader isn't used in the graph being edited: add a node for it.
     void addToGraphRequested(const TextureProjectPtr& shader);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void refreshHeader();
     void refreshDeclarations();
@@ -81,6 +85,7 @@ private:
     QSplitter* splitter;
     QSplitter* columns;
     ShaderInterfaceWidget* interfacePanel;
+    QScrollArea* interfaceScroll;
     ProblemsWidget* problemsSection;
     GlslHighlighter* highlighter;
     QTimer* debounce;
