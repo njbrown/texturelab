@@ -1,0 +1,99 @@
+name: Tests
+
+# Unit tests, desktop<->web render parity, and a short zip fuzz run. Uploads
+# nothing and posts nothing (unlike build.yml), so it's safe on every pull
+# request.
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  desktop:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.7.3"
+          modules: "qtshadertools"
+          dir: "${{ github.workspace }}/Qt"
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libgl1-mesa-dev libgl1-mesa-dri libxkbcommon-dev libxkbcommon-x11-0 \
+            libvulkan-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libcurl4-openssl-dev xvfb
+          pip install numpy pillow
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTEXTURELAB_BUILD_TESTS=ON
+
+      # Everything, including the app: the tests link the same core library,
+      # and the app must still build.
+      - name: Build
+        run: cmake --build build --parallel $(nproc)
+
+      # tst_renderer needs a real GL context: Mesa (llvmpipe) under Xvfb.
+      - name: Unit tests
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" ctest --test-dir build --output-on-failure
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Web dependencies
+        working-directory: web
+        run: yarn install --frozen-lockfile
+
+      # The runner image ships Google Chrome (used headless, SwiftShader).
+      - name: Desktop/web render parity
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" scripts/parity.sh build
+
+  fuzz:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Just the harness, compiled straight with clang (preinstalled), rather
+      # than configuring the whole project for libFuzzer.
+      - name: Build fuzzer
+        run: |
+          clang -c -g -O1 -fsanitize=fuzzer-no-link,address,undefined \
+            src/thirdparty/miniz/miniz.c -o miniz.o
+          clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
+            -DTEXTURELAB_LIBFUZZER -Itests/fuzz -Isrc/thirdparty/miniz \
+            tests/fuzz/fuzz_zip.cpp tests/fuzz/zipinspect.cpp miniz.o -o fuzz_zip
+
+      - name: Seed corpus
+        run: |
+          mkdir -p corpus
+          python3 - <<'EOF'
+          import zipfile
+          with zipfile.ZipFile("corpus/valid.zip", "w") as z:
+              z.writestr(zipfile.ZipInfo("mimetype"), "application/vnd.texturelab.package+zip")
+              z.writestr("manifest.json", '{"format":1,"textures":[]}', zipfile.ZIP_DEFLATED)
+              z.writestr("textures/a/graph.json", "{}" * 500, zipfile.ZIP_DEFLATED)
+          with zipfile.ZipFile("corpus/bomb.zip", "w") as z:
+              z.writestr("assets/zeros.bin", b"\0" * (2 << 20), zipfile.ZIP_DEFLATED)
+          EOF
+
+      - name: Fuzz (2 minutes)
+        run: ./fuzz_zip corpus -max_total_time=120 -rss_limit_mb=2048
+
+      - name: Keep crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: |
+            crash-*
+            leak-*
+            timeout-*

@@ -38,6 +38,11 @@ echo "== compare"
 # rounded by the desktop (jsonutils::getLong) and truncated by the web runtime
 # (getTruncatedInt, matching the Electron app). Reported, not failed, until
 # one side changes.
-python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web" \
+#
+# --bad-pct 2.5: per-pixel hash noise (Copper's roughness) lands a percent or
+# so of pixels in a different bucket across GPUs (Mesa llvmpipe in CI vs
+# SwiftShader); the mean error stays far under the 2.0 limit. A wrong node
+# shifts tens of percent.
+python3 "$root/scripts/compare_renders.py" "$out/desktop" "$out/web" --bad-pct 2.5 \
     --allow Grenade/albedo --allow Grenade/height --allow Grenade/normal \
     --allow Grenade/roughness --allow Screws/normal --allow Screws/roughness
