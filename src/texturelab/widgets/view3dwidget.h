@@ -1,8 +1,11 @@
 #pragma once
 
 #include <QFrame>
+#include <QImage>
 #include <QMainWindow>
+#include <functional>
 
+class QToolBar;
 class Viewer3D;
 class View3DWidget : public QMainWindow {
 public:
@@ -10,4 +13,19 @@ public:
     Viewer3D* viewer;
 
     void reRender();
+
+    // What 📷 Copy and 💾 Save produce: the viewport at its size x
+    // supersampling, with alpha when the background is transparent. Both
+    // use this, so they give the same pixels.
+    QImage captureImage() const;
+    static constexpr int kCaptureSupersampling = 2;
+
+    void copyToClipboard();
+    void saveToFile();
+
+    // The file name Save suggests, without extension. Set by the host.
+    std::function<QString()> suggestedFileName;
+
+private:
+    QToolBar* toolbar = nullptr;
 };

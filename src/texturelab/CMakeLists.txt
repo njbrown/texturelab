@@ -265,6 +265,8 @@ set(PROJECT_SOURCES
         ./widgets/properties/accordionwidget.cpp
         ./widgets/view2dwidget.h
         ./widgets/view2dwidget.cpp
+        ./widgets/toast.h
+        ./widgets/toast.cpp
         ./widgets/view3dwidget.h
         ./widgets/view3dwidget.cpp
         ./undo/undocommands.h

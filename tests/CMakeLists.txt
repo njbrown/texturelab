@@ -115,6 +115,14 @@ target_compile_definitions(tst_renderer PRIVATE
 # Real GL: use the session's display (xvfb in CI), not the offscreen platform.
 set_tests_properties(tst_renderer PROPERTIES ENVIRONMENT "")
 
+# The 3D view's offscreen pipeline, on real GL like tst_renderer.
+texturelab_add_test(tst_viewer3d)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS OpenGLWidgets Widgets)
+target_include_directories(tst_viewer3d PRIVATE ${CMAKE_SOURCE_DIR}/src/viewer3d)
+target_link_libraries(tst_viewer3d PRIVATE viewer3d
+    Qt${QT_VERSION_MAJOR}::OpenGLWidgets Qt${QT_VERSION_MAJOR}::Widgets)
+set_tests_properties(tst_viewer3d PROPERTIES ENVIRONMENT "")
+
 # Editing layouts on a real (offscreen) ADS dock manager.
 texturelab_add_test(tst_layoutmanager)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)

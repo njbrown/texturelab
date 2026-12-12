@@ -891,6 +891,14 @@ void MainWindow::setupDocks()
     this->graphWidget->setUndoStack(undoStack);
     this->view2DWidget = new View2DWidget();
     this->view3DWidget = new View3DWidget();
+    view3DWidget->suggestedFileName = [this]() {
+        if (!document)
+            return QString("render");
+        const QString doc = document->name.isEmpty() ? QString("untitled") : document->name;
+        const bool several = project && document->textures.size() > 1;
+        return ExportNamer::expand(several ? "${project}_${texture}" : "${project}", doc,
+                                   several ? project->name : QString(), QString());
+    };
 
     auto graphArea =
         addDock("Graph", ads::CenterDockWidgetArea, graphWidget, nullptr);
@@ -974,7 +982,9 @@ void MainWindow::captureLauncherThumbnail(int source)
     // The one moment the whole graph is evaluated and resident on the GPU, so
     // we just take the picture — no headless evaluator, no second GL context
     // (LAUNCHER_PRD.md §4). Whatever the user framed is what the card shows.
-    const QImage frame = viewer->grabFramebuffer();
+    // The offscreen path (spec §C5.4), always with a background.
+    const QSize size = (QSizeF(viewer->size()) * viewer->devicePixelRatioF()).toSize();
+    const QImage frame = viewer->renderImage(size, 1, true);
     if (frame.isNull())
         return;
 
@@ -1415,10 +1425,10 @@ QByteArray MainWindow::grabPackageThumbnail()
     auto* viewer = view3DWidget ? view3DWidget->viewer : nullptr;
     if (!viewer || !viewer->isValid())
         return QByteArray();
-    QImage frame = viewer->grabFramebuffer();
+    // Square, from the offscreen path, always with a background.
+    const QImage frame = viewer->renderImage(QSize(256, 256), 2, true);
     if (frame.isNull())
         return QByteArray();
-    frame = frame.scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     QByteArray png;
     QBuffer buffer(&png);
     buffer.open(QIODevice::WriteOnly);

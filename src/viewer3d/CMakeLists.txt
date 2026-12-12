@@ -25,6 +25,7 @@ set(SRCS
 )
 set(HEADERS
     viewer3d.h
+    viewsettings.h
     iblsampler.h
     shadercache.h
     geometry/geometry.h

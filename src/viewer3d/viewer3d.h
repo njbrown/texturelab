@@ -16,6 +16,9 @@
 #include <QSequentialAnimationGroup>
 #include <QTimer>
 
+#include "viewsettings.h"
+
+class QOpenGLFramebufferObject;
 class QOpenGLTexture;
 class QOpenGLShaderProgram;
 class QOpenGLBuffer;
@@ -28,6 +31,21 @@ class Material;
 class Renderer;
 
 class Viewer3D : public QOpenGLWidget {
+    Q_OBJECT
+
+    // The offscreen targets of one frame size: the multisampled HDR scene
+    // and its single-sample resolve (spec §C4 steps 2-3).
+    struct Targets {
+        QOpenGLFramebufferObject* scene = nullptr;
+        QOpenGLFramebufferObject* resolve = nullptr;
+        QSize size;
+        int samples = 0;
+        void release();
+    };
+    Targets viewTargets;
+    int maxSamples = 0;
+    ViewSettings settings;
+
     QOpenGLTexture* texture = nullptr;
     QOpenGLShaderProgram* mainProgram = nullptr;
     QOpenGLBuffer* mesh = nullptr;
@@ -40,7 +58,6 @@ class Viewer3D : public QOpenGLWidget {
     Renderer* renderer = nullptr;
     Material* material = nullptr;
     Mesh* gltfMesh = nullptr;
-    Mesh* skydomeMesh = nullptr;
     QString defaultEnvPath;
     float defaultEnvRotation = 0.0f;
 
@@ -90,6 +107,10 @@ protected:
     void wheelEvent(QWheelEvent* e) override;
 
     void buildView();
+    QMatrix4x4 projectionFor(const QSize& size) const;
+    bool ensureTargets(Targets& targets, const QSize& size);
+    // Draws the scene into targets and resolves it. The context is current.
+    void renderScene(Targets& targets, const QMatrix4x4& proj);
 
     void assignMap(GLuint& slot, GLuint texId);
     QOpenGLTexture* loadTexture(const QString& path);
@@ -99,6 +120,17 @@ protected:
 
 public:
     Viewer3D();
+    ~Viewer3D() override;
+
+    const ViewSettings& viewSettings() const { return settings; }
+    void setViewSettings(const ViewSettings& settings);
+
+    // The current view rendered offscreen at `size` (device pixels), drawn
+    // at size x supersampling and downsampled. Straight alpha, RGBA8888;
+    // transparent where the background is Transparent, unless opaque is
+    // set (it then uses the flat background colour). Null on failure.
+    // Deterministic: the same view and settings give the same pixels.
+    QImage renderImage(const QSize& size, int supersampling = 1, bool opaque = false);
 
     void reRender();
 

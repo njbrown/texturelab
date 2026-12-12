@@ -38,6 +38,7 @@
 #include "./graphics/texturerenderer.h"
 #include "./models.h"
 #include "./utils.h"
+#include "toast.h"
 
 const QColor BackgroundColor(53, 53, 53);
 const QColor FineGridColor(60, 60, 60);
@@ -186,39 +187,7 @@ void View2DWidget::copyTextureToClipboard()
 
 void View2DWidget::showToast(const QString& message, int duration)
 {
-    QLabel* toast = new QLabel(message, this);
-    toast->setObjectName("ViewToast"); // styled in app.qss.in
-    toast->setAlignment(Qt::AlignCenter);
-    toast->adjustSize();
-
-    // Position at bottom center
-    int x = (width() - toast->width()) / 2;
-    int y = height() - toast->height() - 50;
-    toast->move(x, y);
-
-    // Fade in
-    QGraphicsOpacityEffect* effect = new QGraphicsOpacityEffect(toast);
-    toast->setGraphicsEffect(effect);
-    QPropertyAnimation* fadeIn = new QPropertyAnimation(effect, "opacity");
-    fadeIn->setDuration(200);
-    fadeIn->setStartValue(0.0);
-    fadeIn->setEndValue(1.0);
-    fadeIn->start(QAbstractAnimation::DeleteWhenStopped);
-
-    toast->show();
-    toast->raise();
-
-    // Fade out and delete
-    QTimer::singleShot(duration, [toast]() {
-        QGraphicsOpacityEffect* effect = new QGraphicsOpacityEffect(toast);
-        toast->setGraphicsEffect(effect);
-        QPropertyAnimation* fadeOut = new QPropertyAnimation(effect, "opacity");
-        fadeOut->setDuration(200);
-        fadeOut->setStartValue(1.0);
-        fadeOut->setEndValue(0.0);
-        fadeOut->start(QAbstractAnimation::DeleteWhenStopped);
-        QTimer::singleShot(200, toast, &QLabel::deleteLater);
-    });
+    ::showToast(this, message, duration);
 }
 
 View2DWidget::~View2DWidget() { delete graph; }
