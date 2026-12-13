@@ -5,6 +5,7 @@
 // Needs an OpenGL 3.2 core context. On a headless CI runner, run it under
 // xvfb with Mesa; it skips if no context can be made.
 
+#include <glformat.h>
 #include "graphics/texturerenderer.h"
 #include "models.h"
 #include "project.h"
@@ -26,6 +27,9 @@
 #include <QOpenGLFunctions_3_2_Core>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
+#include "shaderconvert.h"
+#include "shaderpreview.h"
+#include "libraries/libversion.h"
 #include <QtTest>
 
 namespace {
@@ -104,6 +108,10 @@ private slots:
     void failedCompileKeepsTheLastGoodResult();
     void brokenShaderRendersTheErrorChecker();
     void everyParamTypeRendersOnTheDriver();
+    void convertedNodesMatchPixelForPixel();
+    void standalonePreviewUsesPreviewSources();
+    void contextsAskForResetNotification();
+    void gpuResetStopsRenderingAndNamesTheNode();
 };
 
 void TestRenderer::initTestCase()
@@ -421,6 +429,132 @@ void TestRenderer::everyParamTypeRendersOnTheDriver()
     QCOMPARE(c.red(), 255);
 }
 
+// Convert to Custom Shader (spec §B3.5, M5 gate): for every single-pass
+// library node, a @texture node using the converted shader, fed the same
+// inputs and holding the same (non-default) values, renders the same pixels.
+void TestRenderer::convertedNodesMatchPixelForPixel()
+{
+    for (auto version : {LibVersion::V2, LibVersion::V3}) {
+        Library* lib = createLibraryForVersion(version);
+        auto graph = TextureProject::createEmpty(lib);
+        graph->textureWidth = graph->textureHeight = 128;
+        auto doc = TextureDocument::wrap(graph);
+
+        // Two different signals to feed inputs.
+        QList<TextureNodePtr> sources;
+        for (const QString& type : {QStringLiteral("gradientnoise"), QStringLiteral("cell")}) {
+            auto src = lib->createNode(type);
+            QVERIFY2(src, qPrintable(type));
+            src->id = "src_" + type;
+            graph->addNode(src);
+            sources.append(src);
+        }
+
+        QList<QPair<TextureNodePtr, TextureNodePtr>> pairs;
+        for (const auto& name : lib->items.keys()) {
+            auto node = lib->createNode(name);
+            if (!shaderconvert::unsupportedReason(node).isEmpty())
+                continue;
+            node->id = "lib_" + name;
+            node->randomSeed = 7;
+            // Off the defaults, so overrides carry them over.
+            for (auto* prop : node->props) {
+                if (prop->type == PropType::Float) {
+                    auto* f = static_cast<FloatProp*>(prop);
+                    f->value = f->minValue + 0.37 * (f->maxValue - f->minValue);
+                }
+                else if (prop->type == PropType::Int) {
+                    auto* i = static_cast<IntProp*>(prop);
+                    i->value = i->minValue + (i->maxValue - i->minValue) / 3;
+                }
+                else if (prop->type == PropType::Bool) {
+                    auto* b = static_cast<BoolProp*>(prop);
+                    b->value = !b->value;
+                }
+            }
+            graph->addNode(node);
+            for (int i = 0; i < node->inputs.size(); ++i)
+                graph->addConnection(sources[i % sources.size()], node, node->inputs[i]);
+
+            auto conversion = shaderconvert::fromNode(node, lib->createNode(name));
+            auto shader = Project::createShaderTexture(conversion.definition.toJson(),
+                                                       conversion.code);
+            shader->name = name;
+            doc->insertTexture(int(doc->textures.size()), shader);
+            auto instance = shaderconvert::makeInstance(conversion, node, shader->textureId);
+            instance->id = "shd_" + name;
+            graph->addNode(instance);
+            for (int i = 0; i < node->inputs.size(); ++i)
+                graph->addConnection(sources[i % sources.size()], instance,
+                                     conversion.inputIds.value(node->inputs[i]));
+            doc->bindInstance(graph, instance);
+            pairs.append({node, instance});
+        }
+        QVERIFY(pairs.size() > 20);
+
+        TextureRenderer renderer;
+        renderer.setTextures(doc->textures);
+        renderer.setProject(graph);
+        QVERIFY(renderToCompletion(renderer, 120000));
+
+        QStringList failures;
+        for (const auto& [node, instance] : pairs) {
+            if (!renderer.shaderCompiledOk(
+                    static_cast<ShaderInstanceNode*>(instance.data())->refTextureId)) {
+                failures << node->typeName + ": didn't compile";
+                continue;
+            }
+            const QImage a = renderer.readNodeImage(node);
+            const QImage b = renderer.readNodeImage(instance);
+            if (a.isNull() || a.size() != b.size()) {
+                failures << node->typeName + ": no image";
+                continue;
+            }
+            int differing = 0;
+            for (int y = 0; y < a.height(); ++y)
+                for (int x = 0; x < a.width(); ++x)
+                    differing += a.pixel(x, y) != b.pixel(x, y);
+            if (differing)
+                failures << QString("%1: %2 pixels differ").arg(node->typeName).arg(differing);
+        }
+        QVERIFY2(failures.isEmpty(),
+                 qPrintable(QString("v%1\n").arg(int(version)) + failures.join("\n")));
+    }
+}
+
+// Standalone preview (spec §B4.3): with no graph using the shader, its
+// inputs are fed from the preview sources in shader.json.
+void TestRenderer::standalonePreviewUsesPreviewSources()
+{
+    auto def = shadersource::filterTemplateDefinition();
+    PreviewSource blue;
+    blue.kind = PreviewSource::Color;
+    blue.color = QColor(0, 0, 255);
+    def.setPreviewSource("i_image", blue);
+    auto shader = Project::createShaderTexture(
+        def.toJson(), "vec4 process(vec2 uv)\n{\n    return image_connected ? texture(image, uv) : vec4(1.0, 0.0, 0.0, 1.0);\n}\n");
+    QScopedPointer<Library> lib(createLibraryForVersion(LibVersion::V3));
+    auto preview = shaderpreview::build(shader, lib.data(), 64);
+    QVERIFY(preview.graph);
+    QCOMPARE(preview.graph->nodes.size(), 2);
+    QVERIFY(static_cast<ShaderInstanceNode*>(preview.node.data())->isBound());
+
+    TextureRenderer renderer;
+    renderer.setProject(preview.graph);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(preview.node).pixelColor(32, 32), QColor(0, 0, 255));
+
+    // No source: the input isn't connected.
+    def.setPreviewSource("i_image", PreviewSource());
+    shader->shader->definition = def;
+    auto bare = shaderpreview::build(shader, lib.data(), 64);
+    QCOMPARE(bare.graph->nodes.size(), 1);
+    TextureRenderer renderer2;
+    renderer2.setProject(bare.graph);
+    QVERIFY(renderToCompletion(renderer2));
+    QCOMPARE(renderer2.readNodeImage(bare.node).pixelColor(32, 32), QColor(255, 0, 0));
+}
+
 void TestRenderer::brokenShaderRendersTheErrorChecker()
 {
     auto s = makeShaderScene("vec4 process(vec2 uv) { return nonsense; }");
@@ -438,14 +572,64 @@ void TestRenderer::brokenShaderRendersTheErrorChecker()
     QVERIFY(colors.contains(QColor(0, 0, 0).rgb()));
 }
 
+// Spec §B6: contexts are robust where the driver allows. Every context
+// shares one group, so they must all ask for the same reset strategy.
+void TestRenderer::contextsAskForResetNotification()
+{
+    QVERIFY(QSurfaceFormat::defaultFormat().testOption(QSurfaceFormat::ResetNotification));
+    // The renderer's context (robust too) was created and shares with the
+    // global one, which a mismatched strategy would make the driver refuse.
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 64;
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(!renderer.isGraphicsLost());
+}
+
+// A reset (simulated: a GPU can't be reset on demand) stops rendering
+// instead of crashing, and names the node that was rendering.
+void TestRenderer::gpuResetStopsRenderingAndNamesTheNode()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 64;
+    // The albedo node renders in any full pass, and something else
+    // (what it depends on, at least) before it.
+    const QString victim = project->textureChannels[TextureChannel::Albedo];
+    QVERIFY(!victim.isEmpty());
+    qputenv("TEXTURELAB_SIMULATE_GPU_RESET", victim.toUtf8());
+    struct Restore {
+        ~Restore() { qunsetenv("TEXTURELAB_SIMULATE_GPU_RESET"); }
+    } restore;
+
+    TextureRenderer renderer;
+    QSignalSpy reset(&renderer, &TextureRenderer::graphicsReset);
+    QSignalSpy rendered(&renderer, &TextureRenderer::thumbnailGenerated);
+    renderer.setProject(project);
+    renderer.update();
+
+    QTRY_COMPARE_WITH_TIMEOUT(reset.count(), 1, 10000);
+    QCOMPARE(reset.first().first().toString(), victim);
+    QVERIFY(renderer.isGraphicsLost());
+    // Nothing renders after it, and asking again doesn't restart it.
+    const int after = rendered.count();
+    for (const auto& node : project->nodes)
+        node->isDirty = true;
+    renderer.update();
+    QTest::qWait(200);
+    QCOMPARE(rendered.count(), after);
+    QVERIFY(!renderer.isRenderComplete());
+    QCOMPARE(reset.count(), 1);
+}
+
 int main(int argc, char** argv)
 {
     // As the app sets up GL (main.cpp).
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
-    QSurfaceFormat format;
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setVersion(3, 2);
-    QSurfaceFormat::setDefaultFormat(format);
+    // Same as the app (main.cpp): 3.2 core with reset notification.
+    QSurfaceFormat::setDefaultFormat(glformat::core32());
     QGuiApplication app(argc, argv);
     TestRenderer test;
     return QTest::qExec(&test, argc, argv);

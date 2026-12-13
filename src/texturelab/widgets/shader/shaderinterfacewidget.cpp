@@ -1,4 +1,6 @@
 #include "shaderinterfacewidget.h"
+#include "package/assetstore.h"
+#include <QColorDialog>
 
 #include "shadertexture.h"
 #include "undo/documentcommands.h"
@@ -106,7 +108,12 @@ ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
     connect(tree, &QTreeWidget::currentItemChanged, this, [this]() {
         if (!applying)
             rebuildForm();
+        emit itemSelected(selectedId());
     });
+    // Clicking the selected item again shows its uses again (typing since
+    // cleared them).
+    connect(tree, &QTreeWidget::itemClicked, this,
+            [this]() { emit itemSelected(selectedId()); });
 
     form = new QWidget(this);
     formLayout = new QFormLayout(form);
@@ -368,6 +375,78 @@ void ShaderInterfaceWidget::moveSelected(int delta)
     }
 }
 
+void ShaderInterfaceWidget::addPreviewRow(const QString& inputId)
+{
+    // What feeds this input when the shader is previewed on its own (no
+    // node in the graph uses it): nothing, a color, or a project image.
+    const PreviewSource source = current->shader->definition.previewSource(inputId);
+    auto* row = new QWidget(form);
+    auto* h = new QHBoxLayout(row);
+    h->setContentsMargins(0, 0, 0, 0);
+    auto* box = new QComboBox(row);
+    box->addItem("None", QString());
+    box->addItem("Color", QStringLiteral("color"));
+    if (document)
+        for (const QString& assetId : document->assetIds())
+            box->addItem("Image: " + document->assetName(assetId),
+                         AssetStore::refForId(assetId));
+    if (source.kind == PreviewSource::Color)
+        box->setCurrentIndex(1);
+    else if (source.kind == PreviewSource::Image) {
+        const int i = box->findData(source.image);
+        if (i >= 0)
+            box->setCurrentIndex(i);
+        else {
+            box->addItem("Image (missing)", source.image);
+            box->setCurrentIndex(box->count() - 1);
+        }
+    }
+    auto* swatch = new QToolButton(row);
+    swatch->setObjectName("ShaderPreviewSwatch");
+    swatch->setToolTip("Pick the preview color");
+    swatch->setFixedSize(28, 22);
+    swatch->setStyleSheet(QStringLiteral("background: %1;").arg(source.color.name())); // theme-exempt: the user's color
+    swatch->setVisible(source.kind == PreviewSource::Color);
+    h->addWidget(box, 1);
+    h->addWidget(swatch);
+    formLayout->addRow("Preview", row);
+    row->setToolTip("Feeds this input when the shader is shown on its own, "
+                    "with no node in the graph using it.");
+
+    auto setSource = [this, inputId](const PreviewSource& s) {
+        if (!current)
+            return;
+        auto def = current->shader->definition;
+        def.setPreviewSource(inputId, s);
+        apply(def, "Change Preview Input");
+    };
+    connect(box, &QComboBox::currentIndexChanged, this, [=]() {
+        PreviewSource s;
+        const QString data = box->currentData().toString();
+        if (data == QLatin1String("color")) {
+            s.kind = PreviewSource::Color;
+            s.color = source.color;
+        }
+        else if (!data.isEmpty()) {
+            s.kind = PreviewSource::Image;
+            s.image = data;
+        }
+        swatch->setVisible(s.kind == PreviewSource::Color);
+        setSource(s);
+    });
+    connect(swatch, &QToolButton::clicked, this, [=]() {
+        const QColor c = QColorDialog::getColor(
+            current->shader->definition.previewSource(inputId).color, this, "Preview Color");
+        if (!c.isValid())
+            return;
+        PreviewSource s;
+        s.kind = PreviewSource::Color;
+        s.color = c;
+        swatch->setStyleSheet(QStringLiteral("background: %1;").arg(c.name())); // theme-exempt: the user's color
+        setSource(s);
+    });
+}
+
 void ShaderInterfaceWidget::rebuildForm()
 {
     while (formLayout->rowCount() > 0)
@@ -510,6 +589,7 @@ void ShaderInterfaceWidget::rebuildForm()
                                     form);
             note->setObjectName("ShaderInterfaceNote");
             formLayout->addRow(QString(), note);
+            addPreviewRow(id);
         }
         return;
     }

@@ -232,8 +232,18 @@ QSet<QString> TextureDocument::usedAssetIds() const
     QSet<QString> ids;
     // The saved form covers everything, including nodes this build can't
     // load (their JSON is kept verbatim and may hold references too).
-    for (const auto& t : textures)
+    for (const auto& t : textures) {
+        if (t->isShader() && t->shader) {
+            // Image parameter defaults and preview images.
+            const auto& data = *t->shader;
+            tlab::collectAssetRefs(data.invalidDefinitionJson.isEmpty()
+                                       ? data.definition.toJson()
+                                       : data.invalidDefinitionJson,
+                                   ids);
+            continue;
+        }
         tlab::collectAssetRefs(Project::saveTextureJson(t), ids);
+    }
     return ids;
 }
 

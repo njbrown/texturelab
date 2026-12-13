@@ -13,6 +13,9 @@ struct Light
 
     float outerConeCos;
     int type;
+
+    // Index of its shadow map, -1 for none.
+    int shadow;
 };
 
 

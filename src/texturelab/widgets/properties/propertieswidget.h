@@ -33,7 +33,7 @@ enum class TextureChannel : int;
 enum class PropertyDisplayMode { None, Node, Frame, Comment, Scene };
 
 // What the Scene panel can select (spec §C5.2).
-enum class SceneItemKind { Camera, Environment, Post, Light, Object };
+enum class SceneItemKind { Camera, Environment, Post, Light, Object, Floor };
 
 class PropertiesWidget : public QWidget {
 

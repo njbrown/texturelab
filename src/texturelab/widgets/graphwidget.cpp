@@ -10,7 +10,10 @@
 #include "../project.h"
 #include "../shaderinstancenode.h"
 #include "../shadertexture.h"
+#include "../shaderconvert.h"
+#include "../undo/convertshadercommand.h"
 #include <QAction>
+#include <QActionGroup>
 #include <QCursor>
 #include <QDragEnterEvent>
 #include <QKeyEvent>
@@ -44,6 +47,7 @@ public:
 #include "librarywidget.h"
 #include "nodegraph.h"
 #include "nodesearchpopup.h"
+#include "themedicon.h"
 
 void GraphWidget::syncFrameToScene(const FramePtr& frame)
 {
@@ -153,6 +157,11 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
                     emit nodeDoubleClicked(TextureNodePtr(nullptr));
                 }
             });
+
+    connect(graph, &nodegraph::NodeGraph::nodeContextMenuRequested, this,
+            &GraphWidget::showNodeMenu);
+    connect(graph, &nodegraph::NodeGraph::backgroundContextMenuRequested, this,
+            &GraphWidget::showBackgroundMenu);
 
     connect(
         graph, &nodegraph::NodeGraph::deleteRequested,
@@ -997,6 +1006,196 @@ void GraphWidget::syncShaderNodes(const QString& shaderId, bool error)
     }
 }
 
+// The keys an action triggers elsewhere, shown in a context menu (the menu
+// entry itself doesn't own the shortcut).
+static QAction* withKeys(QAction* action, const QKeySequence& keys)
+{
+    action->setShortcut(keys);
+    action->setShortcutVisibleInContextMenu(true);
+    return action;
+}
+
+void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& globalPos)
+{
+    if (!project || !gnode)
+        return;
+    auto node = project->getNodeById(gnode->id());
+    if (!node)
+        return;
+    const QString nodeId = node->id;
+    // Actions run after the menu closes; look the node up again then.
+    auto later = [this, nodeId](std::function<void(const TextureNodePtr&)> fn) {
+        return [this, nodeId, fn]() {
+            if (auto n = project ? project->getNodeById(nodeId) : TextureNodePtr())
+                fn(n);
+        };
+    };
+
+    QMenu menu(this);
+    menu.setToolTipsVisible(true);
+
+    // Shader
+    if (node->isShaderInstance()) {
+        const bool bound = static_cast<ShaderInstanceNode*>(node.data())->isBound();
+        menu.addAction("Edit Code", this,
+                       later([this](const TextureNodePtr& n) { emit editShaderRequested(n); }))
+            ->setEnabled(bound);
+        auto* dup = menu.addAction("Duplicate as New Shader", this,
+                                   [this, nodeId]() { duplicateAsNewShader(nodeId); });
+        dup->setEnabled(bound);
+        dup->setToolTip("Copy the shader into a new shader texture and use the "
+                        "copy in this node only.");
+    }
+    else {
+        const QString reason = shaderconvert::unsupportedReason(node);
+        auto* convert = menu.addAction("Convert to Custom Shader", this,
+                                       [this, nodeId]() { convertToCustomShader(nodeId); });
+        convert->setEnabled(reason.isEmpty() && project->document);
+        convert->setToolTip(reason.isEmpty() ? "Make a shader texture from this node's "
+                                               "code and use it here instead."
+                                             : reason);
+    }
+    menu.addSeparator();
+
+    // Output
+    menu.addAction("Show in 2D View", this,
+                   later([this](const TextureNodePtr& n) { emit nodeDoubleClicked(n); }));
+    auto* channels = menu.addMenu("Texture Channel");
+    TextureChannel current = TextureChannel::None;
+    for (auto it = project->textureChannels.cbegin(); it != project->textureChannels.cend(); ++it)
+        if (it.value() == nodeId)
+            current = it.key();
+    const QList<QPair<TextureChannel, QString>> channelNames = {
+        {TextureChannel::None, "None"},           {TextureChannel::Albedo, "Albedo"},
+        {TextureChannel::Normal, "Normal"},       {TextureChannel::Metalness, "Metalness"},
+        {TextureChannel::Roughness, "Roughness"}, {TextureChannel::Height, "Height"},
+        {TextureChannel::Alpha, "Alpha"},         {TextureChannel::AO, "AO"}};
+    auto* channelGroup = new QActionGroup(channels);
+    for (const auto& [channel, label] : channelNames) {
+        if (channel == TextureChannel::Albedo)
+            channels->addSeparator();
+        auto* a = channels->addAction(label, this,
+                                      later([this, channel](const TextureNodePtr& n) {
+                                          emit textureChannelRequested(channel, n);
+                                      }));
+        a->setCheckable(true);
+        a->setChecked(channel == current);
+        channelGroup->addAction(a);
+    }
+    menu.addAction("Save Image...", this,
+                   later([this](const TextureNodePtr& n) { emit saveImageRequested(n); }));
+    menu.addAction("Copy Image", this,
+                   later([this](const TextureNodePtr& n) { emit copyImageRequested(n); }));
+    menu.addSeparator();
+
+    // Edit
+    withKeys(menu.addAction("Cut", this, &GraphWidget::executeCut), QKeySequence::Cut);
+    withKeys(menu.addAction("Copy", this, &GraphWidget::executeCopy), QKeySequence::Copy);
+    withKeys(menu.addAction("Paste", this, &GraphWidget::executePaste), QKeySequence::Paste);
+    menu.addSeparator();
+    withKeys(menu.addAction("Delete", this, [this]() { graph->deleteSelection(); }),
+             QKeySequence::Delete);
+
+    menu.exec(globalPos);
+}
+
+void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
+{
+    if (!project)
+        return;
+    QMenu menu(this);
+    withKeys(menu.addAction("Add Node...", this,
+                            [this, globalPos]() {
+                                QList<QPair<QString, QString>> shaders;
+                                if (project && project->document)
+                                    for (const auto& t : project->document->textures)
+                                        if (t->isShader())
+                                            shaders.append({t->textureId, t->name});
+                                searchPopup->setShaderTextures(shaders);
+                                searchPopup->show(globalPos);
+                            }),
+             QKeySequence(Qt::Key_Space));
+    auto* shaders = menu.addMenu(themedToolIcon(":/icons/code.svg"), "Add Custom Shader");
+    shaders->setEnabled(project->document);
+    shaders->setToolTipsVisible(true);
+    const QPointF scenePos = graph->mapToScene(graph->mapFromGlobal(globalPos));
+    for (const auto& t : shadersource::templates()) {
+        const QString id = t.id;
+        shaders->addAction(t.name, this, [this, scenePos, id]() { addCustomShader(scenePos, id); })
+            ->setToolTip(t.description);
+    }
+    menu.addAction("Add Frame", this, [this, globalPos]() {
+        addItemFromSearch({}, PopupItemType::Frame, globalPos);
+    });
+    menu.addAction("Add Comment", this, [this, globalPos]() {
+        addItemFromSearch({}, PopupItemType::Comment, globalPos);
+    });
+    menu.addSeparator();
+    withKeys(menu.addAction("Paste", this, &GraphWidget::executePaste), QKeySequence::Paste);
+    if (scene && !scene->selectedItems().isEmpty()) {
+        menu.addSeparator();
+        withKeys(menu.addAction("Delete", this, [this]() { graph->deleteSelection(); }),
+                 QKeySequence::Delete);
+    }
+    menu.exec(globalPos);
+}
+
+void GraphWidget::convertToCustomShader(const QString& nodeId)
+{
+    if (!project || !project->document || !project->library || !undoStack)
+        return;
+    auto node = project->getNodeById(nodeId);
+    if (!node || !shaderconvert::unsupportedReason(node).isEmpty())
+        return;
+    auto conversion =
+        shaderconvert::fromNode(node, project->library->createNode(node->typeName));
+    auto shader = Project::createShaderTexture(conversion.definition.toJson(),
+                                               conversion.code);
+    shader->name = project->document->uniqueTextureName(
+        node->title.isEmpty() ? node->typeName : node->title);
+    shader->filePath = project->filePath;
+    undoStack->push(new ConvertShaderCommand(project->document, project, scene, renderer,
+                                             nodeId, shader, std::move(conversion)));
+    selectNode(nodeId);
+    emit shaderNodeAdded(shader, nodeId, true);
+}
+
+void GraphWidget::duplicateAsNewShader(const QString& nodeId)
+{
+    if (!project || !project->document || !undoStack)
+        return;
+    auto node = project->getNodeById(nodeId);
+    if (!node || !node->isShaderInstance())
+        return;
+    auto source = static_cast<ShaderInstanceNode*>(node.data())->shaderTexture.toStrongRef();
+    if (!source || !source->shader)
+        return;
+    auto copy = Project::createShaderTexture(source->shader->definition.toJson(),
+                                             source->shader->code);
+    copy->name = project->document->uniqueTextureName(source->name + " copy");
+    copy->filePath = project->filePath;
+    auto texture = project;
+    auto changed = [this, texture, nodeId]() {
+        auto cached = scenes.value(texture).scene;
+        auto n = texture->getNodeById(nodeId);
+        if (cached && n)
+            if (auto gnode = cached->getNodeById(nodeId))
+                syncGraphNode(gnode, n, false);
+    };
+    undoStack->push(new RetargetShaderCommand(project->document, project, renderer,
+                                              nodeId, copy, changed));
+    selectNode(nodeId);
+    emit shaderNodeAdded(copy, nodeId, true);
+}
+
+void GraphWidget::centerOnNode(const QString& nodeId)
+{
+    if (!scene)
+        return;
+    if (auto gnode = scene->getNodeById(nodeId))
+        graph->centerOn(gnode.data());
+}
+
 QPointF GraphWidget::viewCenter() const
 {
     return graph->mapToScene(graph->viewport()->rect().center());
@@ -1017,13 +1216,12 @@ void GraphWidget::addShaderNode(const TextureProjectPtr& shader, bool isNew,
     emit shaderNodeAdded(shader, nodeId, isNew);
 }
 
-void GraphWidget::addCustomShader(const QPointF& scenePos)
+void GraphWidget::addCustomShader(const QPointF& scenePos, const QString& templateId)
 {
     if (!project || !project->document)
         return;
-    auto shader = Project::createShaderTexture(
-        shadersource::filterTemplateDefinition().toJson(),
-        shadersource::filterTemplateCode());
+    const auto t = shadersource::shaderTemplate(templateId);
+    auto shader = Project::createShaderTexture(t.definition.toJson(), t.code);
     shader->name = project->document->uniqueTextureName("Custom Shader");
     shader->filePath = project->filePath;
     addShaderNode(shader, true, scenePos);

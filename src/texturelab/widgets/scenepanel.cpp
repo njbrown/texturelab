@@ -97,12 +97,24 @@ ScenePanel::ScenePanel(QWidget* parent) : QWidget(parent)
 
     addButton = new QToolButton(this);
     addButton->setIcon(themedToolIcon(":/icons/plus.svg"));
-    addButton->setToolTip("Add a light");
+    addButton->setToolTip("Add a light or a shadow catcher floor");
     addButton->setPopupMode(QToolButton::InstantPopup);
     auto* addMenu = new QMenu(addButton);
     addMenu->addAction("Directional Light", this,
                        [this]() { addLight(SceneLight::Type::Directional); });
+    addMenu->addAction("Spot Light", this, [this]() { addLight(SceneLight::Type::Spot); });
     addMenu->addAction("Point Light", this, [this]() { addLight(SceneLight::Type::Point); });
+    addMenu->addSeparator();
+    auto* floorAction = addMenu->addAction("Shadow Catcher Floor", this, &ScenePanel::addFloor);
+    connect(addMenu, &QMenu::aboutToShow, this, [this, addMenu, floorAction]() {
+        const bool scene = document && document->activeScene;
+        floorAction->setEnabled(scene && !document->activeScene->hasFloor);
+        const bool room =
+            scene && document->activeScene->lights.size() < PresentationScene::MaxLights;
+        for (auto* action : addMenu->actions())
+            if (action != floorAction && !action->isSeparator())
+                action->setEnabled(room);
+    });
     addButton->setMenu(addMenu);
     row->addWidget(addButton);
     layout->addLayout(row);
@@ -198,11 +210,13 @@ void ScenePanel::refresh()
         none->setData(0, KindRole, kSection);
     }
     for (const auto& light : s.lights) {
+        const QString type = light.type == SceneLight::Type::Point  ? "point"
+                             : light.type == SceneLight::Type::Spot ? "spot"
+                                                                    : "directional";
         auto* item = add(lights,
-                         QString("%1 — %2").arg(light.name,
-                                                light.type == SceneLight::Type::Point
-                                                    ? "point"
-                                                    : "directional"),
+                         QString("%1 — %2%3")
+                             .arg(light.name, type,
+                                  light.castsShadow() ? QString(", shadows") : QString()),
                          int(SceneItemKind::Light), light.id);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(0, light.visible ? Qt::Checked : Qt::Unchecked);
@@ -220,6 +234,13 @@ void ScenePanel::refresh()
                        int(SceneItemKind::Object), s.objectId);
     object->setFlags(object->flags() | Qt::ItemIsUserCheckable);
     object->setCheckState(0, s.objectVisible ? Qt::Checked : Qt::Unchecked);
+    if (s.hasFloor) {
+        auto* floor = add(objects, QString("%1 — shadow catcher").arg(s.floor.name),
+                          int(SceneItemKind::Floor), s.floor.id);
+        floor->setFlags(floor->flags() | Qt::ItemIsUserCheckable);
+        floor->setCheckState(0, s.floor.visible ? Qt::Checked : Qt::Unchecked);
+        floor->setToolTip(0, "Tick to show or hide it. Delete removes it.");
+    }
     objects->setExpanded(true);
 
     if (toSelect) {
@@ -291,7 +312,7 @@ void ScenePanel::addLight(SceneLight::Type type)
     if (!document || !document->activeScene)
         return;
     const auto& lights = document->activeScene->lights;
-    if (lights.size() >= 8)
+    if (lights.size() >= PresentationScene::MaxLights)
         return; // the spec's limit (§C3)
     SceneLight light;
     int n = 1;
@@ -307,6 +328,16 @@ void ScenePanel::addLight(SceneLight::Type type)
         light.name = "Point Light";
         light.position = {2, 2, -2};
         light.intensity = 15.0f;
+    }
+    else if (type == SceneLight::Type::Spot) {
+        light.name = "Spot Light";
+        light.position = {-3, 5, -3};
+        light.target = {0, 0, 0};
+        light.intensity = 60.0f;
+        // Spots are for shaping light: shadows on, if there's room.
+        light.shadow.enabled =
+            document->activeScene->shadowCasterCount() < PresentationScene::MaxShadowCasters;
+        light.shadow.resolution = 1024;
     }
     else {
         light.name = "Light";
@@ -329,6 +360,30 @@ void ScenePanel::deleteSelectedLight()
                        s.lights.end());
     });
     select(SceneItemKind::Environment);
+}
+
+void ScenePanel::addFloor()
+{
+    if (!document || !document->activeScene || document->activeScene->hasFloor)
+        return;
+    edit("Add Shadow Catcher", [](PresentationScene& s) {
+        s.hasFloor = true;
+        s.floor = SceneFloor();
+    });
+    select(SceneItemKind::Floor);
+}
+
+void ScenePanel::deleteSelected()
+{
+    auto* item = tree->currentItem();
+    if (!item)
+        return;
+    if (item->data(0, KindRole).toInt() == int(SceneItemKind::Floor)) {
+        edit("Delete Shadow Catcher", [](PresentationScene& s) { s.hasFloor = false; });
+        select(SceneItemKind::Object);
+        return;
+    }
+    deleteSelectedLight();
 }
 
 void ScenePanel::renameScene()
@@ -362,6 +417,10 @@ void ScenePanel::onItemChanged(QTreeWidgetItem* item)
         edit(on ? "Show Object" : "Hide Object",
              [&](PresentationScene& s) { s.objectVisible = on; });
     }
+    else if (kind == int(SceneItemKind::Floor)) {
+        edit(on ? "Show Shadow Catcher" : "Hide Shadow Catcher",
+             [&](PresentationScene& s) { s.floor.visible = on; });
+    }
 }
 
 void ScenePanel::showContextMenu(const QPoint& pos)
@@ -385,7 +444,7 @@ void ScenePanel::showContextMenu(const QPoint& pos)
                         ++n;
                     copy.id = QString("l%1").arg(n);
                     copy.name = l.name + " Copy";
-                    if (lights.size() < 8)
+                    if (lights.size() < PresentationScene::MaxLights)
                         edit("Duplicate Light",
                              [&](PresentationScene& s) { s.lights.append(copy); });
                     select(SceneItemKind::Light, copy.id);
@@ -394,11 +453,23 @@ void ScenePanel::showContextMenu(const QPoint& pos)
         });
         menu.addAction("Delete Light", this, &ScenePanel::deleteSelectedLight);
     }
+    else if (item && item->data(0, KindRole).toInt() == int(SceneItemKind::Floor)) {
+        tree->setCurrentItem(item);
+        menu.addAction("Delete Shadow Catcher", this, &ScenePanel::deleteSelected);
+    }
     else {
+        const bool room = document && document->activeScene &&
+                          document->activeScene->lights.size() < PresentationScene::MaxLights;
         menu.addAction("Add Directional Light", this,
-                       [this]() { addLight(SceneLight::Type::Directional); });
+                       [this]() { addLight(SceneLight::Type::Directional); })
+            ->setEnabled(room);
+        menu.addAction("Add Spot Light", this, [this]() { addLight(SceneLight::Type::Spot); })
+            ->setEnabled(room);
         menu.addAction("Add Point Light", this,
-                       [this]() { addLight(SceneLight::Type::Point); });
+                       [this]() { addLight(SceneLight::Type::Point); })
+            ->setEnabled(room);
+        if (document && document->activeScene && !document->activeScene->hasFloor)
+            menu.addAction("Add Shadow Catcher Floor", this, &ScenePanel::addFloor);
     }
     menu.exec(tree->viewport()->mapToGlobal(pos));
 }
@@ -408,7 +479,7 @@ bool ScenePanel::eventFilter(QObject* watched, QEvent* event)
     if (watched == tree && event->type() == QEvent::KeyPress) {
         auto* key = static_cast<QKeyEvent*>(event);
         if (key->key() == Qt::Key_Delete || key->key() == Qt::Key_Backspace) {
-            deleteSelectedLight();
+            deleteSelected();
             return true;
         }
     }

@@ -46,6 +46,9 @@ private:
     void addScene(const PresentationScene& from, const QString& name);
     void addLight(SceneLight::Type type);
     void deleteSelectedLight();
+    void addFloor();
+    // Deletes the selected light or floor.
+    void deleteSelected();
     void renameScene();
     void showContextMenu(const QPoint& pos);
     void onItemChanged(QTreeWidgetItem* item);

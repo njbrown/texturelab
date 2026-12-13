@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QSurfaceFormat>
+#include <glformat.h>
 #include <QThread>
 
 #include <cstdio>
@@ -113,10 +114,7 @@ int main(int argc, char* argv[])
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
 
-    QSurfaceFormat format;
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setVersion(3, 2);
-    QSurfaceFormat::setDefaultFormat(format);
+    QSurfaceFormat::setDefaultFormat(glformat::core32());
 
     QApplication a(argc, argv);
     a.setOrganizationName("texturelab");

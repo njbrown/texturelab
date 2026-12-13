@@ -100,6 +100,8 @@ target_link_libraries(tst_document PRIVATE texturelab_core)
 # Shader textures (spec Part B): interface, diagnostics, @texture nodes.
 texturelab_add_test(tst_shadertexture)
 target_link_libraries(tst_shadertexture PRIVATE texturelab_core)
+target_compile_definitions(tst_shadertexture PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
 texturelab_add_test(tst_dependencies)
@@ -125,6 +127,8 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS OpenGLWidgets Widgets)
 target_include_directories(tst_viewer3d PRIVATE ${CMAKE_SOURCE_DIR}/src/viewer3d)
 target_link_libraries(tst_viewer3d PRIVATE viewer3d
     Qt${QT_VERSION_MAJOR}::OpenGLWidgets Qt${QT_VERSION_MAJOR}::Widgets)
+target_compile_definitions(tst_viewer3d PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 set_tests_properties(tst_viewer3d PROPERTIES ENVIRONMENT "")
 
 # Editing layouts on a real (offscreen) ADS dock manager.

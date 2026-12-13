@@ -16,10 +16,13 @@ class TextureRenderer;
 namespace nodegraph {
 class NodeGraph;
 class Scene;
+class Node;
 typedef QSharedPointer<Scene> ScenePtr;
+typedef QSharedPointer<Node> NodePtr;
 
 } // namespace nodegraph
 class Library;
+enum class TextureChannel : int;
 
 class TextureProject;
 class TextureNode;
@@ -59,6 +62,11 @@ public:
     // Select a node (which shows it in the property panel) and centre the
     // view on it.
     void selectNode(const QString& nodeId);
+    // Right-click menus: on a node, and on empty space.
+    void showNodeMenu(const nodegraph::NodePtr& node, const QPoint& globalPos);
+    void showBackgroundMenu(const QPoint& globalPos);
+    // Centre the view on a node without changing the selection.
+    void centerOnNode(const QString& nodeId);
 
     // Brings the graph nodes using shader `shaderId`, in every texture's
     // scene, in line with their shader: ports, labels, the error badge.
@@ -69,7 +77,15 @@ public:
                        const QPointF& scenePos);
     // "Custom Shader": a new shader texture from the filter template and a
     // node using it.
-    void addCustomShader(const QPointF& scenePos);
+    void addCustomShader(const QPointF& scenePos,
+                         const QString& templateId = QStringLiteral("filter"));
+    // Convert to Custom Shader (spec §B3.5): the library node becomes a
+    // @texture node using a new shader texture holding its code. One undo
+    // step. Does nothing for nodes that can't be converted.
+    void convertToCustomShader(const QString& nodeId);
+    // Duplicate as new shader (spec §B4.1): copies the node's shader into a
+    // new shader texture and points only this node at it.
+    void duplicateAsNewShader(const QString& nodeId);
     // Where a node goes when it isn't placed by the mouse.
     QPointF viewCenter() const;
 
@@ -138,4 +154,10 @@ signals:
     // A @texture node was added; `isNew`: with a new shader texture.
     void shaderNodeAdded(const TextureProjectPtr& shader, const QString& nodeId,
                          bool isNew);
+    // From a node's context menu: "Edit Code", "Texture Channel",
+    // "Save Image..." and "Copy Image".
+    void editShaderRequested(const TextureNodePtr& node);
+    void textureChannelRequested(TextureChannel channel, const TextureNodePtr& node);
+    void saveImageRequested(const TextureNodePtr& node);
+    void copyImageRequested(const TextureNodePtr& node);
 };

@@ -3,6 +3,7 @@
 
 #include "DockManager.h"
 #include "document.h"
+#include "shaderpreview.h"
 #include "models.h"
 #include <QCloseEvent>
 #include <QMap>
@@ -106,6 +107,10 @@ protected:
     TextureProjectPtr sceneTexture() const;
     // Pushes the active scene into the 3D view.
     void applySceneToViewer();
+    // Viewport light editing (spec §C5.3).
+    void editSceneLight(const QString& id, const QString& text, const QString& mergeKey,
+                        const std::function<void(SceneLight&)>& change);
+    void placeSelectedLight(const QVector3D& point, const QVector3D& normal, bool above);
     // The Presentation layout's default arrangement (spec §C5.1).
     void arrangePresentationLayout();
     // The Shader layout's default arrangement (spec §B4.2): the Shader
@@ -212,8 +217,21 @@ private:
     ads::CDockWidget* shaderEditorDock = nullptr;
     // Shaders edited in this event, and whether their interface changed.
     QHash<TextureProjectPtr, bool> pendingShaderCompiles;
+    // Standalone preview (spec §B4.3): a shader no node in the edited graph
+    // uses renders through a hidden graph on its own renderer.
+    TextureRenderer* previewRenderer = nullptr;
+    shaderpreview::Preview shaderPreview;
+    TextureProjectPtr previewShader;
+    void showShaderPreview(const TextureProjectPtr& shader);
+    void clearShaderPreview();
+    // A renderer lost its context to a GPU reset after rendering `nodeId`.
+    void onGraphicsReset(const QString& nodeId);
     // The texture whose channels the 3D view has bound.
     TextureProjectPtr boundSceneTexture;
+    // The scene light behind each light the 3D view has (hidden ones are
+    // left out), and the one selected in the Scene panel.
+    QStringList viewLightIds;
+    QString selectedLightId;
     // After the saved layout was put back at startup.
     bool layoutsRestored = false;
 

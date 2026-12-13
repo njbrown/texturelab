@@ -1,6 +1,7 @@
 #include "shadereditorwidget.h"
 
 #include "codeeditor.h"
+#include "findbar.h"
 #include "glslhighlighter.h"
 #include "problemswidget.h"
 #include "shaderinterfacewidget.h"
@@ -8,9 +9,14 @@
 #include "shadertexture.h"
 #include "undo/documentcommands.h"
 #include "widgets/themedicon.h"
+#include "thememanager.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QTextBrowser>
+#include <QFrame>
+#include <QMessageBox>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -77,6 +83,21 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
             emit addToGraphRequested(current);
     });
     hl->addWidget(addButton);
+    templatesButton = headerButton(QString(), "Templates", "Start over from a template", header);
+    templatesButton->setPopupMode(QToolButton::InstantPopup);
+    auto* templatesMenu = new QMenu(templatesButton);
+    templatesMenu->setToolTipsVisible(true);
+    for (const auto& t : shadersource::templates()) {
+        const QString id = t.id;
+        auto* a = templatesMenu->addAction(t.name, this, [this, id]() { applyTemplate(id); });
+        a->setToolTip(t.description);
+    }
+    templatesMenu->addSeparator();
+    templatesMenu->addAction("From a Library Node: right-click it in the graph "
+                             "› Convert to Custom Shader")
+        ->setEnabled(false);
+    templatesButton->setMenu(templatesMenu);
+    hl->addWidget(templatesButton);
     autoButton = headerButton(QString(), "Auto", "Compile 400 ms after typing stops", header);
     autoButton->setCheckable(true);
     autoButton->setChecked(QSettings().value("shaderEditor/autoCompile", true).toBool());
@@ -92,6 +113,9 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
         editor->setFocus();
     });
     hl->addWidget(compileButton);
+    auto* helpButton = headerButton(QString(), "?", "What shader code can use", header);
+    connect(helpButton, &QToolButton::clicked, this, [this, helpButton]() { showApiHelp(helpButton); });
+    hl->addWidget(helpButton);
     layout->addWidget(header);
 
     hint = new QLabel("Changes apply everywhere this shader is used.", this);
@@ -134,6 +158,8 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     codeLayout->addWidget(declarations);
     editor = new CodeEditor(code);
     highlighter = new GlslHighlighter(editor->document());
+    findBar = new FindBar(editor, code);
+    codeLayout->addWidget(findBar);
     codeLayout->addWidget(editor, 1);
     problemsSection = new ProblemsWidget(splitter);
     splitter->addWidget(code);
@@ -166,6 +192,20 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     layout->addWidget(columns, 1);
     connect(problemsSection, &ProblemsWidget::lineActivated, this,
             &ShaderEditorWidget::goToLine);
+    // Picking an item in the Interface highlights where the code uses it.
+    connect(interfacePanel, &ShaderInterfaceWidget::itemSelected, this,
+            [this](const QString& itemId) {
+                QList<QPair<int, int>> ranges;
+                if (current && current->shader) {
+                    const QString code = editor->toPlainText();
+                    for (const auto& name :
+                         shadersource::codeNamesFor(current->shader->definition, itemId))
+                        ranges += shadersource::findIdentifier(code, name);
+                }
+                editor->setUsageRanges(ranges);
+                if (graph && !nodeId.isEmpty() && !itemId.isEmpty())
+                    emit probeRequested(graph, nodeId, itemId);
+            });
     connect(problemsSection, &ProblemsWidget::interfaceItemActivated, interfacePanel,
             &ShaderInterfaceWidget::selectItem);
     connect(problemsSection, &ProblemsWidget::expandedChanged, this,
@@ -187,6 +227,7 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
         debounce->start();
     });
     connect(editor, &CodeEditor::compileRequested, this, &ShaderEditorWidget::commit);
+    connect(editor, &CodeEditor::findRequested, findBar, &FindBar::open);
     connect(editor, &CodeEditor::focusLost, this, &ShaderEditorWidget::commit);
 
     clear();
@@ -261,6 +302,7 @@ void ShaderEditorWidget::clear()
     contextLabel->setText("Select a shader node, or add one with Add Custom Shader.");
     addButton->setVisible(false);
     compileButton->setEnabled(false);
+    templatesButton->setEnabled(false);
     declarationsToggle->setVisible(false);
     declarations->setVisible(false);
 }
@@ -281,6 +323,7 @@ void ShaderEditorWidget::showShader(const TextureProjectPtr& shader,
     nodeId = contextNode;
     editor->setReadOnly(false);
     compileButton->setEnabled(true);
+    templatesButton->setEnabled(true);
     declarationsToggle->setVisible(true);
     declarations->setVisible(declarationsToggle->isChecked());
     if (!sameShader) {
@@ -307,9 +350,9 @@ void ShaderEditorWidget::refreshHeader()
     if (graph && node)
         context = QStringLiteral("— editing in %1 › node '%2'").arg(graph->name, node->title);
     else if (graph)
-        context = QStringLiteral("— not used in %1").arg(graph->name);
+        context = QStringLiteral("— standalone preview, not used in %1").arg(graph->name);
     else
-        context = QStringLiteral("— no graph open");
+        context = QStringLiteral("— standalone preview");
     contextLabel->setText(context);
     addButton->setVisible(graph && !node);
 }
@@ -333,6 +376,25 @@ void ShaderEditorWidget::refreshDeclarations()
         declared << QStringLiteral("prop_") + p.name;
     }
     highlighter->setDeclaredNames(declared);
+
+    // Completion: this shader's names, the TextureLab API, then GLSL.
+    QList<CodeEditor::Completion> completions;
+    for (const auto& in : def.inputs) {
+        completions.append({in.name, QStringLiteral("sampler2D · input ") + in.displayLabel()});
+        completions.append({in.name + QStringLiteral("_connected"),
+                            QStringLiteral("bool · is something wired into ") + in.name});
+    }
+    for (const auto& p : def.params)
+        if (p.type != PropType::String && p.type != PropType::Unknown)
+            completions.append({QStringLiteral("prop_") + p.name,
+                                p.typeName() + QStringLiteral(" · parameter ") + p.displayLabel()});
+    completions.append({QStringLiteral("uv"), QStringLiteral("vec2 · this pixel, 0-1")});
+    for (const auto& e : shadersource::apiReference())
+        completions.append({e.name, e.signature});
+    for (const auto& w : highlighter->glslWords())
+        completions.append({w, QString()});
+    editor->setCompletions(completions);
+
     const QString summary = names.isEmpty() ? QStringLiteral("nothing declared yet")
                                             : names.join(QStringLiteral(" · "));
     declarationsToggle->setText(
@@ -392,6 +454,74 @@ void ShaderEditorWidget::fitProblems(bool expanded)
 void ShaderEditorWidget::goToLine(int line)
 {
     editor->goToLine(line);
+}
+
+void ShaderEditorWidget::applyTemplate(const QString& id)
+{
+    if (!current || !current->shader || !document || !stack)
+        return;
+    const auto t = shadersource::shaderTemplate(id);
+    commit();
+    const auto& data = *current->shader;
+    if (data.code == t.code && data.definition == t.definition)
+        return;
+    const auto answer = QMessageBox::question(
+        this, "Use Template",
+        QString("Replace the code and interface of \"%1\" with the %2 template?\n\n"
+                "Every node using this shader changes. You can undo this.")
+            .arg(current->name, t.name));
+    if (answer != QMessageBox::Yes)
+        return;
+    stack->beginMacro(QString("Use %1 Template").arg(t.name));
+    stack->push(new ShaderDefinitionCommand(document, current, data.definition, t.definition,
+                                            QString("Use %1 Template").arg(t.name)));
+    stack->push(new ShaderCodeCommand(document, current, current->shader->code, t.code));
+    stack->endMacro();
+    editor->setFocus();
+}
+
+void ShaderEditorWidget::showApiHelp(QWidget* anchor)
+{
+    auto* popup = new QFrame(this, Qt::Popup);
+    popup->setObjectName("ShaderApiHelp");
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+    auto* l = new QVBoxLayout(popup);
+    l->setContentsMargins(0, 0, 0, 0);
+    auto* browser = new QTextBrowser(popup);
+    browser->setObjectName("ShaderApiHelpText");
+    browser->setOpenLinks(false);
+    l->addWidget(browser);
+
+    const QString mono = ThemeManager::instance().theme().font("mono").family();
+    auto code = [&](const QString& text) {
+        return QStringLiteral("<code style=\"font-family:'%1'\">%2</code>")
+            .arg(mono, text.toHtmlEscaped());
+    };
+    QString html = QStringLiteral("<h3>Shader code</h3>"
+                                  "<p>Write %1 and return the output color. The code "
+                                  "is GLSL that runs on WebGL2 and desktop.</p>"
+                                  "<p>From the Interface panel: an input %2 is a "
+                                  "sampler2D, read with %3, and %4 says whether "
+                                  "anything is wired in. A parameter %5 is %6.</p>"
+                                  "<h3>TextureLab API</h3><table cellspacing=6>")
+                       .arg(code("vec4 process(vec2 uv)"), code("image"),
+                            code("texture(image, uv)"), code("image_connected"),
+                            code("scale"), code("prop_scale"));
+    for (const auto& e : shadersource::apiReference()) {
+        if (e.name == QLatin1String("process"))
+            continue;
+        html += QStringLiteral("<tr><td>%1</td><td>%2</td></tr>")
+                    .arg(code(e.signature), e.doc.toHtmlEscaped());
+    }
+    html += QStringLiteral("</table><p>Ctrl+Space completes names. Ctrl+F finds and "
+                           "replaces. Ctrl+Enter compiles. Ctrl+/ comments lines.</p>");
+    browser->setHtml(html);
+
+    popup->resize(780, 480);
+    QPoint pos = anchor->mapToGlobal(QPoint(anchor->width(), anchor->height()));
+    pos.rx() -= popup->width();
+    popup->move(pos);
+    popup->show();
 }
 
 void ShaderEditorWidget::focusCode()

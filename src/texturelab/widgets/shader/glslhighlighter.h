@@ -25,6 +25,16 @@ private:
     void applyTheme();
 
     QSet<QString> keywords, types, builtins, api, declared;
+
+public:
+    // GLSL keywords, types and built-in functions, for completion.
+    QStringList glslWords() const
+    {
+        QStringList all;
+        for (const auto* set : {&keywords, &types, &builtins})
+            all += QStringList(set->begin(), set->end());
+        return all;
+    }
     QTextCharFormat keywordFormat, typeFormat, builtinFormat, functionFormat,
         numberFormat, commentFormat, preprocessorFormat, declaredFormat;
 };

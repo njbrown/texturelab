@@ -1,0 +1,8 @@
+{
+    "version": 1,
+    "inputs": [],
+    "params": [{"id": "p_1", "name": "scale", "type": "float", "default": 4, "min": 1, "max": 16}],
+    "outputs": [{"id": "o_1", "name": "output", "kind": "color"}],
+    "clampOutput": false,
+    "includes": []
+}

@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "inputs": [
+        {"id": "i_1", "name": "uv", "kind": "color"},
+        {"id": "i_2", "name": "2fast", "kind": "color"},
+        {"id": "i_3", "name": "_hidden", "kind": "color"},
+        {"id": "i_4", "name": "gl_thing", "kind": "color"},
+        {"id": "i_5", "name": "tex", "kind": "normal"},
+        {"id": "i_5", "name": "tex", "kind": "color"},
+        {"id": "", "name": "a__b", "kind": "color"}
+    ],
+    "params": [
+        {"id": "p_1", "name": "size", "type": "float", "default": 5, "min": 0, "max": 1},
+        {"id": "p_2", "name": "size", "type": "int", "min": 10, "max": 2},
+        {"id": "p_3", "name": "style", "type": "enum", "options": []},
+        {"id": "p_4", "name": "thing", "type": "vector"}
+    ],
+    "outputs": [],
+    "clampOutput": true,
+    "includes": []
+}

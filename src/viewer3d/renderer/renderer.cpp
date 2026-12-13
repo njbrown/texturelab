@@ -67,6 +67,10 @@ void Renderer::init(QOpenGLFunctions* gl)
     shaderCache->addShaderFile("fullscreen.vert", ":assets/fullscreen.vert");
     shaderCache->addShaderFile("background.frag", ":assets/background.frag");
     shaderCache->addShaderFile("post.frag", ":assets/post.frag");
+    shaderCache->addShaderFile("shadows.glsl", ":assets/shadows.glsl");
+    shaderCache->addShaderFile("shadow.frag", ":assets/shadow.frag");
+    shaderCache->addShaderFile("catcher.frag", ":assets/catcher.frag");
+    shaderCache->addShaderFile("pick.frag", ":assets/pick.frag");
 
     // init ibls
     iblSampler = new IblSampler();
@@ -143,10 +147,7 @@ void Renderer::updateMaterial(Material* material)
     // flags << "HAS_EMISSIVE_MAP 1";
     flags << "MATERIAL_METALLICROUGHNESS 1"; // MR mode
 
-    if (!lights.isEmpty()) {
-        flags << "USE_PUNCTUAL 1";
-        flags << QString("LIGHT_COUNT %1").arg(lights.size());
-    }
+    flags << lightFlags();
 
     // blending
     flags << "ALPHAMODE_OPAQUE 0";
@@ -436,44 +437,18 @@ void Renderer::renderGltfMesh(Mesh* mesh, Material* material,
     shader->setUniformValue("u_EnvRotation", envRotationMatrix());
     shader->setUniformValue("u_EnvIntensity", envIntensity);
 
-    for (int i = 0; i < lights.size(); ++i) {
-        const ViewLight& light = lights[i];
-        const QString n = QString("u_Lights[%1].").arg(i);
-        auto set = [&](const char* field, const auto& value) {
-            shader->setUniformValue((n + field).toLatin1().constData(), value);
-        };
-        set("direction", light.direction.normalized());
-        // The shader's "unlimited" is a negative range.
-        set("range", light.range > 0.0f ? light.range : -1.0f);
-        set("color", light.color);
-        set("intensity", light.intensity);
-        set("position", light.position);
-        set("innerConeCos", 0.0f);
-        set("outerConeCos", 0.0f);
-        set("type", int(light.type));
-    }
+    setLightUniforms(shader);
 
-    // render mesh
+    drawMesh(mesh);
+}
+
+void Renderer::drawMesh(Mesh* mesh)
+{
     mesh->vao->bind();
     reassertAttribArrays(gl, mesh);
-    // tinygltf::Primitive primitive = mesh->primitive;
-    // tinygltf::Accessor indexAccessor = mesh->indexAccessor;
-
-    // glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbos.at(indexAccessor.bufferView));
     mesh->indexBuffer->bind();
-
-    // gl->glEnableVertexAttribArray((int)VertexUsage::Position);
-    // gl->glEnableVertexAttribArray((int)VertexUsage::Normal);
-    // gl->glEnableVertexAttribArray((int)VertexUsage::Tangent);
-    // gl->glEnableVertexAttribArray((int)VertexUsage::TexCoord0);
-
-    // glDrawElements(primitive.mode, indexAccessor.count,
-    //                indexAccessor.componentType,
-    //                BUFFER_OFFSET(indexAccessor.byteOffset));
-
-    glDrawElements(mesh->primitiveMode, mesh->numElements, mesh->indexType,
-                   BUFFER_OFFSET(mesh->indexByteOffset));
-
+    gl->glDrawElements(mesh->primitiveMode, mesh->numElements, mesh->indexType,
+                       BUFFER_OFFSET(mesh->indexByteOffset));
     mesh->vao->release();
 }
 
@@ -623,4 +598,432 @@ void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, boo
     gl->glDisable(GL_BLEND);
     gl->glDrawArrays(GL_TRIANGLES, 0, 3);
     program->release();
+}
+
+// ---------------------------------------------------------------------------
+// Lights and shadows (spec §C4)
+
+#ifndef GL_DEPTH_COMPONENT24
+#define GL_DEPTH_COMPONENT24 0x81A6
+#endif
+#ifndef GL_TEXTURE_COMPARE_MODE
+#define GL_TEXTURE_COMPARE_MODE 0x884C
+#endif
+#ifndef GL_TEXTURE_COMPARE_FUNC
+#define GL_TEXTURE_COMPARE_FUNC 0x884D
+#endif
+#ifndef GL_COMPARE_REF_TO_TEXTURE
+#define GL_COMPARE_REF_TO_TEXTURE 0x884E
+#endif
+
+int Renderer::countShadowCasters(const QList<ViewLight>& lights)
+{
+    int count = 0;
+    for (const ViewLight& light : lights)
+        if (light.castsShadow())
+            ++count;
+    return qMin(count, int(MaxShadowCasters));
+}
+
+void Renderer::setLights(const QList<ViewLight>& newLights)
+{
+    lights = newLights;
+    lightShadows.clear();
+    int next = 0;
+    for (const ViewLight& light : lights)
+        lightShadows << (light.castsShadow() && next < MaxShadowCasters ? next++ : -1);
+}
+
+QStringList Renderer::lightFlags() const
+{
+    QStringList flags;
+    if (lights.isEmpty())
+        return flags;
+    flags << "USE_PUNCTUAL 1";
+    flags << QString("LIGHT_COUNT %1").arg(lights.size());
+    const int shadows = countShadowCasters(lights);
+    if (shadows > 0)
+        flags << QString("SHADOW_COUNT %1").arg(shadows);
+    return flags;
+}
+
+void Renderer::setLightUniforms(QOpenGLShaderProgram* shader)
+{
+    for (int i = 0; i < lights.size(); ++i) {
+        const ViewLight& light = lights[i];
+        const QString n = QString("u_Lights[%1].").arg(i);
+        auto set = [&](const char* field, const auto& value) {
+            shader->setUniformValue((n + field).toLatin1().constData(), value);
+        };
+        set("direction", light.direction.normalized());
+        // The shader's "unlimited" is a negative range.
+        set("range", light.range > 0.0f ? light.range : -1.0f);
+        set("color", light.color);
+        set("intensity", light.intensity);
+        set("position", light.position);
+        const float outer = qBound(1.0f, light.outerAngle, 89.0f);
+        const float inner = qBound(0.0f, light.innerAngle, outer - 0.5f);
+        set("innerConeCos", float(std::cos(qDegreesToRadians(inner))));
+        set("outerConeCos", float(std::cos(qDegreesToRadians(outer))));
+        set("type", int(light.type));
+        const int shadow = i < lightShadows.size() ? lightShadows[i] : -1;
+        set("shadow", shadow < shadowMaps.size() ? shadow : -1);
+    }
+
+    const int count = countShadowCasters(lights);
+    for (int k = 0; k < count && k < shadowMaps.size(); ++k) {
+        const ShadowMap& map = shadowMaps[k];
+        shader->setUniformValue(QString("u_ShadowMap%1").arg(k).toLatin1().constData(),
+                                ShadowUnit + k);
+        gl->glActiveTexture(GL_TEXTURE0 + ShadowUnit + k);
+        gl->glBindTexture(GL_TEXTURE_2D, map.texture);
+        shader->setUniformValue(QString("u_ShadowMatrix[%1]").arg(k).toLatin1().constData(),
+                                map.matrix);
+        shader->setUniformValue(QString("u_ShadowParams[%1]").arg(k).toLatin1().constData(),
+                                map.params);
+        shader->setUniformValue(
+            QString("u_ShadowPerspective[%1]").arg(k).toLatin1().constData(), map.perspective);
+    }
+    gl->glActiveTexture(GL_TEXTURE0);
+}
+
+static QStringList meshFlags()
+{
+    return {"HAS_NORMAL_VEC3 1", "HAS_TEXCOORD_0_VEC2 1", "HAS_TANGENT_VEC4 1"};
+}
+
+static void bindMeshAttributes(QOpenGLShaderProgram* shader)
+{
+    shader->bindAttributeLocation("a_position", (int)VertexUsage::Position);
+    shader->bindAttributeLocation("a_normal", (int)VertexUsage::Normal);
+    shader->bindAttributeLocation("a_tangent", (int)VertexUsage::Tangent);
+    shader->bindAttributeLocation("a_texcoord_0", (int)VertexUsage::TexCoord0);
+}
+
+QOpenGLShaderProgram* Renderer::meshProgram(std::map<bool, QOpenGLShaderProgram*>& cache,
+                                           bool displaced, const QString& frag)
+{
+    auto& program = cache[displaced];
+    if (program)
+        return program;
+    QStringList flags = meshFlags();
+    if (displaced)
+        flags << "HAS_HEIGHT_MAP 1";
+    program = new QOpenGLShaderProgram();
+    program->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                                     shaderCache->generateShaderSource("primitive.vert", flags));
+    program->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                                     shaderCache->generateShaderSource(frag, flags));
+    bindMeshAttributes(program);
+    if (!program->link())
+        qWarning() << "viewer3d: program link failed:" << frag << program->log();
+    return program;
+}
+
+QOpenGLShaderProgram* Renderer::depthProgram(bool displaced)
+{
+    return meshProgram(depthPrograms, displaced, "shadow.frag");
+}
+
+void Renderer::releaseShadowMaps()
+{
+    auto* extra = QOpenGLContext::currentContext()->extraFunctions();
+    for (ShadowMap& map : shadowMaps) {
+        extra->glDeleteFramebuffers(1, &map.fbo);
+        gl->glDeleteTextures(1, &map.texture);
+    }
+    shadowMaps.clear();
+}
+
+// A shadow map's matrices: the light's view and projection, fitted around
+// the caster's bounding sphere, with the depth range stretched to reach the
+// floor so it can receive.
+static bool fitShadow(const ViewLight& light, const QVector3D& center, float radius,
+                      const ViewFloor& floor, QMatrix4x4& view, QMatrix4x4& proj,
+                      float& texelScale, int resolution)
+{
+    const QVector3D dir = light.direction.lengthSquared() > 0 ? light.direction.normalized()
+                                                              : QVector3D(0, -1, 0);
+    const QVector3D up = std::abs(dir.y()) > 0.99f ? QVector3D(0, 0, 1) : QVector3D(0, 1, 0);
+
+    QVector3D eye;
+    if (light.type == ViewLight::Type::Directional)
+        eye = center - dir * radius * 4.0f;
+    else
+        eye = light.position;
+    view.setToIdentity();
+    view.lookAt(eye, eye + dir, up);
+
+    // Depth range: the caster's sphere and the floor's corners, as seen
+    // along the light (distance in front of the eye).
+    float nearest = -(view.map(center).z()) - radius;
+    float farthest = -(view.map(center).z()) + radius;
+    if (floor.enabled) {
+        const float h = floor.size * 0.5f;
+        for (float x : {-h, h})
+            for (float z : {-h, h}) {
+                const float d = -view.map(QVector3D(x, floor.height, z)).z();
+                nearest = qMin(nearest, d);
+                farthest = qMax(farthest, d);
+            }
+    }
+    if (farthest <= 0.0f)
+        return false; // everything is behind the light
+
+    proj.setToIdentity();
+    if (light.type == ViewLight::Type::Directional) {
+        const float margin = radius * 0.02f;
+        proj.ortho(-radius, radius, -radius, radius, nearest - margin, farthest + margin);
+        texelScale = 2.0f * radius / resolution;
+    }
+    else {
+        const float outer = qBound(1.0f, light.outerAngle, 89.0f);
+        // A little wider than the cone, so the filter has texels at its edge.
+        const float fov = qMin(170.0f, outer * 2.0f + 4.0f);
+        // Near as far out as it can be (depth precision), but never past
+        // the caster.
+        const float nearPlane = qMax(0.05f, nearest * 0.9f);
+        proj.perspective(fov, 1.0f, nearPlane, farthest * 1.02f + 0.01f);
+        texelScale = 2.0f * std::tan(qDegreesToRadians(fov * 0.5f)) / resolution;
+    }
+    return true;
+}
+
+void Renderer::renderShadowMaps(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix,
+                                const QVector3D& center, float radius, bool casterVisible,
+                                const ViewFloor& floor)
+{
+    auto* extra = QOpenGLContext::currentContext()->extraFunctions();
+    const int count = countShadowCasters(lights);
+
+    // One map per casting light; rebuild a target only when its size changes.
+    while (shadowMaps.size() > count) {
+        ShadowMap map = shadowMaps.takeLast();
+        extra->glDeleteFramebuffers(1, &map.fbo);
+        gl->glDeleteTextures(1, &map.texture);
+    }
+    while (shadowMaps.size() < count)
+        shadowMaps << ShadowMap();
+
+    int slot = 0;
+    for (int i = 0; i < lights.size() && slot < count; ++i) {
+        if (lightShadows.value(i, -1) != slot)
+            continue;
+        const ViewLight& light = lights[i];
+        ShadowMap& map = shadowMaps[slot++];
+        const int size = qBound(256, light.shadow.resolution, 2048);
+        if (map.size != size) {
+            if (map.fbo) {
+                extra->glDeleteFramebuffers(1, &map.fbo);
+                gl->glDeleteTextures(1, &map.texture);
+            }
+            gl->glGenTextures(1, &map.texture);
+            gl->glBindTexture(GL_TEXTURE_2D, map.texture);
+            gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0,
+                             GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+            // Linear plus comparison: each lookup is a 2x2 PCF already.
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+            gl->glBindTexture(GL_TEXTURE_2D, 0);
+
+            extra->glGenFramebuffers(1, &map.fbo);
+            extra->glBindFramebuffer(GL_FRAMEBUFFER, map.fbo);
+            extra->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                          map.texture, 0);
+            const GLenum none = GL_NONE;
+            extra->glDrawBuffers(1, &none);
+            extra->glReadBuffer(GL_NONE);
+            if (extra->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                qWarning() << "viewer3d: shadow map target incomplete";
+            map.size = size;
+        }
+
+        QMatrix4x4 view, proj;
+        float texelScale = 0.0f;
+        const bool inFront = fitShadow(light, center, radius, floor, view, proj, texelScale, size);
+        QMatrix4x4 bias;
+        bias.translate(0.5f, 0.5f, 0.5f);
+        bias.scale(0.5f);
+        map.matrix = bias * proj * view;
+        map.params = QVector4D(qMax(0.0f, light.shadow.softness), 1.0f / size,
+                               qMax(0.0f, light.shadow.bias), texelScale);
+        map.perspective = light.type == ViewLight::Type::Directional ? 0.0f : 1.0f;
+
+        extra->glBindFramebuffer(GL_FRAMEBUFFER, map.fbo);
+        gl->glViewport(0, 0, size, size);
+        gl->glDepthMask(GL_TRUE);
+        gl->glClearDepthf(1.0f);
+        gl->glClear(GL_DEPTH_BUFFER_BIT);
+        if (!casterVisible || !inFront || !mesh)
+            continue;
+
+        const bool displaced = material && material->heightMapId != 0;
+        auto* program = depthProgram(displaced);
+        program->bind();
+        program->setUniformValue("u_ViewProjectionMatrix", proj * view);
+        program->setUniformValue("u_ModelMatrix", worldMatrix);
+        program->setUniformValue("u_NormalMatrix", worldMatrix.inverted().transposed());
+        if (displaced) {
+            program->setUniformValue("u_HeightSampler", 4);
+            program->setUniformValue("u_HeightScale", material->heightScale);
+            gl->glActiveTexture(GL_TEXTURE4);
+            gl->glBindTexture(GL_TEXTURE_2D, material->heightMapId);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            gl->glActiveTexture(GL_TEXTURE0);
+        }
+
+        // Both faces cast (planes are open); the offset and the receiver's
+        // bias keep surfaces from shadowing themselves.
+        gl->glEnable(GL_DEPTH_TEST);
+        gl->glDepthFunc(GL_LESS);
+        gl->glDisable(GL_CULL_FACE);
+        gl->glDisable(GL_BLEND);
+        gl->glEnable(GL_POLYGON_OFFSET_FILL);
+        gl->glPolygonOffset(1.5f, 2.0f);
+        drawMesh(mesh);
+        gl->glDisable(GL_POLYGON_OFFSET_FILL);
+        program->release();
+    }
+    extra->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Renderer::renderCatcher(Mesh* plane, const ViewFloor& floor, const QMatrix4x4& viewMatrix,
+                             const QMatrix4x4& projMatrix)
+{
+    if (!plane || !floor.enabled || floor.opacity <= 0.0f)
+        return;
+    const QStringList flags = meshFlags() + lightFlags();
+    const QString key = flags.join('|');
+    auto& program = catcherPrograms[key];
+    if (!program) {
+        program = new QOpenGLShaderProgram();
+        program->addShaderFromSourceCode(
+            QOpenGLShader::Vertex, shaderCache->generateShaderSource("primitive.vert", flags));
+        program->addShaderFromSourceCode(
+            QOpenGLShader::Fragment, shaderCache->generateShaderSource("catcher.frag", flags));
+        bindMeshAttributes(program);
+        if (!program->link())
+            qWarning() << "viewer3d: catcher program link failed:" << program->log();
+    }
+
+    QMatrix4x4 world;
+    world.translate(0.0f, floor.height, 0.0f);
+    world.scale(floor.size, 1.0f, floor.size);
+
+    program->bind();
+    program->setUniformValue("u_ViewProjectionMatrix", projMatrix * viewMatrix);
+    program->setUniformValue("u_ModelMatrix", world);
+    program->setUniformValue("u_NormalMatrix", world.inverted().transposed());
+    program->setUniformValue("u_LambertianEnvSampler", 8);
+    gl->glActiveTexture(GL_TEXTURE0 + 8);
+    gl->glBindTexture(GL_TEXTURE_CUBE_MAP, iblSampler->lambertianTextureID);
+    program->setUniformValue("u_EnvRotation", envRotationMatrix());
+    program->setUniformValue("u_EnvIntensity", envIntensity);
+    program->setUniformValue("u_Opacity", qBound(0.0f, floor.opacity, 1.0f));
+    setLightUniforms(program);
+
+    // Darken what's behind, and add coverage to alpha (premultiplied).
+    gl->glEnable(GL_DEPTH_TEST);
+    gl->glDepthMask(GL_FALSE);
+    gl->glDisable(GL_CULL_FACE);
+    gl->glEnable(GL_BLEND);
+    QOpenGLContext::currentContext()->extraFunctions()->glBlendFuncSeparate(
+        GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    drawMesh(plane);
+    gl->glDisable(GL_BLEND);
+    gl->glDepthMask(GL_TRUE);
+    program->release();
+}
+
+Renderer::PickHit Renderer::pick(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix,
+                                 bool meshVisible, Mesh* plane, const ViewFloor& floor,
+                                 const QMatrix4x4& viewProj, const QSize& size,
+                                 const QPoint& pixel)
+{
+    PickHit hit;
+    if (size.isEmpty())
+        return hit;
+    auto* extra = QOpenGLContext::currentContext()->extraFunctions();
+
+    // A 1 x 1 target, with the projection zoomed onto the pixel: the clip
+    // space is scaled about the pixel's centre so it fills the viewport.
+    const float cx = (pixel.x() + 0.5f) / size.width() * 2.0f - 1.0f;
+    const float cy = 1.0f - (pixel.y() + 0.5f) / size.height() * 2.0f;
+    const QMatrix4x4 zoom(size.width(), 0, 0, -size.width() * cx, //
+                          0, size.height(), 0, -size.height() * cy, //
+                          0, 0, 1, 0, //
+                          0, 0, 0, 1);
+    const QMatrix4x4 pickViewProj = zoom * viewProj;
+
+    GLuint fbo = 0, color = 0, depth = 0;
+    gl->glGenTextures(1, &color);
+    gl->glBindTexture(GL_TEXTURE_2D, color);
+    gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 1, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl->glGenRenderbuffers(1, &depth);
+    gl->glBindRenderbuffer(GL_RENDERBUFFER, depth);
+    gl->glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, 1, 1);
+    extra->glGenFramebuffers(1, &fbo);
+    extra->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    extra->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    extra->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+
+    gl->glViewport(0, 0, 1, 1);
+    gl->glEnable(GL_DEPTH_TEST);
+    gl->glDepthFunc(GL_LESS);
+    gl->glDepthMask(GL_TRUE);
+    gl->glDisable(GL_CULL_FACE);
+    gl->glDisable(GL_BLEND);
+
+    float values[2][4] = {};
+    for (int mode = 0; mode < 2; ++mode) {
+        gl->glClearColor(0, 0, 0, 0);
+        gl->glClearDepthf(1.0f);
+        gl->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        auto draw = [&](Mesh* m, const QMatrix4x4& world, bool displaced, float id) {
+            auto* program = meshProgram(pickPrograms, displaced, "pick.frag");
+            program->bind();
+            program->setUniformValue("u_ViewProjectionMatrix", pickViewProj);
+            program->setUniformValue("u_ModelMatrix", world);
+            program->setUniformValue("u_NormalMatrix", world.inverted().transposed());
+            program->setUniformValue("u_ObjectId", id);
+            program->setUniformValue("u_Mode", mode);
+            if (displaced) {
+                program->setUniformValue("u_HeightSampler", 4);
+                program->setUniformValue("u_HeightScale", material->heightScale);
+                gl->glActiveTexture(GL_TEXTURE4);
+                gl->glBindTexture(GL_TEXTURE_2D, material->heightMapId);
+                gl->glActiveTexture(GL_TEXTURE0);
+            }
+            drawMesh(m);
+            program->release();
+        };
+        if (mesh && meshVisible)
+            draw(mesh, worldMatrix, material && material->heightMapId != 0, 1.0f);
+        if (plane && floor.enabled) {
+            QMatrix4x4 world;
+            world.translate(0.0f, floor.height, 0.0f);
+            world.scale(floor.size, 1.0f, floor.size);
+            draw(plane, world, false, 2.0f);
+        }
+        gl->glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, values[mode]);
+    }
+
+    extra->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    extra->glDeleteFramebuffers(1, &fbo);
+    gl->glDeleteRenderbuffers(1, &depth);
+    gl->glDeleteTextures(1, &color);
+
+    hit.object = qRound(values[0][3]);
+    if (hit.object != 0) {
+        hit.position = QVector3D(values[0][0], values[0][1], values[0][2]);
+        hit.normal = QVector3D(values[1][0], values[1][1], values[1][2]).normalized();
+    }
+    return hit;
 }

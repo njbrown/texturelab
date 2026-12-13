@@ -2,19 +2,7 @@
 // compilation with KHR_parallel_shader_compile when available.
 
 import type { TextureNode } from "../node.js";
-import type { PropType } from "../props.js";
 import { curveLib, fragmentPreamble, gradientLib, randomLib, standardVertexSource } from "./shaderlib.js";
-
-const PROP_UNIFORM_TYPES: Partial<Record<PropType, string>> = {
-    int: "int",
-    float: "float",
-    bool: "bool",
-    enum: "int",
-    color: "vec4",
-    gradient: "Gradient",
-    image: "sampler2D",
-    curve: "Curve",
-};
 
 export interface AssembledShader {
     source: string;
@@ -23,18 +11,10 @@ export interface AssembledShader {
 }
 
 export function assembleFragmentShader(node: TextureNode): AssembledShader {
-    let decls = "";
-    for (const input of node.inputs) {
-        decls += `uniform sampler2D ${input};\n`;
-        decls += `uniform bool ${input}_connected;\n`;
-    }
-    for (const prop of node.props.values()) {
-        const type = PROP_UNIFORM_TYPES[prop.type];
-        if (type) decls += `uniform ${type} prop_${prop.name};\n`;
-    }
-    decls += "\n";
-
-    const prefix = fragmentPreamble + randomLib + gradientLib + curveLib + decls;
+    const preamble = node.clampOutput
+        ? fragmentPreamble
+        : fragmentPreamble.replace("fragColor = clamp(result, 0.0, 1.0);", "fragColor = result;");
+    const prefix = preamble + randomLib + gradientLib + curveLib + node.uniformDeclarations() + "\n";
     return {
         source: prefix + node.shaderSource,
         prefixLines: prefix.split("\n").length - 1,

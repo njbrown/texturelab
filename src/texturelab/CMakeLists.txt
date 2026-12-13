@@ -182,6 +182,10 @@ set(CORE_SOURCES
     ./scene.cpp
     ./shadertexture.h
     ./shadertexture.cpp
+    ./shaderconvert.h
+    ./shaderconvert.cpp
+    ./shaderpreview.h
+    ./shaderpreview.cpp
     ./shaderinstancenode.h
     ./shaderinstancenode.cpp
     ./exportnames.h
@@ -231,6 +235,8 @@ set(PROJECT_SOURCES
         ./graphnodes.cpp
         ./widgets/shader/codeeditor.h
         ./widgets/shader/codeeditor.cpp
+        ./widgets/shader/findbar.h
+        ./widgets/shader/findbar.cpp
         ./widgets/shader/glslhighlighter.h
         ./widgets/shader/glslhighlighter.cpp
         ./widgets/shader/shadereditorwidget.h
@@ -296,6 +302,8 @@ set(PROJECT_SOURCES
         ./undo/addnodecommand.cpp
         ./undo/deleteitemscommand.h
         ./undo/deleteitemscommand.cpp
+        ./undo/convertshadercommand.h
+        ./undo/convertshadercommand.cpp
         ./undo/addconnectioncommand.h
         ./undo/addconnectioncommand.cpp
         ./undo/removeconnectioncommand.h

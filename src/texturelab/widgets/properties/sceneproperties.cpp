@@ -289,9 +289,29 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
         addString("Name", light->name, [=](PresentationScene& x, const QString& v) {
             with(x, [&](SceneLight& l) { l.name = v; });
         });
-        addEnum("Type", {"Directional", "Point"}, int(light->type),
+        addEnum("Type", {"Directional", "Point", "Spot"}, int(light->type),
                 [=](PresentationScene& x, int i) {
-                    with(x, [&](SceneLight& l) { l.type = SceneLight::Type(i); });
+                    with(x, [&](SceneLight& l) {
+                        const auto type = SceneLight::Type(i);
+                        // Keep it lighting the object from the same side.
+                        if (l.type == SceneLight::Type::Directional &&
+                            type != SceneLight::Type::Directional) {
+                            l.position = -l.aimDirection() * 6.0f;
+                            l.target = QVector3D();
+                            if (l.intensity < 5.0f)
+                                l.intensity = 40.0f;
+                        }
+                        else if (l.type != SceneLight::Type::Directional &&
+                                 type == SceneLight::Type::Directional) {
+                            l.direction = (l.target - l.position).normalized();
+                            if (l.type == SceneLight::Type::Point || l.direction.isNull())
+                                l.direction = (-l.position).normalized();
+                            if (l.direction.isNull())
+                                l.direction = QVector3D(0, -1, 0);
+                            l.intensity = qMin(l.intensity, 3.0f);
+                        }
+                        l.type = type;
+                    });
                 }, true);
         addBool("Visible", light->visible, [=](PresentationScene& x, bool v) {
             with(x, [&](SceneLight& l) { l.visible = v; });
@@ -327,7 +347,67 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
                          with(x, [&](SceneLight& l) { l.range = v; });
                      });
         }
-        Q_UNUSED(lightIndex);
+        if (light->type == SceneLight::Type::Spot) {
+            const char* axes[] = {"X", "Y", "Z"};
+            for (int axis = 0; axis < 3; ++axis)
+                addFloat(QString("Target %1").arg(axes[axis]), light->target[axis], -20, 20, 0.1,
+                         QString("light.target%1.").arg(axis) + id,
+                         [=](PresentationScene& x, float v) {
+                             with(x, [&](SceneLight& l) { l.target[axis] = v; });
+                         });
+            addFloat("Cone Angle", light->outerAngle, 1, 89, 0.5, "light.outer." + id,
+                     [=](PresentationScene& x, float v) {
+                         with(x, [&](SceneLight& l) {
+                             l.outerAngle = v;
+                             l.innerAngle = qMin(l.innerAngle, v);
+                         });
+                     });
+            addFloat("Inner Angle", light->innerAngle, 0, 89, 0.5, "light.inner." + id,
+                     [=](PresentationScene& x, float v) {
+                         with(x, [&](SceneLight& l) { l.innerAngle = qMin(v, l.outerAngle); });
+                     });
+        }
+
+        // Shadows (spec §C4): directional and spot. At most four lights
+        // cast; past that the toggle explains why it does nothing.
+        if (light->type == SceneLight::Type::Point) {
+            auto* note = new QLabel("Point lights don't cast shadows yet.");
+            note->setWordWrap(true);
+            note->setEnabled(false);
+            layout->addWidget(note);
+        }
+        else {
+            title("Shadow");
+            addBool("Cast Shadows", light->shadow.enabled, [=](PresentationScene& x, bool v) {
+                with(x, [&](SceneLight& l) { l.shadow.enabled = v; });
+            }, true);
+            int casterRank = 0;
+            for (int i = 0; i < lightIndex; ++i)
+                casterRank += s.lights[i].visible && s.lights[i].castsShadow();
+            if (light->shadow.enabled && casterRank >= PresentationScene::MaxShadowCasters) {
+                auto* note = new QLabel(QString("Only the first %1 lights cast shadows.")
+                                            .arg(PresentationScene::MaxShadowCasters));
+                note->setWordWrap(true);
+                note->setEnabled(false);
+                layout->addWidget(note);
+            }
+            if (light->shadow.enabled) {
+                const QList<int> sizes{256, 512, 1024, 2048};
+                addEnum("Resolution", {"256", "512", "1024", "2048"},
+                        qMax(0, sizes.indexOf(light->shadow.resolution)),
+                        [=](PresentationScene& x, int i) {
+                            with(x, [&](SceneLight& l) { l.shadow.resolution = sizes.value(i, 2048); });
+                        });
+                addFloat("Softness", light->shadow.softness, 0, 8, 0.1, "light.softness." + id,
+                         [=](PresentationScene& x, float v) {
+                             with(x, [&](SceneLight& l) { l.shadow.softness = v; });
+                         });
+                addFloat("Bias", light->shadow.bias * 1000.0f, 0, 10, 0.05, "light.bias." + id,
+                         [=](PresentationScene& x, float v) {
+                             with(x, [&](SceneLight& l) { l.shadow.bias = v / 1000.0f; });
+                         });
+            }
+        }
         break;
     }
     case SceneItemKind::Object: {
@@ -359,6 +439,33 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
                  [](PresentationScene& x, float v) { x.heightScale = v; });
         addBool("Visible", s.objectVisible,
                 [](PresentationScene& x, bool v) { x.objectVisible = v; });
+        break;
+    }
+    case SceneItemKind::Floor: {
+        if (!s.hasFloor)
+            break;
+        title("Shadow Catcher");
+        auto* note = new QLabel("Invisible, but shows the shadows that fall on it. On a "
+                                "transparent background they become alpha.");
+        note->setWordWrap(true);
+        note->setEnabled(false);
+        layout->addWidget(note);
+        addString("Name", s.floor.name,
+                  [](PresentationScene& x, const QString& v) { x.floor.name = v; });
+        addBool("Snap Under Object", s.floor.snapToObject, [](PresentationScene& x, bool v) {
+            // Unsnapping keeps it where it is.
+            x.floor.height = x.floorHeight();
+            x.floor.snapToObject = v;
+        }, true);
+        if (!s.floor.snapToObject)
+            addFloat("Height", s.floor.height, -20, 20, 0.05, "floor.height",
+                     [](PresentationScene& x, float v) { x.floor.height = v; });
+        addFloat("Size", s.floor.size, 1, 100, 0.5, "floor.size",
+                 [](PresentationScene& x, float v) { x.floor.size = v; });
+        addFloat("Shadow Opacity", s.floor.opacity, 0, 1, 0.01, "floor.opacity",
+                 [](PresentationScene& x, float v) { x.floor.opacity = v; });
+        addBool("Visible", s.floor.visible,
+                [](PresentationScene& x, bool v) { x.floor.visible = v; });
         break;
     }
     }

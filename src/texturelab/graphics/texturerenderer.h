@@ -131,6 +131,9 @@ public:
     // Every node rendered with its current inputs and props, and nothing in
     // flight: what's in the textures is what the graph describes.
     bool isRenderComplete() const;
+    // The GPU was reset (graphicsReset() was emitted): nothing renders
+    // anymore, but nothing crashes either.
+    bool isGraphicsLost() const { return graphicsLost; }
     void testRendering();
 
     // False when the node's texture could not be allocated.
@@ -183,6 +186,10 @@ public:
     QList<TextureProjectPtr> textures;
     QOffscreenSurface* surface;
     QOpenGLContext* ctx;
+    // glGetGraphicsResetStatus, when the driver has GL_ARB_robustness.
+    GLenum(QOPENGLF_APIENTRYP resetStatus)() = nullptr;
+    bool graphicsLost = false;
+    bool checkGraphicsReset(const QString& nodeId);
 
 private:
     // Retreat to lastGoodResolution after a failed allocation batch — or, when
@@ -206,6 +213,10 @@ signals:
     void thumbnailGenerated(const QString& nodeId, GLuint texId,
                             const QPixmap& pixmap);
     void renderProgress(int clean, int total);
+    // The context was lost to a GPU reset (spec §B6) after rendering
+    // `nodeId`, the prime suspect. Rendering stops; the views keep what
+    // they last showed.
+    void graphicsReset(const QString& nodeId);
 
     // The project could not be allocated at `requested`; it has been rolled
     // back to `fallback` and is rendering normally again. GraphWidget uses this

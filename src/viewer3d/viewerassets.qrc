@@ -19,5 +19,9 @@
     <file>assets/tonemapping.glsl</file>
     <file>assets/background.frag</file>
     <file>assets/post.frag</file>
+    <file>assets/shadows.glsl</file>
+    <file>assets/shadow.frag</file>
+    <file>assets/catcher.frag</file>
+    <file>assets/pick.frag</file>
     </qresource>
 </RCC>

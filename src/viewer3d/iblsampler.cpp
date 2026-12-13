@@ -523,7 +523,7 @@ void IblSampler::sampleLut(int distribution, int targetTextureId,
 
     shader->setUniformValue("u_roughness", 0.0f);
     shader->setUniformValue("u_sampleCount", 512);
-    shader->setUniformValue("u_width", 0.0f);
+    shader->setUniformValue("u_width", 0);
     shader->setUniformValue("u_lodBias", 0.0f);
     shader->setUniformValue("u_distribution", distribution);
     shader->setUniformValue("u_currentFace", 0);

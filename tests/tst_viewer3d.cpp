@@ -1,7 +1,10 @@
 // The 3D view's offscreen pipeline (spec §C4/§C5.4): captures are
 // deterministic, backgrounds composite as picked, and alpha is right on a
 // transparent background.
+#include <glformat.h>
 #include <QApplication>
+#include <QDir>
+#include <QOpenGLTexture>
 #include <QSurfaceFormat>
 #include <QtTest>
 
@@ -17,6 +20,78 @@ class TestViewer3D : public QObject {
     {
         viewer->setViewSettings(settings);
         return viewer->renderImage(size, supersampling, opaque);
+    }
+
+    // A key light from the upper left, casting a shadow.
+    static ViewLight sun(float softness = 1.5f)
+    {
+        ViewLight light;
+        light.type = ViewLight::Type::Directional;
+        light.direction = QVector3D(0.5f, -1.0f, 0.35f).normalized();
+        light.intensity = 3.0f;
+        light.shadow.enabled = true;
+        light.shadow.resolution = 1024;
+        light.shadow.softness = softness;
+        return light;
+    }
+
+    static ViewFloor floorUnder(float height)
+    {
+        ViewFloor floor;
+        floor.enabled = true;
+        floor.height = height;
+        floor.size = 12.0f;
+        return floor;
+    }
+
+    // Puts the scene back as the other tests expect it.
+    void resetScene()
+    {
+        viewer->setLights({});
+        viewer->setFloor(ViewFloor());
+        viewer->setModel("sphere");
+        viewer->clearHeightTexture();
+        viewer->setCamera(Viewer3D::Camera());
+    }
+
+    // Compares a capture with tests/fixtures/shadows/<name>.png, allowing
+    // for GPUs filtering a little differently (spec §C5.4: "shadow fixtures
+    // match reference images"). TEXTURELAB_UPDATE_FIXTURES=1 rewrites them.
+    void compareWithReference(const QImage& image, const QString& name)
+    {
+        const QString dir = QStringLiteral(TEXTURELAB_FIXTURES_DIR "/shadows");
+        const QString path = dir + "/" + name + ".png";
+        if (qEnvironmentVariableIntValue("TEXTURELAB_UPDATE_FIXTURES")) {
+            QDir().mkpath(dir);
+            QVERIFY(image.save(path));
+            return;
+        }
+        const QImage reference = QImage(path).convertToFormat(QImage::Format_RGBA8888);
+        QVERIFY2(!reference.isNull(), qPrintable("missing reference " + path));
+        QCOMPARE(image.size(), reference.size());
+
+        int off = 0;
+        double total = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor a = image.pixelColor(x, y);
+                const QColor b = reference.pixelColor(x, y);
+                const int d = qMax(qMax(qAbs(a.red() - b.red()), qAbs(a.green() - b.green())),
+                                   qMax(qAbs(a.blue() - b.blue()), qAbs(a.alpha() - b.alpha())));
+                total += d;
+                off += d > 24;
+            }
+        const int pixels = image.width() * image.height();
+        const double mean = total / pixels;
+        if (off > pixels / 50 || mean > 3.0) {
+            image.save(QDir::temp().filePath(name + ".actual.png"));
+            QFAIL(qPrintable(QString("%1 differs from its reference: %2 pixels off, mean %3 "
+                                     "(saved %4)")
+                                 .arg(name)
+                                 .arg(off)
+                                 .arg(mean)
+                                 .arg(QDir::temp().filePath(name + ".actual.png"))));
+        }
     }
 
 private slots:
@@ -109,16 +184,209 @@ private slots:
         const QPoint p(size.width() / 2, size.height() / 2);
         QVERIFY(brighter.pixelColor(p).lightness() > normal.pixelColor(p).lightness());
     }
+
+    // Shadows (spec §C4) and the shadow catcher (§C3).
+
+    void catcherShowsTheShadowAsAlpha()
+    {
+        // The same view with and without the shadow: on a transparent
+        // background, what the shadow adds is black, with alpha.
+        auto capture = [&](bool shadow) {
+            ViewLight light = sun();
+            light.shadow.enabled = shadow;
+            viewer->setLights({light});
+            viewer->setFloor(floorUnder(-2.0f));
+            viewer->setCamera({0, 25, 9, {0, -0.5f, 0}, 45});
+            ViewSettings s;
+            s.background = ViewSettings::Background::Transparent;
+            // No ambient light to fill the shadow: the umbra is opaque.
+            s.environmentLighting = false;
+            return render(s, 2);
+        };
+        const QImage lit = capture(false);
+        const QImage shadowed = capture(true);
+        resetScene();
+
+        int shadowPixels = 0;
+        int darkest = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                if (lit.pixelColor(x, y).alpha() != 0)
+                    continue; // the sphere
+                const QColor c = shadowed.pixelColor(x, y);
+                if (c.alpha() == 0)
+                    continue;
+                ++shadowPixels;
+                darkest = qMax(darkest, c.alpha());
+                QVERIFY2(c.red() < 8 && c.green() < 8 && c.blue() < 8,
+                         qPrintable(c.name(QColor::HexArgb)));
+            }
+        QVERIFY2(shadowPixels > 100, qPrintable(QString::number(shadowPixels)));
+        QVERIFY2(darkest > 240, qPrintable(QString::number(darkest)));
+        // Away from the sphere the floor is invisible.
+        QCOMPARE(shadowed.pixelColor(size.width() - 1, 0).alpha(), 0);
+        QCOMPARE(shadowed.pixelColor(size.width() - 1, size.height() - 1).alpha(), 0);
+        // Without a shadow the floor shows nothing at all.
+        QCOMPARE(lit.pixelColor(2, size.height() - 3).alpha(), 0);
+    }
+
+    void shadowMapsAreCached()
+    {
+        viewer->setLights({sun()});
+        viewer->setFloor(floorUnder(-2.0f));
+        ViewSettings s;
+        render(s);
+        const int before = viewer->shadowRenderCount();
+        // The camera doesn't change shadows.
+        viewer->setCamera({40, 10, 8, {}, 45});
+        render(s);
+        render(s);
+        QCOMPARE(viewer->shadowRenderCount(), before);
+        // The lights do.
+        viewer->setLights({sun(3.0f)});
+        render(s);
+        QCOMPARE(viewer->shadowRenderCount(), before + 1);
+        // So does a new height map, even with the same texture id.
+        viewer->setHeightScale(0.2f);
+        render(s);
+        QCOMPARE(viewer->shadowRenderCount(), before + 1); // no height map yet
+        viewer->setModel("cube");
+        render(s);
+        QCOMPARE(viewer->shadowRenderCount(), before + 2);
+        resetScene();
+        viewer->setHeightScale(0.1f);
+    }
+
+    void pickingFindsTheMeshAndTheFloor()
+    {
+        viewer->setFloor(floorUnder(-2.0f));
+        viewer->setCamera({0, 20, 9, {0, -0.5f, 0}, 45});
+        viewer->grabFramebuffer(); // the view's matrices, as shown
+        const QPoint centre(viewer->width() / 2, viewer->height() / 2);
+        const auto onMesh = viewer->pickAt(centre);
+        QCOMPARE(onMesh.object, 1);
+        QVERIFY2(qAbs(onMesh.position.length() - 2.0f) < 0.05f, "on the sphere's surface");
+        QVERIFY(QVector3D::dotProduct(onMesh.normal, onMesh.position.normalized()) > 0.95f);
+
+        const auto onFloor = viewer->pickAt(QPoint(viewer->width() / 2, viewer->height() - 4));
+        QCOMPARE(onFloor.object, 2);
+        QVERIFY(qAbs(onFloor.position.y() + 2.0f) < 1e-3f);
+        QVERIFY(onFloor.normal.y() > 0.99f);
+
+        QCOMPARE(viewer->pickAt(QPoint(2, 2)).object, 0); // the sky
+        viewer->setModelVisible(false);
+        QVERIFY(viewer->pickAt(centre).object != 1); // hidden things aren't picked
+        viewer->setModelVisible(true);
+        resetScene();
+    }
+
+    void lightHelpersArePickedNotCaptured()
+    {
+        ViewLight point;
+        point.type = ViewLight::Type::Point;
+        point.position = QVector3D(0, 0, -3); // between the camera and the sphere
+        point.intensity = 0.0f;               // its helper, not its light
+        viewer->setCamera(Viewer3D::Camera());
+        ViewSettings s;
+        s.background = ViewSettings::Background::Color;
+        viewer->setViewSettings(s);
+        const QImage without = viewer->renderImage(size);
+        viewer->setLights({point});
+        viewer->setSelectedLight(0);
+        viewer->grabFramebuffer();
+        const QPoint centre(viewer->width() / 2, viewer->height() / 2);
+        QCOMPARE(viewer->lightAt(centre), 0);
+        QCOMPARE(viewer->lightAt(QPoint(5, 5)), -1);
+        // Captures leave helpers and the gizmo out.
+        QCOMPARE(viewer->renderImage(size), without);
+        viewer->setSelectedLight(-1);
+        resetScene();
+    }
+
+    void shadowFixtureSphere()
+    {
+        viewer->setLights({sun()});
+        viewer->setFloor(floorUnder(-2.0f));
+        viewer->setCamera({20, 20, 10, {0, -0.5f, 0}, 45});
+        ViewSettings s;
+        s.background = ViewSettings::Background::Gradient;
+        s.gradientTop = QColor(200, 200, 205);
+        s.gradientBottom = QColor(150, 150, 155);
+        s.environmentIntensity = 0.5f;
+        viewer->setViewSettings(s);
+        const QImage image = viewer->renderImage(QSize(160, 120), 2);
+        resetScene();
+        compareWithReference(image, "directional-sphere");
+    }
+
+    void shadowFixtureSpotCube()
+    {
+        ViewLight spot;
+        spot.type = ViewLight::Type::Spot;
+        spot.position = QVector3D(-3.0f, 5.0f, -2.0f);
+        spot.direction = (QVector3D(0, -1, 0) - spot.position).normalized();
+        spot.intensity = 60.0f;
+        spot.innerAngle = 18.0f;
+        spot.outerAngle = 30.0f;
+        spot.shadow.enabled = true;
+        spot.shadow.resolution = 1024;
+        viewer->setModel("cube");
+        viewer->setLights({spot});
+        viewer->setFloor(floorUnder(-1.0f));
+        viewer->setCamera({-30, 25, 9, {0, -0.5f, 0}, 45});
+        ViewSettings s;
+        s.background = ViewSettings::Background::Transparent;
+        s.environmentIntensity = 0.3f;
+        viewer->setViewSettings(s);
+        const QImage image = viewer->renderImage(QSize(160, 120), 2);
+        resetScene();
+        compareWithReference(image, "spot-cube");
+    }
+
+    void shadowFixtureDisplacedPlane()
+    {
+        // The depth pass displaces like the visible mesh: ridges of a height
+        // map shadow the plane itself under a low sun.
+        viewer->makeCurrent();
+        QImage stripes(64, 64, QImage::Format_RGBA8888);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const int v = (x / 8) % 2 ? 255 : 0;
+                stripes.setPixelColor(x, y, QColor(v, v, v));
+            }
+        QOpenGLTexture height(stripes);
+        height.setMinMagFilters(QOpenGLTexture::Nearest, QOpenGLTexture::Nearest);
+        viewer->doneCurrent();
+
+        ViewLight low = sun();
+        // 45 degrees: each ridge (0.4 high) shades most of the next groove
+        // (0.5 wide), not all of it.
+        low.direction = QVector3D(1.0f, -1.0f, 0.0f).normalized();
+        viewer->setModel("plane_xz");
+        viewer->setHeightTexture(height.textureId());
+        viewer->setHeightScale(0.4f);
+        viewer->setLights({low});
+        viewer->setCamera({0, 50, 8, {}, 45});
+        ViewSettings s;
+        s.background = ViewSettings::Background::Color;
+        s.environmentIntensity = 0.2f;
+        viewer->setViewSettings(s);
+        const QImage image = viewer->renderImage(QSize(160, 120), 2);
+        resetScene();
+        viewer->setHeightScale(0.1f);
+        viewer->makeCurrent();
+        height.destroy();
+        viewer->doneCurrent();
+        compareWithReference(image, "displaced-plane");
+    }
 };
 
 int main(int argc, char** argv)
 {
     // As the app sets up GL (main.cpp).
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
-    QSurfaceFormat format;
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setVersion(3, 2);
-    QSurfaceFormat::setDefaultFormat(format);
+    // Same as the app (main.cpp): 3.2 core with reset notification.
+    QSurfaceFormat::setDefaultFormat(glformat::core32());
     QApplication app(argc, argv);
     TestViewer3D test;
     return QTest::qExec(&test, argc, argv);

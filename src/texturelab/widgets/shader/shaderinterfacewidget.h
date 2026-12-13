@@ -38,12 +38,18 @@ public:
     TextureProjectPtr shader() const { return current; }
     void selectItem(const QString& itemId);
 
+signals:
+    // An input, parameter or output (its id) was picked; empty for none.
+    void itemSelected(const QString& itemId);
+
 private:
     enum class Kind { Input, Param, Output };
 
     void refresh();
     void rebuildTree();
     void rebuildForm();
+    // An input's standalone preview source.
+    void addPreviewRow(const QString& inputId);
     // Validates and pushes. False (and the reason shown) when invalid.
     bool apply(const ShaderDefinition& after, const QString& text,
                const QString& mergeKey = QString());

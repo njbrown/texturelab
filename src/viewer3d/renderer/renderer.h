@@ -5,6 +5,7 @@
 #include <QMatrix4x4>
 #include <QStringList>
 #include <QVector3D>
+#include <QVector4D>
 #include <map>
 
 #include "../viewsettings.h"
@@ -106,9 +107,33 @@ public:
     QOpenGLShaderProgram* backgroundShader = nullptr;
     // One post program per tonemapper, built on first use.
     std::map<int, QOpenGLShaderProgram*> postShaders;
-    // Punctual lights. The shader is built for their count, so changing the
-    // count needs Material::needsUpdate (Viewer3D::setLights does that).
+    // Punctual lights. The shader is built for their count and the count of
+    // shadow casters, so changing either needs Material::needsUpdate
+    // (Viewer3D::setLights does that). Set with setLights().
     QList<ViewLight> lights;
+    // Per light, the index of its shadow map, -1 for none.
+    QList<int> lightShadows;
+
+    // At most this many lights cast shadows (spec §C4); the rest light
+    // without. Each map takes a texture unit from 11 up.
+    static constexpr int MaxShadowCasters = 4;
+    static constexpr int ShadowUnit = 11;
+    // A light's depth map, and how to look it up.
+    struct ShadowMap {
+        GLuint fbo = 0;
+        GLuint texture = 0;
+        int size = 0;
+        QMatrix4x4 matrix;  // world -> texture space (0..1)
+        QVector4D params;   // see shadows.glsl
+        float perspective = 0.0f;
+    };
+    QList<ShadowMap> shadowMaps;
+    // Depth programs, keyed by whether the mesh is displaced.
+    std::map<bool, QOpenGLShaderProgram*> depthPrograms;
+    // Pick programs, keyed by whether the mesh is displaced.
+    std::map<bool, QOpenGLShaderProgram*> pickPrograms;
+    // Shadow catcher programs, keyed by their flags.
+    std::map<QString, QOpenGLShaderProgram*> catcherPrograms;
 
     // Yaw applied to the environment about the up axis, in degrees. Several
     // HDRIs face their darkest quarter at the default camera, so each sky
@@ -123,6 +148,37 @@ public:
     // Yaw matrix handed to both the skybox and the IBL lookups so the
     // background and the lighting always agree.
     QMatrix3x3 envRotationMatrix() const;
+
+    void setLights(const QList<ViewLight>& lights);
+    int shadowCount() const { return int(shadowMaps.size()); }
+    // How many of these lights get a shadow map.
+    static int countShadowCasters(const QList<ViewLight>& lights);
+
+    // Renders the shadow maps of the casting lights: the mesh (displaced like
+    // the visible one) seen from each light. Bounds are the caster's sphere;
+    // the floor is a receiver, so the depth range includes it. Nothing casts
+    // when the mesh is hidden. Leaves the framebuffer unbound.
+    void renderShadowMaps(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix,
+                          const QVector3D& center, float radius, bool casterVisible,
+                          const ViewFloor& floor);
+    void releaseShadowMaps();
+
+    // The shadow catcher floor, blended over the bound target. plane is a
+    // 1 x 1 plane in XZ.
+    void renderCatcher(Mesh* plane, const ViewFloor& floor, const QMatrix4x4& viewMatrix,
+                       const QMatrix4x4& projMatrix);
+
+    // What's under a pixel of a view: 1 the mesh, 2 the floor, 0 nothing;
+    // with the world position and normal there. pixel is in device pixels,
+    // from the top left of a view of `size`.
+    struct PickHit {
+        int object = 0;
+        QVector3D position;
+        QVector3D normal;
+    };
+    PickHit pick(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix, bool meshVisible,
+                 Mesh* plane, const ViewFloor& floor, const QMatrix4x4& viewProj,
+                 const QSize& size, const QPoint& pixel);
 
     void renderMesh(Mesh* mesh, Material* material);
     void updateMaterial(Material* material);
@@ -146,6 +202,15 @@ public:
 
 private:
     QOpenGLShaderProgram* postShader(ViewSettings::Tonemapper tonemapper);
+    QOpenGLShaderProgram* depthProgram(bool displaced);
+    QOpenGLShaderProgram* meshProgram(std::map<bool, QOpenGLShaderProgram*>& cache, bool displaced,
+                                      const QString& frag);
+    // The light flags (USE_PUNCTUAL, LIGHT_COUNT, SHADOW_COUNT).
+    QStringList lightFlags() const;
+    // Light uniforms and the shadow maps, for a bound program.
+    void setLightUniforms(QOpenGLShaderProgram* shader);
+    // Draws a mesh's triangles; its VAO is bound and released here.
+    void drawMesh(Mesh* mesh);
 };
 
 Mesh* loadMeshFromRc(const QString& path);

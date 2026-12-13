@@ -34,6 +34,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSurfaceFormat>
+#include <glformat.h>
 #include <QTimer>
 
 #include <chrono>
@@ -60,10 +61,7 @@ int main(int argc, char* argv[])
     // Same context setup as the app (main.cpp): a 3.2 core context shared
     // with the global share context.
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
-    QSurfaceFormat format;
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setVersion(3, 2);
-    QSurfaceFormat::setDefaultFormat(format);
+    QSurfaceFormat::setDefaultFormat(glformat::core32());
 
     QGuiApplication app(argc, argv);
     // Recorded as appVersion in packages written with --write-tlab.

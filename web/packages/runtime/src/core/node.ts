@@ -16,7 +16,19 @@ import {
     PropertyGroup,
     StringProp,
     type AnyProp,
+    type PropType,
 } from "./props.js";
+
+const PROP_UNIFORM_TYPES: Partial<Record<PropType, string>> = {
+    int: "int",
+    float: "float",
+    bool: "bool",
+    enum: "int",
+    color: "vec4",
+    gradient: "Gradient",
+    image: "sampler2D",
+    curve: "Curve",
+};
 
 export class TextureNode {
     id = "";
@@ -32,6 +44,8 @@ export class TextureNode {
     propertyGroups: PropertyGroup[] = [];
 
     shaderSource = "";
+    /** Clamp the result to 0..1 (every library node does; shader textures choose). */
+    clampOutput = true;
 
     // Set by nodes the desktop app renders on the CPU (v2 bevel/floodfill).
     usesCpuProcessing = false;
@@ -58,6 +72,31 @@ export class TextureNode {
     // CPU path for nodes with usesCpuProcessing (v2 bevel/floodfill). Must
     // write its result to ctx.outputTexture.
     cpuProcess?(ctx: NodeRenderContext): void;
+
+    /** The sampler uniform for an input port. Ports are named after their uniform, except on `@texture` nodes. */
+    inputUniformName(port: string): string {
+        return port;
+    }
+
+    /** The uniform for the prop stored under `key`, without its prop_ prefix. */
+    propUniformName(key: string): string {
+        return this.props.get(key)?.name ?? key;
+    }
+
+    /** The uniforms declared ahead of shaderSource (TextureRenderer::buildShaderForNode). */
+    uniformDeclarations(): string {
+        let decls = "";
+        for (const input of this.inputs) {
+            const name = this.inputUniformName(input);
+            decls += `uniform sampler2D ${name};\n`;
+            decls += `uniform bool ${name}_connected;\n`;
+        }
+        for (const [key, prop] of this.props) {
+            const type = PROP_UNIFORM_TYPES[prop.type];
+            if (type) decls += `uniform ${type} prop_${this.propUniformName(key)};\n`;
+        }
+        return decls;
+    }
 
     addInput(inputName: string): void {
         this.inputs.push(inputName);

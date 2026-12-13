@@ -17,6 +17,7 @@
 #include <QWidget>
 
 class CodeEditor;
+class FindBar;
 class GlslHighlighter;
 class ProblemsWidget;
 class QScrollArea;
@@ -51,17 +52,26 @@ public:
 
     // Pushes the editor's text if it differs from the shader's code.
     void commit();
+    // Replaces the shader's code and interface with a template's (asks
+    // first; one undo step).
+    void applyTemplate(const QString& id);
 
 signals:
     void backToGraphRequested();
     // The shader isn't used in the graph being edited: add a node for it.
     void addToGraphRequested(const TextureProjectPtr& shader);
+    // Probe (spec §B4.3): an Interface item was picked; the 2D view shows
+    // what feeds that input of the context node, or its output.
+    void probeRequested(const TextureProjectPtr& graph, const QString& nodeId,
+                        const QString& itemId);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void refreshHeader();
+    // The "?" popup: the API shader code can use (spec §B5 "Help").
+    void showApiHelp(QWidget* anchor);
     void refreshDeclarations();
     void fitProblems(bool expanded);
     void fitInterfacePane();
@@ -78,11 +88,13 @@ private:
     QLabel* hint;
     QToolButton* backButton;
     QToolButton* addButton;
+    QToolButton* templatesButton;
     QToolButton* autoButton;
     QToolButton* compileButton;
     QToolButton* declarationsToggle;
     QPlainTextEdit* declarations;
     CodeEditor* editor;
+    FindBar* findBar;
     QSplitter* splitter;
     QSplitter* columns;
     ShaderInterfaceWidget* interfacePanel;

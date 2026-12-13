@@ -103,6 +103,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         if (!this->project)
             return;
 
+        // Undoing a delete, or a Convert to Custom Shader, puts back a new
+        // node object under the same id: keep the 2D view on it.
+        if (auto shown = this->view2DWidget->selectedNode()) {
+            auto current = this->project->nodes.value(shown->id);
+            if (current && current != shown)
+                this->view2DWidget->setSelectedNode(current);
+        }
+
         // undo/redo changes prop values behind the properties panel's back
         this->propWidget->syncPropBaselines();
         // graph edits (deleting or pasting linked nodes) change variable links
@@ -289,6 +297,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         openShader(shader, node->id, true);
     };
     connect(propWidget, &PropertiesWidget::editShaderRequested, this, editShaderOf);
+    connect(graphWidget, &GraphWidget::editShaderRequested, this, editShaderOf);
     connect(graphWidget, &GraphWidget::shaderNodeAdded, this,
             [this, editShaderOf](const TextureProjectPtr& shader, const QString& nodeId,
                                  bool isNew) {
@@ -297,6 +306,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                     editShaderOf(node);
                 else
                     openShader(shader, nodeId, false);
+            });
+    connect(shaderEditor, &ShaderEditorWidget::probeRequested, this,
+            [this](const TextureProjectPtr& graph, const QString& nodeId,
+                   const QString& itemId) {
+                if (graph != project)
+                    return;
+                auto node = graph->nodes.value(nodeId);
+                if (!node)
+                    return;
+                // An input: whatever is wired into it. Anything else: the
+                // node's own output.
+                TextureNodePtr shown = node;
+                for (const auto& con : std::as_const(graph->connections))
+                    if (con->rightNode == node && con->rightNodeInputName == itemId)
+                        shown = con->leftNode;
+                view2DWidget->setSelectedNode(shown);
             });
     connect(shaderEditor, &ShaderEditorWidget::backToGraphRequested, this,
             [this]() { layouts->switchTo("graph"); });
@@ -369,10 +394,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                 this->view3DWidget->reRender();
             });
 
-    connect(
-        this->propWidget, &PropertiesWidget::textureChannelUpdated,
+    // From the Properties panel or a node's context menu.
+    auto assignTextureChannel =
         [this](const TextureChannel& name, const TextureNodePtr& node) {
-            if (!this->project)
+            if (!this->project || !node)
                 return;
 
             auto syncViewer = [this]() {
@@ -409,7 +434,24 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                     undoStack->push(new TextureChannelAssignCommand(
                         this->project, name, oldNodeId, node->id, syncViewer));
             }
-        });
+            // The Properties panel shows the channel.
+            if (this->propWidget)
+                this->propWidget->refreshFromModel();
+        };
+    connect(this->propWidget, &PropertiesWidget::textureChannelUpdated, this,
+            assignTextureChannel);
+    connect(this->graphWidget, &GraphWidget::textureChannelRequested, this,
+            assignTextureChannel);
+    connect(this->graphWidget, &GraphWidget::saveImageRequested, this,
+            [this](const TextureNodePtr& node) {
+                this->view2DWidget->setSelectedNode(node);
+                this->view2DWidget->saveTextureAsImage();
+            });
+    connect(this->graphWidget, &GraphWidget::copyImageRequested, this,
+            [this](const TextureNodePtr& node) {
+                this->view2DWidget->setSelectedNode(node);
+                this->view2DWidget->copyTextureToClipboard();
+            });
 
     // set default empty project
     auto project = TextureProject::createEmpty();
@@ -557,6 +599,9 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
         delete this->renderer;
         this->renderer = nullptr;
     }
+    clearShaderPreview();
+    delete previewRenderer;
+    previewRenderer = nullptr;
 
     // A new history. The old texture stacks go with their textures.
     this->project.reset();
@@ -578,6 +623,7 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
     renderer = new TextureRenderer();
     renderer->setTextures(doc->textures);
+    connect(renderer, &TextureRenderer::graphicsReset, this, &MainWindow::onGraphicsReset);
     this->graphWidget->setTextureRenderer(renderer);
     this->view2DWidget->setTextureRenderer(renderer);
     // undo/redo of a property change has no propertyUpdated signal to kick the
@@ -733,6 +779,8 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
                 if (t == shaderEditor->shader()) {
                     shaderEditor->clear();
                 }
+                if (t == previewShader)
+                    clearShaderPreview();
                 resyncShader(t);
             });
     shaderEditor->clear();
@@ -1079,6 +1127,8 @@ void MainWindow::setupDocks()
                     return;
                 propWidget->setSceneItem(document, document->activeScene, kind, id,
                                          documentStack);
+                selectedLightId = kind == SceneItemKind::Light ? id : QString();
+                view3DWidget->viewer->setSelectedLight(viewLightIds.indexOf(selectedLightId));
                 propertiesDock->setAsCurrentTab();
                 undoGroup->setActiveStack(documentStack);
             });
@@ -1114,6 +1164,27 @@ void MainWindow::setupDocks()
         camera.target = c.target;
     });
     // Turning the environment is an edit (one step per drag).
+    // Picking and light placement in the viewport (spec §C5.3).
+    connect(viewer, &Viewer3D::lightClicked, this, [this](int index) {
+        if (index >= 0 && index < viewLightIds.size())
+            scenePanel->select(SceneItemKind::Light, viewLightIds[index]);
+    });
+    connect(viewer, &Viewer3D::objectClicked, this, [this](int object) {
+        if (object == 1)
+            scenePanel->select(SceneItemKind::Object);
+        else if (object == 2)
+            scenePanel->select(SceneItemKind::Floor);
+    });
+    connect(viewer, &Viewer3D::lightMoved, this,
+            [this](int index, const QVector3D& position, bool) {
+                if (index < 0 || index >= viewLightIds.size())
+                    return;
+                const QString id = viewLightIds[index];
+                editSceneLight(id, "Move Light", "light.move." + id,
+                               [&](SceneLight& l) { l.position = position; });
+            });
+    connect(viewer, &Viewer3D::placeLightRequested, this, &MainWindow::placeSelectedLight);
+
     connect(viewer, &Viewer3D::environmentRotated, this, [this](float rotation) {
         if (!document || !document->activeScene)
             return;
@@ -2413,20 +2484,45 @@ void MainWindow::applySceneToViewer()
     viewer->setHeightScale(scene.heightScale);
 
     QList<ViewLight> lights;
+    viewLightIds.clear();
     for (const auto& l : scene.lights) {
         if (!l.visible)
             continue;
+        viewLightIds << l.id;
         ViewLight v;
-        v.type = l.type == SceneLight::Type::Point ? ViewLight::Type::Point
-                                                   : ViewLight::Type::Directional;
-        v.direction = l.direction;
+        switch (l.type) {
+        case SceneLight::Type::Point:
+            v.type = ViewLight::Type::Point;
+            break;
+        case SceneLight::Type::Spot:
+            v.type = ViewLight::Type::Spot;
+            break;
+        default:
+            v.type = ViewLight::Type::Directional;
+            break;
+        }
+        v.direction = l.aimDirection();
         v.position = l.position;
         v.color = l.color;
         v.intensity = l.intensity;
         v.range = l.range;
+        v.innerAngle = l.innerAngle;
+        v.outerAngle = l.outerAngle;
+        v.shadow.enabled = l.castsShadow();
+        v.shadow.resolution = l.shadow.resolution;
+        v.shadow.softness = l.shadow.softness;
+        v.shadow.bias = l.shadow.bias;
         lights.append(v);
     }
     viewer->setLights(lights);
+    viewer->setSelectedLight(viewLightIds.indexOf(selectedLightId));
+
+    ViewFloor floor;
+    floor.enabled = scene.hasFloor && scene.floor.visible;
+    floor.height = scene.floorHeight();
+    floor.size = scene.floor.size;
+    floor.opacity = scene.floor.opacity;
+    viewer->setFloor(floor);
 
     // Set quietly: the camera signal is for the user moving it.
     {
@@ -2438,6 +2534,65 @@ void MainWindow::applySceneToViewer()
     if (boundSceneTexture != sceneTexture())
         passTextureChannelsToViewer3D();
     view3DWidget->reRender();
+}
+
+void MainWindow::editSceneLight(const QString& id, const QString& text,
+                                const QString& mergeKey,
+                                const std::function<void(SceneLight&)>& change)
+{
+    if (!document || !document->activeScene)
+        return;
+    const auto scene = document->activeScene;
+    PresentationScene after = *scene;
+    for (auto& l : after.lights)
+        if (l.id == id)
+            change(l);
+    if (after == *scene)
+        return;
+    documentStack->push(new SceneEditCommand(document, scene, *scene, after, text,
+                                             mergeKey.isEmpty() ? QString()
+                                                                : scene->id + mergeKey));
+}
+
+void MainWindow::placeSelectedLight(const QVector3D& point, const QVector3D& normal, bool above)
+{
+    if (!document || !document->activeScene || selectedLightId.isEmpty()) {
+        statusBar()->showMessage("Select a light first, then Shift+click (or Alt+click) where it should go.", 4000);
+        return;
+    }
+    const QVector3D eye = view3DWidget->viewer->cameraPosition();
+    editSceneLight(selectedLightId, above ? "Place Light" : "Aim Light", QString(),
+                   [&](SceneLight& l) {
+                       if (above && l.type != SceneLight::Type::Directional) {
+                           // Just above the surface, a little off it.
+                           const float lift = l.type == SceneLight::Type::Point ? 1.0f : 3.0f;
+                           l.position = point + normal * lift;
+                           if (l.type == SceneLight::Type::Spot)
+                               l.target = point;
+                           return;
+                       }
+                       switch (l.type) {
+                       case SceneLight::Type::Directional: {
+                           // Aimed so its highlight lands on the point, seen
+                           // from here: the view ray mirrored in the surface.
+                           const QVector3D view = (point - eye).normalized();
+                           const QVector3D reflected =
+                               view - 2.0f * QVector3D::dotProduct(view, normal) * normal;
+                           l.direction = -reflected.normalized();
+                           if (l.direction.y() > -0.05f) // never from below the horizon
+                               l.direction.setY(-0.05f);
+                           l.direction.normalize();
+                           break;
+                       }
+                       case SceneLight::Type::Spot:
+                           l.target = point;
+                           break;
+                       case SceneLight::Type::Point:
+                           // A point has no aim: Alt+click moves it above.
+                           l.position = point + normal * 1.0f;
+                           break;
+                       }
+                   });
 }
 
 void MainWindow::arrangeShaderLayout()
@@ -2475,6 +2630,11 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
                 break;
             }
     shaderEditor->showShader(shader, project, nodeId);
+    // No node here uses it: show it on its own, fed by its preview inputs.
+    if (nodeId.isEmpty())
+        showShaderPreview(shader);
+    else
+        clearShaderPreview();
     if (renderer)
         renderer->compileShader(shader); // the first time it's shown
     showShaderProblems(shader->textureId);
@@ -2484,12 +2644,105 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
         shaderEditorDock->toggleView(true);
         shaderEditorDock->setAsCurrentTab();
         shaderEditor->focusCode();
+        // The compact graph keeps the context node in view (spec §B4.2),
+        // once the layout has given it its new size.
+        if (!nodeId.isEmpty())
+            QTimer::singleShot(0, this, [this, nodeId]() { graphWidget->centerOnNode(nodeId); });
+    }
+}
+
+void MainWindow::showShaderPreview(const TextureProjectPtr& shader)
+{
+    if (!shader || !document)
+        return;
+    Library* library = project ? project->library : nullptr;
+    if (!library && document->entryTexture())
+        library = document->entryTexture()->library;
+    const int resolution = project ? std::min(project->textureWidth, 1024) : 512;
+    auto preview = shaderpreview::build(shader, library, resolution);
+    if (!preview.graph)
+        return;
+    if (!previewRenderer) {
+        previewRenderer = new TextureRenderer();
+        view2DWidget->followRenderer(previewRenderer);
+        connect(previewRenderer, &TextureRenderer::graphicsReset, this,
+                &MainWindow::onGraphicsReset);
+    }
+    previewShader = shader;
+    shaderPreview = preview;
+    previewRenderer->setProject(preview.graph);
+    previewRenderer->compileShader(shader);
+    previewRenderer->update();
+    view2DWidget->setSelectedNode(preview.node);
+}
+
+void MainWindow::onGraphicsReset(const QString& nodeId)
+{
+    // Every renderer shares the context group, so they all report it; one
+    // notice is enough.
+    static bool shown = false;
+    statusLabel->setText(QStringLiteral("Rendering stopped: the graphics driver reset"));
+    if (shown)
+        return;
+    shown = true;
+
+    QString what;
+    if (document) {
+        for (const auto& texture : document->textures) {
+            const auto node = texture->getNodeById(nodeId);
+            if (node) {
+                what = QStringLiteral("\u201c%1\u201d in %2").arg(node->title, texture->name);
+                break;
+            }
+        }
+    }
+    if (what.isEmpty() && shaderPreview.node && shaderPreview.node->id == nodeId && previewShader)
+        what = QStringLiteral("the preview of \u201c%1\u201d").arg(previewShader->name);
+
+    auto* box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Graphics Driver Reset"),
+                                QStringLiteral("The graphics driver reset while TextureLab was rendering."),
+                                QMessageBox::Ok, this);
+    box->setInformativeText(
+        (what.isEmpty() ? QString()
+                        : QStringLiteral("The last node rendered was %1. ").arg(what)) +
+        QStringLiteral("Rendering has stopped so nothing else is lost. Save your work and "
+                       "restart TextureLab. If that node runs custom shader code, look for "
+                       "a loop that never ends."));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
+}
+
+void MainWindow::clearShaderPreview()
+{
+    if (!previewShader)
+        return;
+    if (view2DWidget->selectedNode() == shaderPreview.node)
+        view2DWidget->clearSelection();
+    previewShader.reset();
+    shaderPreview = {};
+    if (previewRenderer) {
+        // Frees the preview graph's textures.
+        previewRenderer->setProject(TextureProjectPtr());
+        previewRenderer->update();
     }
 }
 
 void MainWindow::compilePendingShaders()
 {
     const auto pending = std::exchange(pendingShaderCompiles, {});
+    // The standalone preview follows its shader: a new interface rebuilds its
+    // graph (inputs and preview sources), new code recompiles it.
+    if (previewShader && pending.contains(previewShader)) {
+        if (!document || !document->textures.contains(previewShader))
+            clearShaderPreview();
+        else if (pending.value(previewShader))
+            showShaderPreview(previewShader);
+        else if (previewRenderer && shaderPreview.graph) {
+            previewRenderer->compileShader(previewShader);
+            shaderPreview.graph->markNodeAsDirty(shaderPreview.node);
+            previewRenderer->update();
+        }
+    }
     if (!renderer || !document)
         return;
     for (auto it = pending.begin(); it != pending.end(); ++it) {

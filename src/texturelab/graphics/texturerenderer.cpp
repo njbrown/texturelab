@@ -1,4 +1,5 @@
 #include "texturerenderer.h"
+#include <glformat.h>
 #include "rendersync.h"
 #include <algorithm>
 #include "noderenderer.h"
@@ -183,6 +184,7 @@ void TextureRenderer::setup()
 #ifdef TEXTURELAB_DEV_BUILD
     format.setOption(QSurfaceFormat::DebugContext);
 #endif
+    format = glformat::robust(format);
 
     surface->setFormat(format);
     surface->create();
@@ -198,6 +200,13 @@ void TextureRenderer::setup()
     }
 
     ctx->makeCurrent(surface);
+
+    // A reset is reported through this; the contexts were created with
+    // reset notification (glformat.h).
+    using ResetStatusFn = GLenum(QOPENGLF_APIENTRYP)();
+    resetStatus = reinterpret_cast<ResetStatusFn>(ctx->getProcAddress("glGetGraphicsResetStatus"));
+    if (!resetStatus)
+        resetStatus = reinterpret_cast<ResetStatusFn>(ctx->getProcAddress("glGetGraphicsResetStatusARB"));
 
     // https://doc-snapshots.qt.io/qt6-dev/gui-changes-qt6.html
     gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_2_Core>(ctx);
@@ -392,6 +401,8 @@ void TextureRenderer::setTextures(const QList<TextureProjectPtr>& textures)
 
 void TextureRenderer::update()
 {
+    if (graphicsLost)
+        return;
     if (!renderInFlight && !allocatedNodes.isEmpty())
         freeRemovedNodes();
 
@@ -998,10 +1009,41 @@ bool TextureRenderer::isRenderComplete() const
     return true;
 }
 
+bool TextureRenderer::checkGraphicsReset(const QString& nodeId)
+{
+    if (graphicsLost)
+        return true;
+    // Tests can't reset a GPU on demand: TEXTURELAB_SIMULATE_GPU_RESET=<node
+    // id> takes the reset path after that node renders.
+    const QByteArray simulated = qgetenv("TEXTURELAB_SIMULATE_GPU_RESET");
+    bool lost = !simulated.isEmpty() && simulated == nodeId.toUtf8();
+    if (!lost) {
+        // makeCurrent fails on a context that was lost.
+        if (!ctx->makeCurrent(surface))
+            lost = true;
+        else {
+            lost = resetStatus && resetStatus() != GL_NO_ERROR;
+            ctx->doneCurrent();
+        }
+    }
+    if (!lost)
+        return false;
+
+    graphicsLost = true;
+    Telemetry::breadcrumb("render.reset",
+                          "GPU reset after rendering " + nodeId.toStdString());
+    emit graphicsReset(nodeId);
+    return true;
+}
+
 void TextureRenderer::nodeRendered(const QString& nodeId, GLuint texId,
                                    quintptr fence)
 {
     renderInFlight = false;
+    if (checkGraphicsReset(nodeId)) {
+        // The fence belongs to a dead context; don't wait on or delete it.
+        return;
+    }
 
     // The newest fence covers this render and every earlier one; views wait
     // on it before sampling. Free what the finished command was holding on to.

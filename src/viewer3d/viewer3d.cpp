@@ -63,6 +63,14 @@ Viewer3D::~Viewer3D()
     if (isValid()) {
         makeCurrent();
         viewTargets.release();
+        if (renderer)
+            renderer->releaseShadowMaps();
+        delete floorMesh;
+        floorMesh = nullptr;
+        delete lineBuffer;
+        lineBuffer = nullptr;
+        delete lineVao;
+        lineVao = nullptr;
         doneCurrent();
     }
 }
@@ -144,7 +152,7 @@ void Viewer3D::initializeGL()
 
     renderer = new Renderer();
     renderer->init(this->gl);
-    renderer->lights = pendingLights;
+    renderer->setLights(pendingLights);
     // A model picked before the first paint.
     if (currentModelType != QLatin1String("sphere")) {
         const QString type = currentModelType;
@@ -214,6 +222,16 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
     renderer->envIntensity =
         settings.environmentLighting ? settings.environmentIntensity : 0.0f;
 
+    if (shadowsDirty) {
+        // Displacement only pushes outwards (heights are 0..1).
+        const float radius = meshRadius + qMax(0.0f, material->heightScale);
+        vao->bind();
+        renderer->renderShadowMaps(gltfMesh, material, worldMatrix, QVector3D(0, 0, 0), radius,
+                                   meshVisible, floor);
+        shadowsDirty = false;
+        ++shadowRenders;
+    }
+
     targets.scene->bind();
     gl->glViewport(0, 0, targets.size.width(), targets.size.height());
     gl->glClearDepthf(1.0);
@@ -253,6 +271,12 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
 
     gl->glDisable(GL_CULL_FACE);
     gl->glDisable(GL_BLEND);
+
+    if (floor.enabled) {
+        if (!floorMesh)
+            floorMesh = createPlane(gl, 1, 1, 1, 1, PlaneOrientation::XZ);
+        renderer->renderCatcher(floorMesh, floor, viewMatrix, proj);
+    }
     vao->bind();
 
     // MSAA resolve (a plain copy when there's no multisampling).
@@ -272,6 +296,10 @@ void Viewer3D::paintGL()
     gl->glViewport(0, 0, size.width(), size.height());
     vao->bind();
     renderer->renderPost(settings, viewTargets.resolve->texture(), true);
+
+    shownViewProj = projectionFor(size) * viewMatrix;
+    if (helpersVisible)
+        drawOverlay(size);
 }
 
 QImage Viewer3D::renderImage(const QSize& outSize, int supersampling, bool opaque)
@@ -327,7 +355,18 @@ void Viewer3D::mousePressEvent(QMouseEvent* e)
     prevPos = e->pos();
 
     if (e->button() == Qt::LeftButton) {
-        leftMouseDown = true;
+        pressPos = e->pos();
+        pressMoved = false;
+        // Alt+click is the spec's; many Linux window managers take Alt+drag
+        // for moving windows, so Shift+click does the same.
+        altPress = e->modifiers() & (Qt::AltModifier | Qt::ShiftModifier);
+        gizmoAxis = altPress ? -1 : gizmoAxisAt(e->pos());
+        if (gizmoAxis >= 0) {
+            gizmoStart = renderer->lights[selectedLight].position;
+            gizmoPosition = gizmoStart;
+        }
+        // Alt+click places a light; it doesn't orbit.
+        leftMouseDown = gizmoAxis < 0 && !altPress;
     }
     if (e->button() == Qt::MiddleButton) {
         middleMouseDown = true;
@@ -343,6 +382,29 @@ void Viewer3D::mouseReleaseEvent(QMouseEvent* e)
 {
     if (e->button() == Qt::LeftButton) {
         leftMouseDown = false;
+        if (gizmoAxis >= 0) {
+            const int index = selectedLight;
+            gizmoAxis = -1;
+            if (pressMoved)
+                emit lightMoved(index, gizmoPosition, true);
+            update();
+        }
+        else if (!pressMoved && renderer) {
+            if (altPress) {
+                const Pick hit = pickAt(e->pos());
+                if (hit.object != 0)
+                    emit placeLightRequested(hit.position, hit.normal,
+                                             e->modifiers() & Qt::ControlModifier);
+            }
+            else {
+                const int light = helpersVisible ? lightAt(e->pos()) : -1;
+                if (light >= 0)
+                    emit lightClicked(light);
+                else
+                    emit objectClicked(pickAt(e->pos()).object);
+            }
+        }
+        altPress = false;
     }
     if (e->button() == Qt::MiddleButton) {
         middleMouseDown = false;
@@ -355,6 +417,33 @@ void Viewer3D::mouseMoveEvent(QMouseEvent* e)
 {
     auto diff = e->pos() - prevPos;
     prevPos = e->pos();
+    if ((e->pos() - pressPos).manhattanLength() > 3)
+        pressMoved = true;
+
+    if (gizmoAxis >= 0 && renderer && selectedLight >= 0 &&
+        selectedLight < renderer->lights.size()) {
+        // Along the axis by as much as the pointer moved along its
+        // projection on screen.
+        QVector3D axis;
+        axis[gizmoAxis] = 1.0f;
+        const float length = gizmoLength();
+        QPointF a, b;
+        if (project(gizmoStart, a) && project(gizmoStart + axis * length, b)) {
+            const QPointF screenAxis = b - a;
+            const double len2 = QPointF::dotProduct(screenAxis, screenAxis);
+            if (len2 > 4.0) {
+                const QPointF moved = e->pos() - pressPos;
+                float delta = float(QPointF::dotProduct(moved, screenAxis) / len2) * length;
+                QVector3D position = gizmoStart + axis * delta;
+                // Ctrl snaps to a quarter unit.
+                if (e->modifiers() & Qt::ControlModifier)
+                    position[gizmoAxis] = std::round(position[gizmoAxis] * 4.0f) / 4.0f;
+                gizmoPosition = position;
+                emit lightMoved(selectedLight, position, false);
+            }
+        }
+        return;
+    }
 
     if (envDragActive) {
         // Spin the environment about the up axis, in the same sense the
@@ -438,15 +527,32 @@ void Viewer3D::setLights(const QList<ViewLight>& lights)
         pendingLights = lights;
         return;
     }
-    if (lights.size() != renderer->lights.size())
+    if (lights == renderer->lights)
+        return;
+    // The shader is built for the counts.
+    if (lights.size() != renderer->lights.size() ||
+        Renderer::countShadowCasters(lights) != Renderer::countShadowCasters(renderer->lights))
         material->needsUpdate = true;
-    renderer->lights = lights;
+    renderer->setLights(lights);
+    shadowsDirty = true;
+    update();
+}
+
+void Viewer3D::setFloor(const ViewFloor& newFloor)
+{
+    if (floor == newFloor)
+        return;
+    floor = newFloor;
+    shadowsDirty = true;
     update();
 }
 
 void Viewer3D::setModelVisible(bool visible)
 {
+    if (meshVisible == visible)
+        return;
     meshVisible = visible;
+    shadowsDirty = true;
     update();
 }
 
@@ -671,17 +777,24 @@ void Viewer3D::clearRoughnessTexture()
 
 void Viewer3D::setHeightTexture(GLuint texId)
 {
+    // Same id, new contents (every re-render of the height channel): the
+    // silhouette may have moved.
+    shadowsDirty = true;
     assignMap(this->material->heightMapId, texId);
 }
 
 void Viewer3D::clearHeightTexture()
 {
+    if (material->heightMapId != 0)
+        shadowsDirty = true;
     assignMap(this->material->heightMapId, 0);
 }
 
 void Viewer3D::setHeightScale(float scale)
 {
     // A uniform, read every frame; no shader rebuild needed.
+    if (material->heightScale != scale && material->heightMapId != 0)
+        shadowsDirty = true;
     this->material->heightScale = scale;
 }
 
@@ -817,10 +930,319 @@ void Viewer3D::setModel(const QString& requested)
     if (newMesh) {
         delete gltfMesh;
         gltfMesh = newMesh;
+        shadowsDirty = true;
     }
 
     // Release OpenGL context
     doneCurrent();
 
     this->update();
+}
+// ---------------------------------------------------------------------------
+// Light helpers, the move gizmo and picking (spec §C5.3)
+
+namespace {
+
+struct LineVertex {
+    float x, y, z;
+    float r, g, b, a;
+};
+
+void addLine(QVector<LineVertex>& out, const QVector3D& a, const QVector3D& b,
+             const QVector4D& color)
+{
+    out.append({a.x(), a.y(), a.z(), color.x(), color.y(), color.z(), color.w()});
+    out.append({b.x(), b.y(), b.z(), color.x(), color.y(), color.z(), color.w()});
+}
+
+// Two unit vectors perpendicular to n and to each other.
+void basis(const QVector3D& n, QVector3D& u, QVector3D& v)
+{
+    const QVector3D helper = std::abs(n.y()) < 0.9f ? QVector3D(0, 1, 0) : QVector3D(1, 0, 0);
+    u = QVector3D::crossProduct(n, helper).normalized();
+    v = QVector3D::crossProduct(n, u).normalized();
+}
+
+void addCircle(QVector<LineVertex>& out, const QVector3D& centre, const QVector3D& normal,
+               float radius, const QVector4D& color, int segments = 40)
+{
+    QVector3D u, v;
+    basis(normal.normalized(), u, v);
+    for (int i = 0; i < segments; ++i) {
+        const float a0 = 2.0f * float(M_PI) * i / segments;
+        const float a1 = 2.0f * float(M_PI) * (i + 1) / segments;
+        addLine(out, centre + (u * std::cos(a0) + v * std::sin(a0)) * radius,
+                centre + (u * std::cos(a1) + v * std::sin(a1)) * radius, color);
+    }
+}
+
+const char* kLineVert = R"(#version 150 core
+in vec3 a_position;
+in vec4 a_color;
+uniform mat4 u_ViewProjection;
+out vec4 v_color;
+void main()
+{
+    v_color = a_color;
+    gl_Position = u_ViewProjection * vec4(a_position, 1.0);
+}
+)";
+
+const char* kLineFrag = R"(#version 150 core
+in vec4 v_color;
+out vec4 g_color;
+void main() { g_color = v_color; }
+)";
+
+} // namespace
+
+void Viewer3D::setSelectedLight(int index)
+{
+    if (selectedLight == index)
+        return;
+    selectedLight = index;
+    update();
+}
+
+void Viewer3D::setHelpersVisible(bool visible)
+{
+    if (helpersVisible == visible)
+        return;
+    helpersVisible = visible;
+    update();
+}
+
+QVector3D Viewer3D::helperAnchor(const ViewLight& light) const
+{
+    if (light.type != ViewLight::Type::Directional)
+        return light.position;
+    // The sun sits outside the object, on the side the light comes from.
+    const QVector3D dir = light.direction.lengthSquared() > 0 ? light.direction.normalized()
+                                                              : QVector3D(0, -1, 0);
+    return -dir * (meshRadius * 1.5f + 1.0f);
+}
+
+bool Viewer3D::project(const QVector3D& world, QPointF& out) const
+{
+    const QVector4D clip = shownViewProj * QVector4D(world, 1.0f);
+    if (clip.w() <= 1e-4f)
+        return false;
+    const float x = clip.x() / clip.w();
+    const float y = clip.y() / clip.w();
+    out = QPointF((x * 0.5f + 0.5f) * width(), (0.5f - y * 0.5f) * height());
+    return true;
+}
+
+float Viewer3D::gizmoLength() const
+{
+    if (!renderer || selectedLight < 0 || selectedLight >= renderer->lights.size())
+        return 1.0f;
+    // About the same size on screen at any distance.
+    const QVector3D at =
+        gizmoAxis >= 0 ? gizmoStart : renderer->lights[selectedLight].position;
+    return qMax(0.05f, (at - camPos).length() * 0.12f);
+}
+
+static float distanceToSegment(const QPointF& p, const QPointF& a, const QPointF& b)
+{
+    const QPointF ab = b - a;
+    const double len2 = QPointF::dotProduct(ab, ab);
+    const double t = len2 > 0 ? qBound(0.0, QPointF::dotProduct(p - a, ab) / len2, 1.0) : 0.0;
+    const QPointF d = p - (a + ab * t);
+    return float(std::sqrt(QPointF::dotProduct(d, d)));
+}
+
+int Viewer3D::gizmoAxisAt(const QPoint& pos) const
+{
+    if (!renderer || !helpersVisible || selectedLight < 0 ||
+        selectedLight >= renderer->lights.size())
+        return -1;
+    const ViewLight& light = renderer->lights[selectedLight];
+    if (light.type == ViewLight::Type::Directional)
+        return -1;
+    const float length = gizmoLength();
+    QPointF origin;
+    if (!project(light.position, origin))
+        return -1;
+    int best = -1;
+    float bestDistance = 8.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        QVector3D dir;
+        dir[axis] = 1.0f;
+        QPointF tip;
+        if (!project(light.position + dir * length, tip))
+            continue;
+        // The outer part of the arrow, not the shared centre.
+        const QPointF from = origin + (tip - origin) * 0.25;
+        const float d = distanceToSegment(pos, from, tip);
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = axis;
+        }
+    }
+    return best;
+}
+
+int Viewer3D::lightAt(const QPoint& pos) const
+{
+    if (!renderer)
+        return -1;
+    int best = -1;
+    double bestDistance = 14.0;
+    for (int i = 0; i < renderer->lights.size(); ++i) {
+        QPointF p;
+        if (!project(helperAnchor(renderer->lights[i]), p))
+            continue;
+        const QPointF d = p - QPointF(pos);
+        const double distance = std::sqrt(QPointF::dotProduct(d, d));
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = i;
+        }
+    }
+    return best;
+}
+
+Viewer3D::Pick Viewer3D::pickAt(const QPoint& pos)
+{
+    Pick pick;
+    if (!renderer || !isValid())
+        return pick;
+    const QSize size = (QSizeF(this->size()) * devicePixelRatioF()).toSize();
+    const QPoint pixel = (QPointF(pos) * devicePixelRatioF()).toPoint();
+    makeCurrent();
+    if (floor.enabled && !floorMesh)
+        floorMesh = createPlane(gl, 1, 1, 1, 1, PlaneOrientation::XZ);
+    buildView();
+    const auto hit = renderer->pick(gltfMesh, material, worldMatrix, meshVisible, floorMesh, floor,
+                                    projectionFor(size) * viewMatrix, size, pixel);
+    doneCurrent();
+    pick.object = hit.object;
+    pick.position = hit.position;
+    pick.normal = hit.normal;
+    return pick;
+}
+
+void Viewer3D::drawOverlay(const QSize& deviceSize)
+{
+    if (!renderer || renderer->lights.isEmpty())
+        return;
+
+    QVector<LineVertex> lines;
+    const QVector4D selectedColor(1.0f, 0.78f, 0.2f, 1.0f);
+    for (int i = 0; i < renderer->lights.size(); ++i) {
+        const ViewLight& light = renderer->lights[i];
+        const bool selected = i == selectedLight;
+        // Tinted by the light, but always readable.
+        QVector3D tint = light.color;
+        const float peak = qMax(tint.x(), qMax(tint.y(), tint.z()));
+        tint = peak > 0 ? tint / peak : QVector3D(1, 1, 1);
+        const QVector4D color =
+            selected ? selectedColor : QVector4D(tint * 0.5f + QVector3D(0.45f, 0.45f, 0.45f), 0.75f);
+        const QVector4D faint(color.x(), color.y(), color.z(), color.w() * 0.4f);
+        const QVector3D dir = light.direction.lengthSquared() > 0 ? light.direction.normalized()
+                                                                  : QVector3D(0, -1, 0);
+        const QVector3D anchor = helperAnchor(light);
+        switch (light.type) {
+        case ViewLight::Type::Directional: {
+            // A sun: a disc with rays, and an arrow the way the light goes.
+            const float r = 0.3f;
+            addCircle(lines, anchor, dir, r, color, 24);
+            QVector3D u, v;
+            basis(dir, u, v);
+            for (int k = 0; k < 8; ++k) {
+                const float a = 2.0f * float(M_PI) * k / 8;
+                const QVector3D radial = u * std::cos(a) + v * std::sin(a);
+                addLine(lines, anchor + radial * r * 1.3f, anchor + radial * r * 1.8f, color);
+            }
+            const QVector3D tip = anchor + dir * 1.2f;
+            addLine(lines, anchor, tip, color);
+            for (const QVector3D& side : {u, -u, v, -v})
+                addLine(lines, tip, tip - dir * 0.25f + side * 0.12f, color);
+            break;
+        }
+        case ViewLight::Type::Spot: {
+            // A cone, out to the range (or a few units).
+            const float length = light.range > 0 ? qMin(light.range, 4.0f) : 3.0f;
+            const float radius =
+                length * std::tan(qDegreesToRadians(qBound(1.0f, light.outerAngle, 89.0f)));
+            const QVector3D base = light.position + dir * length;
+            addCircle(lines, base, dir, radius, color);
+            QVector3D u, v;
+            basis(dir, u, v);
+            for (const QVector3D& side : {u, -u, v, -v})
+                addLine(lines, light.position, base + side * radius, color);
+            addCircle(lines, light.position, dir, 0.12f, color, 16);
+            break;
+        }
+        case ViewLight::Type::Point: {
+            for (const QVector3D& n : {QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)}) {
+                addCircle(lines, light.position, n, 0.2f, color, 20);
+                if (light.range > 0)
+                    addCircle(lines, light.position, n, light.range, faint, 64);
+            }
+            break;
+        }
+        }
+    }
+
+    // The move gizmo on the selected point or spot light.
+    if (selectedLight >= 0 && selectedLight < renderer->lights.size() &&
+        renderer->lights[selectedLight].type != ViewLight::Type::Directional) {
+        const QVector3D at = gizmoAxis >= 0 ? gizmoPosition : renderer->lights[selectedLight].position;
+        const float length = gizmoLength();
+        const QVector4D axisColors[3] = {{0.95f, 0.3f, 0.3f, 1}, {0.4f, 0.9f, 0.35f, 1},
+                                         {0.35f, 0.55f, 1.0f, 1}};
+        for (int axis = 0; axis < 3; ++axis) {
+            QVector3D d;
+            d[axis] = 1.0f;
+            QVector3D u, v;
+            basis(d, u, v);
+            const QVector4D c = axis == gizmoAxis ? QVector4D(1, 1, 0.4f, 1) : axisColors[axis];
+            const QVector3D tip = at + d * length;
+            addLine(lines, at, tip, c);
+            for (const QVector3D& side : {u, -u, v, -v})
+                addLine(lines, tip, tip - d * length * 0.18f + side * length * 0.07f, c);
+        }
+    }
+    if (lines.isEmpty())
+        return;
+
+    if (!lineProgram) {
+        lineProgram = new QOpenGLShaderProgram(this);
+        lineProgram->addShaderFromSourceCode(QOpenGLShader::Vertex, kLineVert);
+        lineProgram->addShaderFromSourceCode(QOpenGLShader::Fragment, kLineFrag);
+        lineProgram->bindAttributeLocation("a_position", 0);
+        lineProgram->bindAttributeLocation("a_color", 1);
+        lineProgram->link();
+        lineVao = new QOpenGLVertexArrayObject(this);
+        lineVao->create();
+        lineBuffer = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);
+        lineBuffer->create();
+        lineBuffer->setUsagePattern(QOpenGLBuffer::DynamicDraw);
+    }
+
+    lineVao->bind();
+    lineBuffer->bind();
+    lineBuffer->allocate(lines.constData(), int(lines.size() * sizeof(LineVertex)));
+    // Re-sent every frame: see reassertAttribArrays in renderer.cpp.
+    for (int attrib : {0, 1}) {
+        gl->glDisableVertexAttribArray(attrib);
+        gl->glEnableVertexAttribArray(attrib);
+    }
+    gl->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(LineVertex), nullptr);
+    gl->glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(LineVertex),
+                              reinterpret_cast<void*>(3 * sizeof(float)));
+
+    gl->glViewport(0, 0, deviceSize.width(), deviceSize.height());
+    gl->glDisable(GL_DEPTH_TEST);
+    gl->glEnable(GL_BLEND);
+    gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    lineProgram->bind();
+    lineProgram->setUniformValue("u_ViewProjection", shownViewProj);
+    gl->glDrawArrays(GL_LINES, 0, int(lines.size()));
+    lineProgram->release();
+    gl->glDisable(GL_BLEND);
+    lineBuffer->release();
+    lineVao->release();
 }

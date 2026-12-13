@@ -85,6 +85,9 @@ constexpr const char* EditorBg           = "editor.bg";
 constexpr const char* EditorGutter       = "editor.gutter";
 constexpr const char* EditorGutterText   = "editor.gutterText";
 constexpr const char* EditorCurrentLine  = "editor.currentLine";
+constexpr const char* EditorBracketMatch = "editor.bracketMatch";
+constexpr const char* EditorFindMatch    = "editor.findMatch";
+constexpr const char* EditorUsage        = "editor.usage";
 constexpr const char* DiagError          = "diag.error";
 constexpr const char* DiagWarning        = "diag.warning";
 

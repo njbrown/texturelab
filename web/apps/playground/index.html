@@ -25,6 +25,16 @@
                     <span id="progress-text">Rendering…</span>
                 </div>
 
+                <div class="gate" id="gate" hidden>
+                    <img class="gate-thumb" id="gate-thumb" alt="" hidden />
+                    <div class="gate-card">
+                        <h1 id="gate-title">This texture runs custom shader code</h1>
+                        <p id="gate-text">Shader code runs on your GPU. Code that never finishes can freeze the page until the browser resets the GPU.</p>
+                        <ul class="gate-notes" id="gate-notes"></ul>
+                        <button type="button" class="primary" id="gate-run">Run</button>
+                    </div>
+                </div>
+
                 <div class="drop-overlay" id="drop-overlay" hidden>
                     <div>Drop to render</div>
                 </div>
@@ -77,6 +87,10 @@
                             <option value="1024">1024</option>
                             <option value="2048">2048</option>
                         </select>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" id="ask-shaders" />
+                        <span>Ask before running custom shaders</span>
                     </label>
                 </div>
 

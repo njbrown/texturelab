@@ -8,6 +8,7 @@
 
 #include "props.h"
 
+#include <QColor>
 #include <QJsonObject>
 #include <QMetaType>
 #include <QJsonValue>
@@ -85,6 +86,19 @@ struct ShaderParam {
     bool operator==(const ShaderParam& o) const;
 };
 
+// What feeds an input in a standalone preview (spec §B4.3): the shader
+// shown with no graph using it. Stored in shader.json's "preview".
+struct PreviewSource {
+    enum Kind { None, Color, Image };
+    Kind kind = None;
+    QColor color = QColor(128, 128, 128);
+    QString image; // "asset:…"
+    bool operator==(const PreviewSource& o) const
+    {
+        return kind == o.kind && color == o.color && image == o.image;
+    }
+};
+
 struct ShaderDefinition {
     int version = 1;
     QList<ShaderPort> inputs;
@@ -96,6 +110,10 @@ struct ShaderDefinition {
     QJsonObject extra;
 
     const ShaderPort* input(const QString& id) const;
+
+    // The standalone preview's source for an input; None when unset.
+    PreviewSource previewSource(const QString& inputId) const;
+    void setPreviewSource(const QString& inputId, const PreviewSource& source);
     const ShaderParam* param(const QString& id) const;
 
     QJsonObject toJson() const;
@@ -177,6 +195,28 @@ QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine);
 // identifiers only; comments are left as they are.
 QString renameIdentifier(const QString& code, const QString& from, const QString& to);
 
+// Where the identifier `name` is used in `code`: {start, length} of every
+// whole-identifier occurrence outside comments.
+QList<QPair<int, int>> findIdentifier(const QString& code, const QString& name);
+
+// The names code uses for an interface item: an input's `name` and
+// `name_connected`, a parameter's `prop_name`, an output's `out_name`.
+QStringList codeNamesFor(const ShaderDefinition& def, const QString& itemId);
+
+// What shader code can call or read besides GLSL itself (spec §B5 "Help"),
+// read from the generated preamble and libraries so it can't drift from
+// them: randomFloat, sampleGradient, evalCurve, _textureSize, _seed, …
+struct ApiEntry {
+    QString name;      // "randomFloat"
+    QString signature; // "float randomFloat(int index, float start, float end)"
+    QString doc;       // one line, may be empty
+    bool isVariable = false;
+};
+QList<ApiEntry> apiReference();
+
+// The declared or API name closest to `word` (a likely typo), or empty.
+QString suggestName(const ShaderDefinition& def, const QString& word);
+
 // `code` following a rename in the interface of `before` to `after`: every
 // input, parameter and output whose name changed is renamed where the code
 // uses it (`name`, `name_connected`, `prop_name`, `out_name`).
@@ -186,5 +226,19 @@ QString renameInCode(const QString& code, const ShaderDefinition& before,
 // The starting point for a new shader: one color input, a scale and tint.
 ShaderDefinition filterTemplateDefinition();
 QString filterTemplateCode();
+
+// Starting points offered by Add Custom Shader and the editor's Templates
+// menu (spec §B5): Generator, Filter, Blend, Normal from Height, Gradient
+// Map. Each validates and compiles everywhere.
+struct ShaderTemplate {
+    QString id;   // "filter"
+    QString name; // "Filter"
+    QString description;
+    ShaderDefinition definition;
+    QString code;
+};
+QList<ShaderTemplate> templates();
+// The template with `id`; Filter when there is none.
+ShaderTemplate shaderTemplate(const QString& id);
 
 } // namespace shadersource

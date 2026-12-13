@@ -1,0 +1,22 @@
+{
+    "version": 1,
+    "inputs": [
+        {"id": "in_a1b2c3", "name": "image", "label": "Image", "kind": "color"},
+        {"id": "in_d4e5f6", "name": "mask", "kind": "grayscale"}
+    ],
+    "params": [
+        {"id": "p_000001", "name": "amount", "label": "Amount", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+        {"id": "p_000002", "name": "count", "type": "int", "default": 3, "min": 1, "max": 10},
+        {"id": "p_000003", "name": "invert", "type": "bool", "default": false},
+        {"id": "p_000004", "name": "tint", "type": "color", "default": {"r": 1, "g": 0.5019607843137255, "b": 0.25098039215686274, "a": 1}},
+        {"id": "p_000005", "name": "mode", "type": "enum", "options": ["Add", "Multiply"]},
+        {"id": "p_000006", "name": "note", "type": "string", "default": "hello"},
+        {"id": "p_000007", "name": "ramp", "type": "gradient"},
+        {"id": "p_000008", "name": "overlay", "type": "image", "default": null},
+        {"id": "p_000009", "name": "shape", "type": "curve", "group": "Advanced"},
+        {"id": "p_000010", "name": "precision", "type": "float"}
+    ],
+    "outputs": [{"id": "out_0001", "name": "output", "kind": "color"}],
+    "clampOutput": true,
+    "includes": []
+}

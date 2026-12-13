@@ -18,6 +18,8 @@ export {
     createRuntime,
     TextureRuntime,
     EvaluationResult,
+    ContextLostError,
+    type ContextLossInfo,
     type RuntimeOptions,
     type EvaluateOptions,
     type EvaluateProgress,
@@ -39,6 +41,25 @@ export {
     type ProjectParseOptions,
 } from "./package.js";
 export type { RenderTargetFormat } from "./gl/context.js";
+export {
+    parseShaderDefinition,
+    validateShaderDefinition,
+    shaderDeclarations,
+    lintShaderCode,
+    loadShaderTexture,
+    isValidShaderIdentifier,
+    isReservedShaderName,
+    shaderUniformVectors,
+    shaderSamplers,
+    ShaderInstanceNode,
+    SHADER_INSTANCE_TYPE,
+    SHADER_LIMITS,
+    type ShaderDefinition,
+    type ShaderPort,
+    type ShaderParam,
+    type ShaderProblem,
+    type ShaderTexture,
+} from "./shader.js";
 export { TextureNode, MultiPassNode } from "./node.js";
 export * from "./props.js";
 export { Gradient, type GradientPoint } from "./gradient.js";

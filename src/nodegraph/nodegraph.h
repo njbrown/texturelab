@@ -87,6 +87,8 @@ protected:
 
     void mouseDoubleClickEvent(QMouseEvent* event) override;
 
+    void contextMenuEvent(QContextMenuEvent* event) override;
+
     void drawBackground(QPainter* painter, const QRectF& r) override;
 
     void showEvent(QShowEvent* event) override;
@@ -155,6 +157,10 @@ signals:
     // null nodeptr means no active node selected
     void nodeSelectionChanged(const NodePtr& node);
     void nodeDoubleClicked(const NodePtr& node);
+    // Right-click on a node (selected first), at `globalPos`.
+    void nodeContextMenuRequested(const NodePtr& node, const QPoint& globalPos);
+    // Right-click on empty space (or a frame or comment).
+    void backgroundContextMenuRequested(const QPoint& globalPos);
 
     // null ptr means no active frame/comment selected
     void frameSelectionChanged(const FramePtr& frame);

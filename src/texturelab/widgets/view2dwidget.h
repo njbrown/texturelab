@@ -42,8 +42,11 @@ public:
 
     void setSelectedNode(const TextureNodePtr& node);
     void clearSelection();
+    TextureNodePtr selectedNode() const { return node; }
 
     void setTextureRenderer(TextureRenderer* renderer);
+    // Also refresh on another renderer's renders (the shader preview's).
+    void followRenderer(TextureRenderer* renderer);
 
     void reRenderNode();
 
@@ -54,7 +57,7 @@ public:
 private:
     void showToast(const QString& message, int duration = 2000);
 
-private slots:
+public slots:
     void saveTextureAsImage();
     void toggleTileView();
     void recenterView();
