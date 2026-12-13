@@ -36,4 +36,7 @@ private:
     QList<CommentPtr> _comments;
     QList<FramePtr> _frames;
     QList<PastedVariableLink> _variableLinks;
+    // Textures the pasted nodes use that the file didn't have: added with
+    // the paste, removed by its undo.
+    QList<TextureProjectPtr> _textures;
 };

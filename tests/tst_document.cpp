@@ -8,6 +8,7 @@
 #include "models.h"
 #include "package/assetstore.h"
 #include "package/tlab.h"
+#include "clipboard.h"
 #include "project.h"
 #include "props.h"
 #include "textureinstancenode.h"
@@ -113,6 +114,7 @@ private slots:
     void graphInstanceCyclesAreRefused();
     void graphInstanceNestingIsCapped();
     void graphInstanceDriftHeals();
+    void pastedInstancesBringTheirTextures();
 };
 
 void TestDocument::wrapGivesOneTexture()
@@ -1146,6 +1148,78 @@ void TestDocument::graphInstanceDriftHeals()
     doc->graphEdited(tile);
     QCOMPARE(second->props.value("v_tint")->getValue().value<QColor>(), QColor(10, 20, 30));
     QCOMPARE(node->props.value("v_tint")->getValue().value<QColor>(), QColor(0, 255, 0));
+}
+
+// Copying a node that uses a texture carries that texture, and the ones it
+// uses (spec §A9): pasted into a file without them, copies come along under
+// new ids; pasted where they exist, the file's own are used.
+void TestDocument::pastedInstancesBringTheirTextures()
+{
+    auto host = TextureProject::createEmpty();
+    host->name = "Host";
+    auto doc = TextureDocument::wrap(host);
+    auto tile = makeTile(doc);
+    auto nest = TextureProject::createEmpty();
+    nest->name = "Nest";
+    doc->insertTexture(int(doc->textures.size()), nest);
+    auto inner = useTexture(nest, tile, "inner_inst");
+    doc->bindInstance(nest, inner);
+    auto nestOut = addGraphNode(nest, "output", "n_out");
+    nest->addConnection(inner, "o_albedo", nestOut, "image");
+    auto node = useTexture(host, nest, "inst");
+    doc->bindInstance(host, node);
+    QVERIFY(instanceOf(node)->isBound());
+
+    Clipboard::copyItems(host, {"inst"}, {}, {});
+
+    // Another file: both textures come along, renamed apart from its own.
+    auto other = TextureProject::createEmpty();
+    other->name = "Other";
+    auto otherDoc = TextureDocument::wrap(other);
+    auto clash = TextureProject::createEmpty();
+    clash->name = "Tile";
+    otherDoc->insertTexture(1, clash);
+    QList<TextureNodePtr> nodes;
+    QList<ConnectionPtr> connections;
+    QList<CommentPtr> comments;
+    QList<FramePtr> frames;
+    QList<TextureProjectPtr> textures;
+    QVERIFY(Clipboard::pasteItems(other, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures));
+    QCOMPARE(nodes.size(), 1);
+    QCOMPARE(textures.size(), 2);
+    TextureProjectPtr nestCopy, tileCopy;
+    for (const auto& t : textures)
+        (t->name == "Nest" ? nestCopy : tileCopy) = t;
+    QVERIFY(nestCopy && tileCopy);
+    QCOMPARE(tileCopy->name, QString("Tile 2"));
+    QVERIFY(nestCopy->textureId != nest->textureId);
+    QVERIFY(tileCopy->textureId != tile->textureId);
+    auto* pasted = instanceOf(nodes.first());
+    QCOMPARE(pasted->refTextureId, nestCopy->textureId);
+    QVERIFY(pasted->outputs.contains("n_out"));
+    auto innerCopy = nestCopy->nodes.value("inner_inst");
+    QVERIFY(innerCopy && innerCopy->isTextureInstance());
+    QCOMPARE(instanceOf(innerCopy)->refTextureId, tileCopy->textureId);
+    QVERIFY(instanceOf(innerCopy)->isBound());
+    QCOMPARE(tileCopy->variables.size(), 2);
+
+    // Added the way the paste command does, they bind for real.
+    other->nodes[pasted->id] = nodes.first();
+    for (const auto& t : textures)
+        otherDoc->insertTexture(int(otherDoc->textures.size()), t);
+    QVERIFY(pasted->isBound());
+    QVERIFY(!pasted->hasDrift());
+    QVERIFY(otherDoc->usesTexture(other, tileCopy->textureId));
+
+    // The same file: nothing comes along.
+    nodes.clear();
+    textures.clear();
+    QVERIFY(Clipboard::pasteItems(host, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures));
+    QCOMPARE(nodes.size(), 1);
+    QVERIFY(textures.isEmpty());
+    QCOMPARE(instanceOf(nodes.first())->refTextureId, nest->textureId);
 }
 
 QTEST_MAIN(TestDocument)
