@@ -156,6 +156,7 @@ void Project::bindShaderInstances(
         if (shader && !shader->isShader())
             shader.reset();
         instance->bind(shader, connected);
+        texture->syncOutputUses(node);
     }
 }
 
@@ -506,9 +507,9 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
         QJsonObject conObj;
         conObj["leftNodeId"] = con->leftNode->id;
         // Only a port other than the default: a legacy .texture has none.
-        if (!con->leftNodeOutputName.isEmpty() &&
-            con->leftNodeOutputName != QLatin1String("output"))
-            conObj["leftNodeOutput"] = con->leftNodeOutputName;
+        const QString output = con->leftNode->fileOutputName(con->leftNodeOutputName);
+        if (!output.isEmpty() && output != QLatin1String("output"))
+            conObj["leftNodeOutput"] = output;
         conObj["rightNodeId"] = con->rightNode->id;
         conObj["rightNodeInput"] = con->rightNodeInputName;
         conList.append(conObj);
@@ -568,10 +569,13 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
         default: continue;
         }
         // The legacy form (a node id) for a node's only output.
-        if (it.value().port == QLatin1String("output"))
+        const auto channelNode = texture->nodes.value(it.value().node);
+        const QString port =
+            channelNode ? channelNode->fileOutputName(it.value().port) : it.value().port;
+        if (port == QLatin1String("output"))
             channelsObj[key] = it.value().node;
         else
-            channelsObj[key] = QJsonObject{{"node", it.value().node}, {"port", it.value().port}};
+            channelsObj[key] = QJsonObject{{"node", it.value().node}, {"port", port}};
     }
     QJsonObject editorObj;
     editorObj["textureChannels"] = channelsObj;

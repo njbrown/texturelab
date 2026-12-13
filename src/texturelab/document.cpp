@@ -188,6 +188,7 @@ void TextureDocument::bindInstance(const TextureProjectPtr& texture,
     if (shader && !shader->isShader())
         shader.reset();
     instance->bind(shader, connected);
+    texture->syncOutputUses(node);
 }
 
 void TextureDocument::syncShaderInstances(const QString& shaderId)

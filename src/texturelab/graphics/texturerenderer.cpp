@@ -728,7 +728,7 @@ bool TextureRenderer::initializeNodeGraphicsResources(RenderNode& rn,
 GLuint TextureRenderer::nodeTexture(const TextureNodePtr& node, const QString& port) const
 {
     const RenderNode* rn = renderNodeFor(node);
-    auto* fbo = rn ? rn->output(port) : nullptr;
+    auto* fbo = rn ? rn->output(port.isEmpty() ? port : node->resolveOutput(port)) : nullptr;
     return fbo ? fbo->texture() : 0;
 }
 
@@ -736,7 +736,7 @@ QOpenGLFramebufferObject* TextureRenderer::nodeFramebuffer(const TextureNodePtr&
                                                            const QString& port) const
 {
     const RenderNode* rn = renderNodeFor(node);
-    return rn ? rn->output(port) : nullptr;
+    return rn ? rn->output(port.isEmpty() ? port : node->resolveOutput(port)) : nullptr;
 }
 
 QOpenGLShaderProgram* TextureRenderer::nodeProgram(const TextureNodePtr& node) const
@@ -949,14 +949,15 @@ bool TextureRenderer::isRenderComplete() const
 
 QImage TextureRenderer::readNodeImage(const TextureNodePtr& node, const QString& port)
 {
+    const QString resolved = port.isEmpty() || !node ? port : node->resolveOutput(port);
     const RenderNode* rn = renderNodeFor(node);
-    if (!rn || !rn->output(port) || rn->width <= 0 || rn->height <= 0)
+    if (!rn || !rn->output(resolved) || rn->width <= 0 || rn->height <= 0)
         return QImage();
 
     ContextScope scope(ctx, surface);
     rendersync::waitOnCurrentContext();
     QImage image(rn->width, rn->height, QImage::Format_RGBA8888);
-    gl->glBindTexture(GL_TEXTURE_2D, rn->output(port)->texture());
+    gl->glBindTexture(GL_TEXTURE_2D, rn->output(resolved)->texture());
     gl->glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
     gl->glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -966,13 +967,14 @@ QImage TextureRenderer::readNodeImage(const TextureNodePtr& node, const QString&
 
 QByteArray TextureRenderer::readNodePixels(const TextureNodePtr& node, const QString& port)
 {
+    const QString resolved = port.isEmpty() || !node ? port : node->resolveOutput(port);
     const RenderNode* rn = renderNodeFor(node);
-    if (!rn || !rn->output(port) || rn->width <= 0 || rn->height <= 0)
+    if (!rn || !rn->output(resolved) || rn->width <= 0 || rn->height <= 0)
         return QByteArray();
     ContextScope scope(ctx, surface);
     rendersync::waitOnCurrentContext();
     QByteArray pixels(qsizetype(rn->width) * rn->height * 16, 0);
-    gl->glBindTexture(GL_TEXTURE_2D, rn->output(port)->texture());
+    gl->glBindTexture(GL_TEXTURE_2D, rn->output(resolved)->texture());
     gl->glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     gl->glBindTexture(GL_TEXTURE_2D, 0);
     return pixels;
@@ -1409,6 +1411,12 @@ QOpenGLShaderProgram* TextureRenderer::linkProgram(const QString& fragmentSource
     program->bindAttributeLocation("a_pos", (int)VertexUsage::Position);
     program->bindAttributeLocation("a_color", (int)VertexUsage::Color);
     program->bindAttributeLocation("a_texCoord", (int)VertexUsage::TexCoord0);
+    // A multi-output shader's fragment outputs, in its output order (GLSL
+    // 1.50 has no layout(location)). Names a program lacks are ignored.
+    if (ok)
+        for (int i = 0; i < ShaderDefinition::kMaxOutputs; ++i)
+            gl->glBindFragDataLocation(program->programId(), GLuint(i),
+                                       shadersource::fragOutputName(i).toLatin1().constData());
     ok = ok && program->link();
     if (!ok) {
         if (log)

@@ -216,7 +216,13 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
         );
         if (existing >= 0) connections.splice(existing, 1);
 
-        connections.push({ leftNodeId, leftNodeOutput, rightNodeId, rightNodeInput });
+        // A shader instance's ports are its output ids; "output" is the first.
+        connections.push({
+            leftNodeId,
+            leftNodeOutput: nodes.get(leftNodeId)!.resolveOutput(leftNodeOutput),
+            rightNodeId,
+            rightNodeInput,
+        });
         upstream.set(rightNodeId, [...(upstream.get(rightNodeId) ?? []), leftNodeId]);
     }
 
@@ -234,7 +240,7 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
         const value = channels[channel];
         const id = isObject(value) ? value.node : value;
         const port = isObject(value) && typeof value.port === "string" && value.port ? value.port : "output";
-        if (typeof id === "string" && id) textureChannels[channel] = { node: id, port };
+        if (typeof id === "string" && id) textureChannels[channel] = { node: id, port: nodes.get(id)?.resolveOutput(port) ?? port };
     }
 
     const exportObj = isObject(json.export) ? json.export : {};

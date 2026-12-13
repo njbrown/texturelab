@@ -117,6 +117,31 @@ export class GlContext {
         return FORMATS[this.format];
     }
 
+    /**
+     * Render to several targets at once (a multi-output shader): target i at
+     * COLOR_ATTACHMENT0 + i, all drawn. Undo with unbindExtraTargets().
+     */
+    bindTargets(texs: PooledTexture[]): void {
+        const gl = this.gl;
+        this.bindTarget(texs[0]!);
+        if (texs.length < 2) return;
+        const buffers: number[] = [];
+        texs.forEach((tex, i) => {
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, tex.texture, 0);
+            buffers.push(gl.COLOR_ATTACHMENT0 + i);
+        });
+        gl.drawBuffers(buffers);
+    }
+
+    /** Back to one target after bindTargets() with `count` of them. */
+    unbindExtraTargets(count: number): void {
+        if (count < 2) return;
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+        for (let i = 1; i < count; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, null, 0);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    }
+
     bindTarget(tex: PooledTexture): void {
         const gl = this.gl;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);

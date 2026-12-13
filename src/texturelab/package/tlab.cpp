@@ -44,11 +44,22 @@ QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
         shaders |= node->isShaderInstance();
         graphInputs |= node->typeName == QLatin1String(GraphInputNode::kTypeName);
     }
-    for (const auto& con : connections)
-        multiOutput |= con && !con->leftNodeOutputName.isEmpty() &&
-                       con->leftNodeOutputName != QLatin1String("output");
-    for (const auto& ref : channels)
-        multiOutput |= ref.port != QLatin1String("output");
+    // Ports as a file names them: a node's only output is "output".
+    QHash<QString, TextureNodePtr> byId;
+    for (const auto& node : nodes)
+        if (node)
+            byId.insert(node->id, node);
+    for (const auto& con : connections) {
+        if (!con || !con->leftNode)
+            continue;
+        const QString port = con->leftNode->fileOutputName(con->leftNodeOutputName);
+        multiOutput |= !port.isEmpty() && port != QLatin1String("output");
+    }
+    for (const auto& ref : channels) {
+        const auto node = byId.value(ref.node);
+        const QString port = node ? node->fileOutputName(ref.port) : ref.port;
+        multiOutput |= port != QLatin1String("output");
+    }
     QStringList features;
     if (shaders)
         features << QLatin1String(kCustomShadersFeature)
@@ -62,8 +73,21 @@ QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
 
 QStringList graphFeatures(const TextureProject& texture)
 {
-    return graphFeatures(texture.nodes.values(), texture.connections.values(),
-                         texture.textureChannels.values());
+    QStringList features = graphFeatures(texture.nodes.values(), texture.connections.values(),
+                                         texture.textureChannels.values());
+    // A shader with several outputs: an older app reads its shader.json as
+    // invalid and would render nothing.
+    if (texture.isShader() && texture.shader &&
+        texture.shader->definition.outputs.size() > 1 &&
+        !features.contains(QLatin1String(kMultiOutputFeature))) {
+        features << QLatin1String(kMultiOutputFeature);
+        QStringList ordered;
+        for (const auto& f : knownFeatures())
+            if (features.contains(f))
+                ordered << f;
+        features = ordered;
+    }
+    return features;
 }
 
 FileKind sniff(const QByteArray& head)

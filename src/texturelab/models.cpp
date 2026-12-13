@@ -72,7 +72,8 @@ ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,
     con->rightNode = rightNode;
 
     con->leftNodeOutputName =
-        leftNodeOutput.isEmpty() ? QStringLiteral("output") : leftNodeOutput;
+        leftNode ? leftNode->resolveOutput(leftNodeOutput)
+                 : (leftNodeOutput.isEmpty() ? QStringLiteral("output") : leftNodeOutput);
     con->rightNodeInputName = rightNodeInput;
 
     this->connections[con->id] = con;
@@ -81,6 +82,26 @@ ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,
     // downstream of it must re-render
     markNodeAsDirty(rightNode);
     return con;
+}
+
+void TextureProject::syncOutputUses(const TextureNodePtr& node)
+{
+    if (!node)
+        return;
+    QSet<QString> used;
+    for (const auto& con : std::as_const(connections)) {
+        if (con->leftNode != node)
+            continue;
+        con->leftNodeOutputName = node->resolveOutput(con->leftNodeOutputName);
+        used.insert(con->leftNodeOutputName);
+    }
+    for (auto it = textureChannels.begin(); it != textureChannels.end(); ++it) {
+        if (it->node != node->id)
+            continue;
+        it->port = node->resolveOutput(it->port);
+        used.insert(it->port);
+    }
+    node->setUsedOutputs(used);
 }
 
 ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,

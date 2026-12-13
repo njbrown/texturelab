@@ -24,6 +24,14 @@ static QList<nodegraph::PortSpec> outputSpecs(const TextureNodePtr& node)
         spec.label = label == output ? QString() : label;
         specs.append(spec);
     }
+    for (const auto& output : node->missingOutputs()) {
+        nodegraph::PortSpec spec;
+        spec.name = output;
+        const QString label = node->outputLabel(output);
+        spec.label = label == output ? QString() : label;
+        spec.missing = true;
+        specs.append(spec);
+    }
     return specs;
 }
 

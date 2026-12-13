@@ -61,6 +61,22 @@ Fixture makeFixture()
     return f;
 }
 
+QJsonObject jsonEntryOf(const QByteArray& zipBytes, const QString& name)
+{
+    mz_zip_archive zip = {};
+    if (!mz_zip_reader_init_mem(&zip, zipBytes.constData(), size_t(zipBytes.size()), 0))
+        return {};
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_file_to_heap(&zip, name.toUtf8().constData(), &size, 0);
+    QJsonObject obj;
+    if (data) {
+        obj = QJsonDocument::fromJson(QByteArray(static_cast<const char*>(data), int(size))).object();
+        mz_free(data);
+    }
+    mz_zip_reader_end(&zip);
+    return obj;
+}
+
 QJsonObject manifestOf(const QByteArray& zipBytes)
 {
     mz_zip_archive zip = {};
@@ -137,6 +153,8 @@ private slots:
     void usagesSkipComments();
     void previewSourcesRoundTripAndKeepImages();
     void sharedFixturesMatch();
+    void multiOutputCodeRewrites();
+    void multiOutputShadersSaveAndRequireTheFeature();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -265,7 +283,17 @@ void TestShaderTexture::validationRejectsBadInterfaces()
     out.id = QStringLiteral("o_2");
     out.name = QStringLiteral("second");
     twoOutputs.outputs.append(out);
-    QVERIFY(!twoOutputs.isValid()); // B-1: one output
+    QVERIFY(twoOutputs.isValid()); // up to 4 (B-4)
+    auto fiveOutputs = twoOutputs;
+    for (int i = 3; i <= 5; ++i) {
+        out.id = QStringLiteral("o_%1").arg(i);
+        out.name = QStringLiteral("extra%1").arg(i);
+        fiveOutputs.outputs.append(out);
+    }
+    QVERIFY(!fiveOutputs.isValid());
+    auto noOutputs = base;
+    noOutputs.outputs.clear();
+    QVERIFY(!noOutputs.isValid());
 
     auto noOptions = base;
     ShaderParam e;
@@ -786,6 +814,108 @@ void TestShaderTexture::sharedFixturesMatch()
         QVERIFY2(pr.open(QIODevice::ReadOnly), qPrintable(file));
         QCOMPARE(QString::fromUtf8(probs), QString::fromUtf8(pr.readAll()));
     }
+}
+
+// Adding a second output rewrites process() to write out_<name> (spec
+// §B3.6); going back to one output undoes it. Both forms compile.
+void TestShaderTexture::multiOutputCodeRewrites()
+{
+    const QString single = QStringLiteral(
+        "// returns the tint\n"
+        "vec4 helper(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+        "vec4 process(vec2 uv)\n{\n"
+        "    if (uv.x > 0.5) return helper(uv);\n"
+        "    return mix(vec4(0.0), prop_tint, (uv.y));\n}\n");
+    const QString multi = shadersource::toMultiOutputCode(single, "output");
+    QCOMPARE(multi, QStringLiteral(
+        "// returns the tint\n"
+        "vec4 helper(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+        "void process(vec2 uv)\n{\n"
+        "    if (uv.x > 0.5) { out_output = helper(uv); return; }\n"
+        "    { out_output = mix(vec4(0.0), prop_tint, (uv.y)); return; }\n}\n"));
+    QCOMPARE(shadersource::toSingleOutputCode(multi, "output"), single);
+    // No process to rewrite: unchanged.
+    QCOMPARE(shadersource::toMultiOutputCode("float f() { return 1.0; }", "output"),
+             QStringLiteral("float f() { return 1.0; }"));
+
+    ShaderDefinition def;
+    ShaderParam tint;
+    tint.id = "p_tint";
+    tint.name = "tint";
+    tint.type = PropType::Color;
+    def.params.append(tint);
+    def.outputs = shadersource::filterTemplateDefinition().outputs;
+    QVERIFY2(shadersource::validate(def, single).isEmpty(), "one output compiles");
+    ShaderPort second;
+    second.id = "o_second";
+    second.name = "second";
+    def.outputs.append(second);
+    const auto problems = shadersource::validate(def, multi + "\n");
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.isEmpty() ? QString() : problems.first().message));
+    // ES output locations are explicit; desktop ones are bound at link.
+    const QString es = shadersource::assemble(def, multi, true);
+    QVERIFY(es.contains("layout(location = 1) out vec4 _fragOut1;"));
+    QVERIFY(es.contains("vec4 out_second = vec4(0.0, 0.0, 0.0, 1.0);"));
+    QVERIFY(es.contains("_fragOut1 = clamp(out_second, 0.0, 1.0);"));
+    def.clampOutput = false;
+    QVERIFY(shadersource::assemble(def, multi, false).contains("_fragOut1 = out_second;"));
+}
+
+// A single-output shader's instance keeps the legacy file form; a second
+// output makes the file require multiOutput and connections name it.
+void TestShaderTexture::multiOutputShadersSaveAndRequireTheFeature()
+{
+    auto f = makeFixture();
+    auto out = f.graph->library->createNode("output");
+    f.graph->addNode(out);
+    auto con = f.graph->addConnection(f.instance, out, out->inputs.value(0));
+    QCOMPARE(con->leftNodeOutputName, QStringLiteral("o_out"));
+
+    auto written = tlab::write(*f.doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    QVERIFY(!manifestOf(written.bytes).value("requiredFeatures").toArray().contains(QJsonValue("multiOutput")));
+    const QString graphPath = f.graph->textureId + ".graph.json";
+    for (const auto& c : jsonEntryOf(written.bytes, graphPath).value("connections").toArray())
+        QCOMPARE(c.toObject().value("leftNodeOutput").toString(), QStringLiteral("output"));
+
+    // A second output.
+    auto def = f.shader->shader->definition;
+    ShaderPort mask;
+    mask.id = "o_mask";
+    mask.name = "mask";
+    mask.kind = "grayscale";
+    def.outputs.append(mask);
+    f.doc->setShaderCode(f.shader, shadersource::toMultiOutputCode(f.shader->shader->code, "output"));
+    f.doc->setShaderDefinition(f.shader, def);
+    QCOMPARE(f.instance->outputs, QStringList({"o_out", "o_mask"}));
+    auto out2 = f.graph->library->createNode("output");
+    f.graph->addNode(out2);
+    f.graph->addConnection(f.instance, "o_mask", out2, out2->inputs.value(0));
+
+    written = tlab::write(*f.doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    QVERIFY(manifestOf(written.bytes).value("requiredFeatures").toArray().contains(QJsonValue("multiOutput")));
+    QStringList ports;
+    for (const auto& c : jsonEntryOf(written.bytes, graphPath).value("connections").toArray())
+        if (c.toObject().value("leftNodeId").toString() == f.instance->id)
+            ports << c.toObject().value("leftNodeOutput").toString();
+    ports.sort();
+    QCOMPARE(ports, QStringList({"o_mask", "o_out"}));
+    QCOMPARE(jsonEntryOf(written.bytes, f.shader->textureId + ".shader.json")
+                 .value("outputs").toArray().size(), 2);
+
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    auto doc = Project::loadDocument(read);
+    auto graph = doc->entryTexture();
+    auto inst = graph->getNodeById(f.instance->id);
+    QCOMPARE(inst->outputs, QStringList({"o_out", "o_mask"}));
+    QStringList loaded;
+    for (const auto& con : graph->connections)
+        if (con->leftNode == inst)
+            loaded << con->leftNodeOutputName;
+    loaded.sort();
+    QCOMPARE(loaded, QStringList({"o_mask", "o_out"}));
 }
 
 QTEST_MAIN(TestShaderTexture)

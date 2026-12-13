@@ -27,7 +27,7 @@ import {
 export const SHADER_INSTANCE_TYPE = "@texture";
 
 /** WebGL2 baseline (spec §B3.7), the same numbers as the desktop. */
-export const SHADER_LIMITS = { uniformVectors: 200, samplers: 15, outputs: 1 } as const;
+export const SHADER_LIMITS = { uniformVectors: 200, samplers: 15, outputs: 4 } as const;
 
 export interface ShaderPort {
     id: string;
@@ -208,7 +208,7 @@ export function validateShaderDefinition(def: ShaderDefinition): ShaderProblem[]
     }
     for (const out of def.outputs) check(out.id, out.name, `out_${out.name}`, "output");
 
-    if (def.outputs.length !== SHADER_LIMITS.outputs) error("", "A shader has exactly one output.");
+    if (def.outputs.length < 1 || def.outputs.length > SHADER_LIMITS.outputs) error("", `A shader has 1 to ${SHADER_LIMITS.outputs} outputs.`);
     const samplers = shaderSamplers(def);
     if (samplers > SHADER_LIMITS.samplers)
         error("", `Inputs and image parameters use ${samplers} texture units; the limit is ${SHADER_LIMITS.samplers}.`);
@@ -258,7 +258,7 @@ function stripComments(code: string): string {
  * compiler only knows ES, so this catches what would work in one and not the
  * other, and loops that can hang the GPU.
  */
-export function lintShaderCode(code: string): ShaderProblem[] {
+export function lintShaderCode(code: string, outputs = 1): ShaderProblem[] {
     const problems: ShaderProblem[] = [];
     const lines = stripComments(code).split("\n");
     const rules: { re: RegExp; severity: "error" | "warning"; message: string }[] = [
@@ -273,8 +273,10 @@ export function lintShaderCode(code: string): ShaderProblem[] {
     lines.forEach((text, i) => {
         for (const rule of rules) if (rule.re.test(text)) problems.push({ severity: rule.severity, line: i + 1, message: rule.message });
     });
-    if (!/\bvec4\s+process\s*\(\s*vec2\s+\w+\s*\)\s*\{/.test(lines.join("\n")))
-        problems.push({ severity: "error", line: 0, message: "The code needs a vec4 process(vec2 uv) function." });
+    // One output: process() returns it. Several: it writes out_<name> (§B3.6).
+    const type = outputs > 1 ? "void" : "vec4";
+    if (!new RegExp(`\\b${type}\\s+process\\s*\\(\\s*vec2\\s+\\w+\\s*\\)\\s*\\{`).test(lines.join("\n")))
+        problems.push({ severity: "error", line: 0, message: `The code needs a ${type} process(vec2 uv) function.` });
     return problems;
 }
 
@@ -290,7 +292,7 @@ export interface ShaderTexture {
 
 export function loadShaderTexture(id: string, name: string, definitionJson: unknown, code: string): ShaderTexture {
     const { definition, problems } = parseShaderDefinition(definitionJson);
-    problems.push(...validateShaderDefinition(definition), ...lintShaderCode(code));
+    problems.push(...validateShaderDefinition(definition), ...lintShaderCode(code, definition.outputs.length));
     return { id, name, definition, code, problems };
 }
 
@@ -399,6 +401,11 @@ export class ShaderInstanceNode extends TextureNode {
         return this.shader ? shaderDeclarations(this.shader.definition) : super.uniformDeclarations();
     }
 
+    override multiOutputNames(): string[] | null {
+        const outs = this.shader?.definition.outputs ?? [];
+        return outs.length > 1 ? outs.map((o) => o.name) : null;
+    }
+
     /** Build the ports and props from `shader`, applying the saved overrides. */
     bind(shader: ShaderTexture | null, overrides: Record<string, unknown>): void {
         this.shader = shader;
@@ -413,6 +420,8 @@ export class ShaderInstanceNode extends TextureNode {
         this.title = shader.name;
         this.shaderSource = shader.code;
         this.clampOutput = def.clampOutput;
+        // Output ports are the shader's output ids, in location order.
+        this.outputs = def.outputs.map((o) => o.id);
         for (const input of def.inputs) {
             this.inputs.push(input.id);
             this.inputNames.set(input.id, input.name);

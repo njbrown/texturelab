@@ -168,6 +168,11 @@ public:
     ConnectionPtr addConnection(TextureNodePtr leftNode, TextureNodePtr rightNode,
                                 QString rightNodeInput);
 
+    // Connections and channels from `node` name its ports as it has them
+    // now (see TextureNode::resolveOutput), and the node knows which ports
+    // are used. Called when a node's outputs may have changed.
+    void syncOutputUses(const TextureNodePtr& node);
+
     ConnectionPtr removeConnection(const QString& leftNode,
                                    const QString& rightNode,
                                    const QString& rightNodeInput);
@@ -247,6 +252,30 @@ public:
     virtual QString inputLabel(const QString& port) const { return port; }
     // What the graph shows for an output port.
     virtual QString outputLabel(const QString& port) const { return port; }
+    // The port a connection or channel naming `port` reads: "output" (the
+    // file's default) and empty name a node's first output. A shader
+    // instance keys its ports by output id, so its "output" is the first
+    // output's id.
+    virtual QString resolveOutput(const QString& port) const
+    {
+        if (outputs.contains(port))
+            return port;
+        if (port.isEmpty() || port == QLatin1String("output"))
+            return outputs.value(0, QStringLiteral("output"));
+        return port;
+    }
+    // How a file names `port`: "output" when it's the node's only output,
+    // so single-output graphs keep the legacy form and need no feature.
+    virtual QString fileOutputName(const QString& port) const
+    {
+        return outputs.size() == 1 && port == outputs.first() ? QStringLiteral("output")
+                                                              : port;
+    }
+    // The output ports connections or channels use; ones the node no longer
+    // has are drawn as missing (a shader instance whose shader dropped an
+    // output).
+    virtual void setUsedOutputs(const QSet<QString>& ports) { Q_UNUSED(ports); }
+    virtual QStringList missingOutputs() const { return {}; }
 
     // Node kinds with a file form of their own (the format's `@` nodes)
     // read and write it here: after the props on load, after the common

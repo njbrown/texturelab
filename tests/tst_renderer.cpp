@@ -154,6 +154,7 @@ private slots:
     void gpuResetStopsRenderingAndNamesTheNode();
     void rendersEveryOutputOfANode();
     void graphInputPreviewsByKind();
+    void rendersAFourOutputShader();
 };
 
 void TestRenderer::initTestCase()
@@ -879,6 +880,73 @@ void TestRenderer::graphInputPreviewsByKind()
         const QColor got = renderer.readNodeImage(inputs[i]).pixelColor(8, 8);
         QVERIFY2(near(got, expected[i]), qPrintable(QString("kind %1: %2").arg(i).arg(got.name(QColor::HexArgb))));
     }
+}
+
+// A shader with four outputs writes them in one pass, each to its own
+// port; "output" means the first; connections follow an output by id through
+// a reorder, and a removed output's connection is kept as a missing port
+// (spec B-4, §B3.6).
+void TestRenderer::rendersAFourOutputShader()
+{
+    auto s = makeShaderScene(QStringLiteral(
+        "void process(vec2 uv)\n{\n"
+        "    out_a = vec4(1.0, 0.0, 0.0, 1.0);\n"
+        "    out_b = vec4(0.0, 1.0, 0.0, 1.0);\n"
+        "    out_c = vec4(0.0, 0.0, 1.0, 1.0);\n"
+        "    out_d = vec4(0.25, 0.5, 0.75, 1.0) * 2.0;\n}\n"));
+    ShaderDefinition def = s.shader->shader->definition;
+    def.outputs.clear();
+    for (const QString& name : {"a", "b", "c", "d"}) {
+        ShaderPort out;
+        out.id = "o_" + name;
+        out.name = name;
+        def.outputs.append(out);
+    }
+    s.doc->setShaderDefinition(s.shader, def);
+    QCOMPARE(s.node->outputs, QStringList({"o_a", "o_b", "o_c", "o_d"}));
+    // The channel set in makeShaderScene said "output": the first.
+    QCOMPARE(s.graph->textureChannels[TextureChannel::Albedo].port, QString("o_a"));
+
+    auto out = s.graph->library->createNode("output");
+    s.graph->addNode(out);
+    s.graph->addConnection(s.node, "o_c", out, out->inputs.value(0));
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY2(compiled.size() == 1 && compiled[0][1].toBool(), "the shader compiles");
+    auto at = [&](const TextureNodePtr& n, const QString& port) {
+        return renderer.readNodeImage(n, port).pixelColor(32, 32);
+    };
+    QCOMPARE(at(s.node, "o_a"), QColor(255, 0, 0));
+    QCOMPARE(at(s.node, "o_b"), QColor(0, 255, 0));
+    QCOMPARE(at(s.node, "o_c"), QColor(0, 0, 255));
+    QCOMPARE(at(s.node, "o_d"), QColor(128, 255, 255)); // clamped
+    QCOMPARE(at(s.node, "output"), QColor(255, 0, 0));
+    QCOMPARE(at(out, QString()), QColor(0, 0, 255));
+
+    // Reordered: c is still c.
+    std::swap(def.outputs[0], def.outputs[2]);
+    s.doc->setShaderDefinition(s.shader, def);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(s.node, "o_c"), QColor(0, 0, 255));
+    QCOMPARE(at(s.node, "o_a"), QColor(255, 0, 0));
+    QCOMPARE(at(out, QString()), QColor(0, 0, 255));
+
+    // c removed (and the code with it): the connection stays, drawn missing.
+    def.outputs.removeAt(0);
+    s.doc->setShaderCode(s.shader, QStringLiteral(
+        "void process(vec2 uv)\n{\n"
+        "    out_a = vec4(1.0, 0.0, 0.0, 1.0);\n"
+        "    out_b = vec4(0.0, 1.0, 0.0, 1.0);\n"
+        "    out_d = vec4(1.0);\n}\n"));
+    s.doc->setShaderDefinition(s.shader, def);
+    QCOMPARE(s.node->missingOutputs(), QStringList({"o_c"}));
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.nodeTexture(s.node, "o_c"), GLuint(0));
+    QCOMPARE(at(s.node, "o_b"), QColor(0, 255, 0));
 }
 
 int main(int argc, char** argv)

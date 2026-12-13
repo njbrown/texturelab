@@ -85,6 +85,12 @@ ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
         typeMenu->addAction(typeLabel(t), this, [this, t]() { addParam(t); });
     addParamButton->setMenu(typeMenu);
     bar->addWidget(addParamButton);
+    addOutputButton = barButton(":/icons/plus.svg", "Output",
+                                QStringLiteral("Add an output (up to %1)")
+                                    .arg(ShaderDefinition::kMaxOutputs),
+                                this);
+    connect(addOutputButton, &QToolButton::clicked, this, &ShaderInterfaceWidget::addOutput);
+    bar->addWidget(addOutputButton);
     bar->addStretch(1);
     upButton = barButton(QString(), "▲", "Move up", this);
     connect(upButton, &QToolButton::clicked, this, [this]() { moveSelected(-1); });
@@ -186,6 +192,8 @@ void ShaderInterfaceWidget::refresh()
     for (QWidget* w : std::initializer_list<QWidget*>{addInputButton, addParamButton, removeButton,
                                                       upButton, downButton, tree, clamp})
         w->setEnabled(on);
+    addOutputButton->setEnabled(on && current->shader->definition.outputs.size() <
+                                          ShaderDefinition::kMaxOutputs);
     if (!on) {
         title->setText("Interface");
         tree->clear();
@@ -334,6 +342,43 @@ void ShaderInterfaceWidget::addParam(PropType::Value type)
         selectItem(p.id);
 }
 
+bool ShaderInterfaceWidget::applyWithCode(const ShaderDefinition& after, const QString& code,
+                                          const QString& text)
+{
+    if (!current || !stack)
+        return false;
+    if (code == current->shader->code)
+        return apply(after, text);
+    stack->beginMacro(text);
+    const bool ok = apply(after, text);
+    if (ok)
+        stack->push(new ShaderCodeCommand(document, current, current->shader->code, code));
+    stack->endMacro();
+    return ok;
+}
+
+void ShaderInterfaceWidget::addOutput()
+{
+    if (!current)
+        return;
+    auto def = current->shader->definition;
+    if (def.outputs.size() >= ShaderDefinition::kMaxOutputs)
+        return;
+    ShaderPort out;
+    out.id = def.newId("o");
+    out.name = def.uniqueName("output");
+    out.label = out.name.left(1).toUpper() + out.name.mid(1);
+    // Going from one output to two changes the code contract (spec §B3.6):
+    // process() writes out_<name> instead of returning a value.
+    QString code = current->shader->code;
+    if (def.outputs.size() == 1)
+        code = shadersource::toMultiOutputCode(code, def.outputs[0].name);
+    def.outputs.append(out);
+    formItemId = out.id;
+    if (applyWithCode(def, code, "Add Shader Output"))
+        selectItem(out.id);
+}
+
 void ShaderInterfaceWidget::removeSelected()
 {
     const QString id = selectedId();
@@ -341,8 +386,18 @@ void ShaderInterfaceWidget::removeSelected()
         return;
     auto def = current->shader->definition;
     if (kindOf(id) == Kind::Output) {
-        error->setText("A shader needs its output.");
-        error->setVisible(true);
+        if (def.outputs.size() <= 1) {
+            error->setText("A shader needs an output.");
+            error->setVisible(true);
+            return;
+        }
+        def.outputs.removeIf([&](const ShaderPort& p) { return p.id == id; });
+        // Back to one output: process() returns it again.
+        QString code = current->shader->code;
+        if (def.outputs.size() == 1)
+            code = shadersource::toSingleOutputCode(code, def.outputs[0].name);
+        formItemId.clear();
+        applyWithCode(def, code, "Remove Shader Output");
         return;
     }
     def.inputs.removeIf([&](const ShaderPort& p) { return p.id == id; });
@@ -368,7 +423,7 @@ void ShaderInterfaceWidget::moveSelected(int delta)
             }
         return false;
     };
-    if (move(def.inputs) || move(def.params)) {
+    if (move(def.inputs) || move(def.params) || move(def.outputs)) {
         formItemId = id;
         apply(def, "Reorder Shader Interface");
         selectItem(id);

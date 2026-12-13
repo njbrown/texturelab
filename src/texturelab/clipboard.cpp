@@ -1,5 +1,6 @@
 #include "clipboard.h"
 #include "shaderinstancenode.h"
+#include "document.h"
 #include "jsonutils.h"
 #include "libraries/library.h"
 #include "props.h"
@@ -64,7 +65,7 @@ void Clipboard::copyItems(TextureProjectPtr project,
             nodeIdSet.contains(con->rightNode->id)) {
             QJsonObject obj;
             obj["leftNodeId"] = con->leftNode->id;
-            obj["leftNodeOutput"] = con->leftNodeOutputName;
+            obj["leftNodeOutput"] = con->leftNode->fileOutputName(con->leftNodeOutputName);
             obj["rightNodeId"] = con->rightNode->id;
             obj["rightNodeInput"] = con->rightNodeInputName;
             conArray.append(obj);
@@ -238,6 +239,10 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
                 prop->fromJsonValue(propObj[key]);
         }
         node->readJson(obj);
+        // A shader instance takes its ports from its shader now, so the
+        // connections below land on them.
+        if (node->isShaderInstance() && project->document)
+            project->document->bindInstance(project, node);
 
         if (outLinks) {
             auto links = obj["variableLinks"].toObject();
@@ -270,9 +275,8 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         con->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         con->leftNode = leftNode;
         con->rightNode = rightNode;
-        con->leftNodeOutputName = obj["leftNodeOutput"].toString("output");
-        if (con->leftNodeOutputName.isEmpty())
-            con->leftNodeOutputName = QStringLiteral("output");
+        con->leftNodeOutputName =
+            leftNode->resolveOutput(obj["leftNodeOutput"].toString("output"));
         con->rightNodeInputName = obj["rightNodeInput"].toString();
         outConnections.append(con);
     }

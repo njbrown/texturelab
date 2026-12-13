@@ -100,6 +100,25 @@ export class TextureNode {
         return decls;
     }
 
+    /**
+     * The port a connection or channel naming `port` reads: "output" (the
+     * file's default) and "" name the first output. Like
+     * TextureNode::resolveOutput.
+     */
+    resolveOutput(port: string): string {
+        if (this.outputs.includes(port)) return port;
+        if (port === "" || port === "output") return this.outputs[0] ?? "output";
+        return port;
+    }
+
+    /**
+     * GLSL names of the outputs a multi-output shader writes (`out_<name>`),
+     * in location order; null for the usual single `vec4 process`.
+     */
+    multiOutputNames(): string[] | null {
+        return null;
+    }
+
     addInput(inputName: string): void {
         this.inputs.push(inputName);
     }

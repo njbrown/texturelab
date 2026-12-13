@@ -455,8 +455,8 @@ QList<ShaderProblem> ShaderDefinition::validate() const
         checkIdAndName(out.id, out.name, QStringLiteral("out_") + out.name,
                        QStringLiteral("output"));
 
-    if (outputs.size() != kMaxOutputs)
-        error(QString(), QStringLiteral("A shader has exactly one output."));
+    if (outputs.isEmpty() || outputs.size() > kMaxOutputs)
+        error(QString(), QStringLiteral("A shader has 1 to %1 outputs.").arg(kMaxOutputs));
     if (samplers() > kMaxSamplers)
         error(QString(), QStringLiteral("Inputs and image parameters use %1 "
                                         "texture units; the limit is %2.")
@@ -595,6 +595,27 @@ QString assemble(const ShaderDefinition& def, const QString& code, bool es,
                  int* codeLine)
 {
     QString preamble = RenderResourceCache::fragmentPreamble();
+    if (def.outputs.size() > 1) {
+        // process() writes the out_ globals; main() copies them to the
+        // fragment outputs. Declared here: main() comes before the code.
+        QString outs, copies;
+        for (int i = 0; i < def.outputs.size(); ++i) {
+            const QString frag = fragOutputName(i);
+            const QString global = QStringLiteral("out_") + def.outputs[i].name;
+            outs += (es ? QStringLiteral("layout(location = %1) out vec4 %2;\n").arg(i).arg(frag)
+                        : QStringLiteral("out vec4 %1;\n").arg(frag));
+            outs += QStringLiteral("vec4 %1 = vec4(0.0, 0.0, 0.0, 1.0);\n").arg(global);
+            copies += def.clampOutput
+                          ? QStringLiteral("%1 = clamp(%2, 0.0, 1.0);\n").arg(frag, global)
+                          : QStringLiteral("%1 = %2;\n").arg(frag, global);
+        }
+        preamble.replace(QStringLiteral("vec4 process(vec2 uv);"),
+                         QStringLiteral("void process(vec2 uv);"));
+        preamble.replace(QStringLiteral("out vec4 fragColor;"), outs);
+        preamble.replace(QStringLiteral("vec4 result = process(v_texCoord);"),
+                         QStringLiteral("process(v_texCoord);"));
+        preamble.replace(QStringLiteral("fragColor = clamp(result, 0.0, 1.0);"), copies);
+    }
     if (!def.clampOutput)
         preamble.replace(QStringLiteral("fragColor = clamp(result, 0.0, 1.0);"),
                          QStringLiteral("fragColor = result;"));
@@ -615,6 +636,11 @@ QString assemble(const ShaderDefinition& def, const QString& code, bool es,
     if (codeLine)
         *codeLine = int(source.count(QLatin1Char('\n'))) + 1;
     return source + code + QLatin1Char('\n');
+}
+
+QString fragOutputName(int location)
+{
+    return QStringLiteral("_fragOut%1").arg(location);
 }
 
 static QList<ShaderProblem> toProblems(const glsl::Result& r, int codeLine,
@@ -927,6 +953,110 @@ QString renameIdentifier(const QString& code, const QString& from, const QString
         ++i;
     }
     return out;
+}
+
+// Where `process` is defined with `returnType` in front: the offset of the
+// return type, and of the body's braces. False when there is no definition.
+static bool findProcess(const QString& code, const QString& returnType, int* typeAt,
+                        int* bodyOpen, int* bodyClose)
+{
+    auto isSpace = [](QChar c) { return c.isSpace(); };
+    for (const auto& [at, len] : findIdentifier(code, QStringLiteral("process"))) {
+        int b = at - 1;
+        while (b >= 0 && isSpace(code[b]))
+            --b;
+        const int typeStart = b - int(returnType.size()) + 1;
+        if (typeStart < 0 || QStringView(code).mid(typeStart, returnType.size()) != returnType)
+            continue;
+        if (typeStart > 0 && (code[typeStart - 1].isLetterOrNumber() ||
+                              code[typeStart - 1] == QLatin1Char('_')))
+            continue;
+        int i = at + len;
+        while (i < code.size() && isSpace(code[i]))
+            ++i;
+        if (i >= code.size() || code[i] != QLatin1Char('('))
+            continue;
+        const int close = int(code.indexOf(QLatin1Char(')'), i));
+        if (close < 0)
+            continue;
+        i = close + 1;
+        while (i < code.size() && isSpace(code[i]))
+            ++i;
+        if (i >= code.size() || code[i] != QLatin1Char('{'))
+            continue; // a prototype
+        // The matching brace, skipping comments.
+        int depth = 0;
+        for (int j = i; j < code.size(); ++j) {
+            const QChar c = code[j];
+            if (c == QLatin1Char('/') && j + 1 < code.size() && code[j + 1] == QLatin1Char('/')) {
+                const int end = int(code.indexOf(QLatin1Char('\n'), j));
+                j = end < 0 ? int(code.size()) : end;
+                continue;
+            }
+            if (c == QLatin1Char('/') && j + 1 < code.size() && code[j + 1] == QLatin1Char('*')) {
+                const int end = int(code.indexOf(QLatin1String("*/"), j + 2));
+                j = end < 0 ? int(code.size()) : end + 1;
+                continue;
+            }
+            if (c == QLatin1Char('{'))
+                ++depth;
+            else if (c == QLatin1Char('}') && --depth == 0) {
+                *typeAt = typeStart;
+                *bodyOpen = i;
+                *bodyClose = j;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+QString toMultiOutputCode(const QString& code, const QString& outputName)
+{
+    int typeAt = 0, open = 0, close = 0;
+    if (!findProcess(code, QStringLiteral("vec4"), &typeAt, &open, &close))
+        return code;
+    QString out = code;
+    // Last first, so earlier offsets hold.
+    auto returns = findIdentifier(code, QStringLiteral("return"));
+    for (int r = int(returns.size()) - 1; r >= 0; --r) {
+        const int at = returns[r].first;
+        if (at < open || at > close)
+            continue;
+        // The expression: up to the `;` outside parentheses.
+        int depth = 0, end = at + 6;
+        for (; end < close; ++end) {
+            const QChar c = code[end];
+            if (c == QLatin1Char('(') || c == QLatin1Char('['))
+                ++depth;
+            else if (c == QLatin1Char(')') || c == QLatin1Char(']'))
+                --depth;
+            else if (c == QLatin1Char(';') && depth <= 0)
+                break;
+        }
+        const QString expr = code.mid(at + 6, end - at - 6).trimmed();
+        if (end >= close || expr.isEmpty())
+            continue;
+        out.replace(at, end + 1 - at,
+                    QStringLiteral("{ out_%1 = %2; return; }").arg(outputName, expr));
+    }
+    out.replace(typeAt, 4, QStringLiteral("void"));
+    return out;
+}
+
+QString toSingleOutputCode(const QString& code, const QString& outputName)
+{
+    int typeAt = 0, open = 0, close = 0;
+    if (!findProcess(code, QStringLiteral("void"), &typeAt, &open, &close))
+        return code;
+    QString body = code.mid(open, close + 1 - open);
+    const QString name = QRegularExpression::escape(QStringLiteral("out_") + outputName);
+    body.replace(QRegularExpression(QStringLiteral(R"(\{\s*%1\s*=\s*([^;{}]*?)\s*;\s*return\s*;\s*\})").arg(name)),
+                 QStringLiteral("return \\1;"));
+    body.replace(QRegularExpression(QStringLiteral(R"(\b%1\s*=\s*([^;{}]*?)\s*;\s*return\s*;)").arg(name)),
+                 QStringLiteral("return \\1;"));
+    return code.left(typeAt) + QStringLiteral("vec4") + code.mid(typeAt + 4, open - typeAt - 4) +
+           body + code.mid(close + 1);
 }
 
 QString renameInCode(const QString& code, const ShaderDefinition& before,

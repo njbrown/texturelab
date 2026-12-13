@@ -133,7 +133,8 @@ struct ShaderDefinition {
     int samplers() const;
     static constexpr int kMaxUniformVectors = 200;
     static constexpr int kMaxSamplers = 15;
-    static constexpr int kMaxOutputs = 1; // B-1: one output (4 in B-4)
+    // WebGL2's guaranteed MAX_DRAW_BUFFERS: one pass writes them all.
+    static constexpr int kMaxOutputs = 4;
 
     // The uniforms user code can use: `<input>`, `<input>_connected` and
     // `prop_<name>`, as built-in nodes get them.
@@ -178,8 +179,27 @@ namespace shadersource {
 // web, and validation); otherwise desktop GLSL 1.50.
 // `codeLine` is set to the 1-based line the code's first line lands on, so
 // compiler lines map back with line - codeLine + 1.
+//
+// One output: `vec4 process(vec2 uv)` returns it. Two to four: `void
+// process(vec2 uv)` writes the globals `out_<name>` (opaque black to start),
+// and main() copies each to fragment output i (`_fragOut<i>`, bound to
+// location i; see fragOutputName).
 QString assemble(const ShaderDefinition& def, const QString& code, bool es,
                  int* codeLine = nullptr);
+
+// The fragment outputs of a multi-output shader, by location.
+QString fragOutputName(int location);
+
+// Code for a shader going from one output to several: `vec4 process` turns
+// into `void process`, and each `return x;` in it into
+// `{ out_<name> = x; return; }`. Returns `code` unchanged when it has no
+// `vec4 process(`.
+QString toMultiOutputCode(const QString& code, const QString& outputName);
+// The reverse, for a shader going back to one output: `void process` turns
+// into `vec4 process`, and `{ out_<name> = x; return; }` (and plain
+// `out_<name> = x; return;`) back into `return x;`. Other uses of the
+// outputs are left for the user (they show as errors).
+QString toSingleOutputCode(const QString& code, const QString& outputName);
 
 // Validates with glslang as GLSL ES 3.00 against the WebGL2 limits and as
 // GLSL 1.50, and maps the diagnostics to code lines. Empty when it

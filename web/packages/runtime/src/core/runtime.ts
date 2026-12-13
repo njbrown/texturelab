@@ -376,9 +376,13 @@ export class TextureRuntime {
 
                 this.drawing = { nodeId: node.id, typeName: node.typeName, title: node.title };
                 if (node instanceof ShaderInstanceNode && !node.unsupportedReason) this.lastCustomShader = this.drawing;
-                const target = this.ctx.acquire(size, size);
-                outputs.set(outputKey({ node: node.id, port: node.outputs[0] ?? "output" }), target);
-                this.ctx.bindTarget(target);
+                // A texture per output port; a multi-output shader draws them
+                // all in one pass (spec §B3.6).
+                const ports = node.outputs.length ? node.outputs : ["output"];
+                const targets = ports.map(() => this.ctx.acquire(size, size));
+                ports.forEach((port, i) => outputs.set(outputKey({ node: node.id, port }), targets[i]!));
+                const target = targets[0]!;
+                this.ctx.bindTargets(targets);
 
                 if (node.unsupportedReason) {
                     gl.clearColor(0, 0, 0, 1);
@@ -399,6 +403,18 @@ export class TextureRuntime {
                         gl.clear(gl.COLOR_BUFFER_BIT);
                     } else {
                         this.drawNode(node, program, doc, size, inputsOf.get(node.id), outputs, imageTextures);
+                    }
+                }
+                this.ctx.unbindExtraTargets(targets.length);
+
+                // Outputs nothing reads (the other ports of a multi-output
+                // node) go straight back to the pool.
+                for (const port of ports) {
+                    const key = outputKey({ node: node.id, port });
+                    if (!remainingUses.get(key) && !targetKeys.has(key)) {
+                        const tex = outputs.get(key);
+                        if (tex) this.ctx.release(tex);
+                        outputs.delete(key);
                     }
                 }
 
