@@ -16,6 +16,9 @@ import {
     ShaderInstanceNode,
     validateShaderDefinition,
 } from "../packages/runtime/src/core/shader.ts";
+import { parseTexture } from "../packages/runtime/src/core/document.ts";
+import { GraphInputNode } from "../packages/runtime/src/core/graphinput.ts";
+import { KNOWN_FEATURES } from "../packages/runtime/src/core/package.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = resolve(here, "../../tests/fixtures/shaders");
@@ -93,6 +96,30 @@ const broken = loadShaderTexture("tex_2", "Broken", def, "vec4 process(vec2 uv) 
 const brokenNode = new ShaderInstanceNode();
 brokenNode.bind(broken, {});
 check(!!brokenNode.unsupportedReason?.includes("line 1"), "lint errors stop the node with the line", String(brokenNode.unsupportedReason));
+
+// Graph format, spec A-3b: named outputs, channel ports, graph inputs.
+{
+    const doc = parseTexture({
+        libraryVersion: "v3",
+        nodes: [
+            { id: "in", typeName: "@graphinput", properties: { name: "mask", kind: "normal", useFallback: false } },
+            { id: "blend", typeName: "blend", properties: {} },
+        ],
+        connections: [
+            { leftNodeId: "in", rightNodeId: "blend", rightNodeInput: "colorA" },
+            { leftNodeId: "in", leftNodeOutput: "alt", rightNodeId: "blend", rightNodeInput: "colorB" },
+        ],
+        editor: { textureChannels: { albedo: "blend", normal: { node: "in", port: "output" }, height: { node: "in", port: "alt" } } },
+    });
+    const input = doc.nodes.get("in");
+    check(input instanceof GraphInputNode, "@graphinput loads as a graph input");
+    check((input as GraphInputNode).kind === "normal", "graph input kind is read by name", (input as GraphInputNode)?.kind);
+    check((input as GraphInputNode).portName === "mask", "graph input name");
+    check(doc.connections.map((c) => c.leftNodeOutput).join() === "output,alt", "connections keep their output", JSON.stringify(doc.connections));
+    check(doc.textureChannels.albedo?.node === "blend" && doc.textureChannels.albedo.port === "output", "legacy channel is the first output");
+    check(doc.textureChannels.height?.port === "alt", "channel keeps its port");
+    check(KNOWN_FEATURES.includes("multiOutput") && KNOWN_FEATURES.includes("graphInputs"), "A-3b features are known");
+}
 
 console.log(failures ? `${failures} failed` : "shaders: all passed");
 process.exit(failures ? 1 : 0);

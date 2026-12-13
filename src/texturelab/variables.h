@@ -73,6 +73,10 @@ public:
     // Enum only. Empty = every option of the prop, with its original label.
     QList<EnumOption> options;
     QList<VariableLink> links;
+    // Part of the texture's public interface (spec §A5): what a host graph
+    // using this texture as a node can set. True for variables from files
+    // that don't say, as every variable used to be public.
+    bool exposed = true;
 
     TextureVariable() = default;
     ~TextureVariable();

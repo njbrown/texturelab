@@ -35,7 +35,7 @@ DeleteItemsCommand::DeleteItemsCommand(TextureProjectPtr project,
     // stale id here is later looked up by passTextureChannelsToViewer3D().
     for (auto it = _project->textureChannels.constBegin();
          it != _project->textureChannels.constEnd(); ++it) {
-        if (deletedNodeIds.contains(it.value()))
+        if (deletedNodeIds.contains(it.value().node))
             _channelAssignments.insert(it.key(), it.value());
     }
 
@@ -177,7 +177,7 @@ void DeleteItemsCommand::undo()
         auto rightNode = _project->getNodeById(sc.rightNodeId);
         if (!leftNode || !rightNode)
             continue;
-        _project->addConnection(leftNode, rightNode, sc.rightInput);
+        _project->addConnection(leftNode, sc.leftOutput, rightNode, sc.rightInput);
         auto leftG  = _scene->getNodeById(sc.leftNodeId);
         auto rightG = _scene->getNodeById(sc.rightNodeId);
         if (leftG && rightG)

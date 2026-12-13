@@ -59,4 +59,10 @@ public:
     // package writer (package/tlab.h) starts from, and what in-app round
     // trips (library upgrade) use.
     static QJsonObject saveTextureJson(TextureProjectPtr texture);
+
+    // The texture's signature (spec §A5 "interface"): its @graphinput
+    // nodes, its output nodes and its exposed variables. Port ids are node
+    // ids, parameter ids variable ids; names are labels. A cache in the
+    // file: recomputed on every save and ignored on load.
+    static QJsonObject textureInterface(const TextureProject& texture);
 };

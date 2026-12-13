@@ -1,3 +1,5 @@
+#include "graphinputnode.h"
+#include <QCryptographicHash>
 #include "project.h"
 #include "libraries/library.h"
 #include "libraries/libraryversionmigrator.h"
@@ -201,8 +203,6 @@ TextureProjectPtr Project::loadTextureFromJson(
         node->exportName = nodeDef["exportName"].toString("");
         node->id = nodeDef["id"].toString();
         node->randomSeed = jsonutils::getLong(nodeDef["randomSeed"]);
-        if (node->isShaderInstance())
-            static_cast<ShaderInstanceNode*>(node.data())->readJson(nodeDef);
 
         // get position from scene
         // we're converging the scene and designer props into one
@@ -227,6 +227,7 @@ TextureProjectPtr Project::loadTextureFromJson(
             // else
             //     prop->setValue(jsonProp.toVariant());
         }
+        node->readJson(nodeDef);
 
         texture->nodes[node->id] = node;
     }
@@ -262,7 +263,10 @@ TextureProjectPtr Project::loadTextureFromJson(
             continue;
 
         QString rightNodeInputId = conObj["rightNodeInput"].toString();
-        texture->addConnection(leftNode, rightNode, rightNodeInputId);
+        // "output" when absent (spec §A5): every legacy node has one output.
+        const QString leftOutput = conObj["leftNodeOutput"].toString("output");
+        texture->addConnection(leftNode, leftOutput.isEmpty() ? QStringLiteral("output") : leftOutput,
+                               rightNode, rightNodeInputId);
     }
 
     // load comments
@@ -341,8 +345,11 @@ TextureProjectPtr Project::loadTextureFromJson(
             const QString nodeId = value.isObject()
                                        ? value.toObject()["node"].toString()
                                        : value.toString();
+            QString port = value.isObject() ? value.toObject()["port"].toString() : QString();
+            if (port.isEmpty())
+                port = QStringLiteral("output");
             if (channel != TextureChannel::None && !nodeId.isEmpty())
-                texture->textureChannels[channel] = nodeId;
+                texture->textureChannels[channel] = ChannelRef(nodeId, port);
         }
     }
 
@@ -390,7 +397,9 @@ TextureProjectPtr Project::loadTextureFromJson(
     static const QSet<QString> knownKeys = {
         "nodes",  "connections", "scene",     "libraryVersion",
         "textureWidth", "textureHeight", "randomSeed", "export",
-        "editor", "variables", "variablePresets", "activePreset"};
+        "editor", "variables", "variablePresets", "activePreset",
+        // Recomputed from the graph (spec §A5): the graph wins.
+        "interface"};
     for (auto it = json.begin(); it != json.end(); ++it)
         if (!knownKeys.contains(it.key()))
             texture->preserved.keys[it.key()] = it.value();
@@ -426,8 +435,7 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
             propObj[key] = node->props[key]->toJsonValue();
         }
         nodeDef["properties"] = propObj;
-        if (node->isShaderInstance())
-            static_cast<ShaderInstanceNode*>(node.data())->writeJson(nodeDef);
+        node->writeJson(nodeDef);
 
         nodeArray.append(nodeDef);
     }
@@ -497,13 +505,17 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
             continue;
         QJsonObject conObj;
         conObj["leftNodeId"] = con->leftNode->id;
+        // Only a port other than the default: a legacy .texture has none.
+        if (!con->leftNodeOutputName.isEmpty() &&
+            con->leftNodeOutputName != QLatin1String("output"))
+            conObj["leftNodeOutput"] = con->leftNodeOutputName;
         conObj["rightNodeId"] = con->rightNode->id;
         conObj["rightNodeInput"] = con->rightNodeInputName;
         conList.append(conObj);
     }
     auto conKey = [](const QJsonObject& c) {
-        return c["leftNodeId"].toString() + "\n" + c["rightNodeId"].toString() +
-               "\n" + c["rightNodeInput"].toString();
+        return c["leftNodeId"].toString() + "\n" + c["leftNodeOutput"].toString() + "\n" +
+               c["rightNodeId"].toString() + "\n" + c["rightNodeInput"].toString();
     };
     std::sort(conList.begin(), conList.end(),
               [&](const QJsonObject& a, const QJsonObject& b) {
@@ -555,7 +567,11 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
         case TextureChannel::AO:        key = "ao";        break;
         default: continue;
         }
-        channelsObj[key] = it.value();
+        // The legacy form (a node id) for a node's only output.
+        if (it.value().port == QLatin1String("output"))
+            channelsObj[key] = it.value().node;
+        else
+            channelsObj[key] = QJsonObject{{"node", it.value().node}, {"port", it.value().port}};
     }
     QJsonObject editorObj;
     editorObj["textureChannels"] = channelsObj;
@@ -595,4 +611,85 @@ QJsonObject Project::saveTextureJson(TextureProjectPtr texture)
     texture->savedVariableValues = variables::captureValues(texture->variables);
 
     return json;
+}
+
+QJsonObject Project::textureInterface(const TextureProject& texture)
+{
+    // Top to bottom as laid out in the graph, then by id: the order a host
+    // node shows its ports in.
+    QList<TextureNodePtr> graphInputs, outputs;
+    for (const auto& node : texture.nodes) {
+        if (!node)
+            continue;
+        if (node->typeName == QLatin1String(GraphInputNode::kTypeName))
+            graphInputs.append(node);
+        else if (node->typeName == QLatin1String("output"))
+            outputs.append(node);
+    }
+    auto byPosition = [](const TextureNodePtr& a, const TextureNodePtr& b) {
+        if (a->pos.y() != b->pos.y())
+            return a->pos.y() < b->pos.y();
+        if (a->pos.x() != b->pos.x())
+            return a->pos.x() < b->pos.x();
+        return a->id < b->id;
+    };
+    std::sort(graphInputs.begin(), graphInputs.end(), byPosition);
+    std::sort(outputs.begin(), outputs.end(), byPosition);
+
+    QJsonArray inputArray;
+    for (const auto& node : graphInputs) {
+        const auto* input = static_cast<const GraphInputNode*>(node.data());
+        inputArray.append(QJsonObject{{"id", node->id},
+                                      {"name", input->portName()},
+                                      {"kind", GraphInputNode::kindName(input->kind())}});
+    }
+
+    // An output's kind follows the channel it's shown in, else what it
+    // writes: one component is grayscale.
+    QJsonArray outputArray;
+    for (const auto& node : outputs) {
+        TextureChannel channel = TextureChannel::None;
+        for (auto it = texture.textureChannels.begin(); it != texture.textureChannels.end(); ++it)
+            if (it.value().node == node->id)
+                channel = it.key();
+        auto* components = node->props.value("components");
+        const bool single = components && components->getValue().toInt() >= 2;
+        QString kind = QStringLiteral("color");
+        if (channel == TextureChannel::Normal)
+            kind = QStringLiteral("normal");
+        else if (single || channel == TextureChannel::Height ||
+                 channel == TextureChannel::Roughness || channel == TextureChannel::Metalness ||
+                 channel == TextureChannel::AO || channel == TextureChannel::Alpha)
+            kind = QStringLiteral("grayscale");
+        auto* name = node->props.value("name");
+        outputArray.append(QJsonObject{{"id", node->id},
+                                       {"name", name ? name->getValue().toString() : QString()},
+                                       {"kind", kind}});
+    }
+
+    // Exposed variables, in display order. An enum carries a hash of its
+    // options, so a host can tell when they changed under it (§A6.1).
+    QJsonArray parameterArray;
+    for (const auto& var : texture.variables) {
+        if (!var || !var->exposed)
+            continue;
+        QJsonObject parameter{{"id", var->id},
+                              {"name", var->name()},
+                              {"type", TextureVariable::typeToString(var->type)}};
+        if (var->type == VariableType::Enum) {
+            QStringList labels;
+            for (const auto& option : var->effectiveOptions())
+                labels << QString::number(option.index) + ':' + option.label;
+            parameter.insert("optionsHash",
+                             QString::fromLatin1(
+                                 QCryptographicHash::hash(labels.join('\n').toUtf8(),
+                                                          QCryptographicHash::Sha1)
+                                     .toHex()));
+        }
+        parameterArray.append(parameter);
+    }
+
+    return QJsonObject{{"inputs", inputArray},
+                       {"outputs", outputArray},
+                       {"parameters", parameterArray}};
 }

@@ -56,7 +56,7 @@ void PasteCommand::redo()
         auto leftG  = _scene->getNodeById(con->leftNode->id);
         auto rightG = _scene->getNodeById(con->rightNode->id);
         if (leftG && rightG)
-            _scene->connectNodes(leftG, "output", rightG, con->rightNodeInputName);
+            _scene->connectNodes(leftG, con->leftNodeOutputName, rightG, con->rightNodeInputName);
     }
 
     for (auto& comment : _comments) {

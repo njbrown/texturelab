@@ -7,6 +7,8 @@
 
 #include <glformat.h>
 #include "graphics/texturerenderer.h"
+#include "graphics/noderenderer.h"
+#include "graphinputnode.h"
 #include "models.h"
 #include "project.h"
 #include "libraries/library.h"
@@ -84,13 +86,47 @@ ShaderScene makeShaderScene(const QString& code)
     inst->refTextureId = s.shader->textureId;
     s.node = TextureNodePtr(inst);
     s.graph->addNode(s.node);
-    s.graph->textureChannels[TextureChannel::Albedo] = s.node->id;
+    s.graph->textureChannels[TextureChannel::Albedo] = ChannelRef(s.node->id);
     return s;
 }
 
 const QString kTintCode = QStringLiteral("vec4 process(vec2 uv)\n{\n    return prop_tint;\n}\n");
 
+// Two outputs, each cleared to its own colour by a custom renderer: a red,
+// b blue (spec A-3b).
+struct ClearOutputsRenderer : NodeTextureRenderer {
+    void render(NodeRenderContext& ctx, const NodeRenderData&) override
+    {
+        const QList<QColor> colours{Qt::red, Qt::blue, Qt::green};
+        for (int i = 0; i < ctx.outputTextureIds.size(); ++i) {
+            ctx.cache->bindFboToTexture(ctx.outputTextureIds[i]);
+            ctx.gl->glViewport(0, 0, ctx.textureWidth, ctx.textureHeight);
+            const QColor c = colours.value(i);
+            ctx.gl->glClearColor(c.redF(), c.greenF(), c.blueF(), 1.0f);
+            ctx.gl->glClear(GL_COLOR_BUFFER_BIT);
+        }
+    }
+};
+
+struct TwoOutputNode : TextureNode {
+    TwoOutputNode()
+    {
+        typeName = "test_two_outputs";
+        outputs = {"a", "b"};
+        setShaderSource("vec4 process(vec2 uv) { return vec4(0.0); }");
+    }
+    std::shared_ptr<NodeTextureRenderer> createRenderer() override
+    {
+        return std::make_shared<ClearOutputsRenderer>();
+    }
+    std::shared_ptr<NodeRenderData> createRenderData() override
+    {
+        return std::make_shared<NodeRenderData>();
+    }
+};
+
 } // namespace
+
 
 class TestRenderer : public QObject {
     Q_OBJECT
@@ -116,6 +152,8 @@ private slots:
     void recreatedNodeKeepsItsTexture();
     void anImageIsUploadedOnce();
     void gpuResetStopsRenderingAndNamesTheNode();
+    void rendersEveryOutputOfANode();
+    void graphInputPreviewsByKind();
 };
 
 void TestRenderer::initTestCase()
@@ -146,7 +184,7 @@ void TestRenderer::rendersAFile()
     TextureRenderer renderer;
     renderer.setProject(project);
     QVERIFY(renderToCompletion(renderer));
-    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo]);
+    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo].node);
     QImage image = renderer.readNodeImage(albedo);
     QCOMPARE(image.size(), QSize(128, 128));
     // Copper's albedo is a flat copper colour.
@@ -236,7 +274,7 @@ void TestRenderer::switchingTexturesKeepsRenders()
 
     renderer.setProject(copper);
     QVERIFY(renderToCompletion(renderer));
-    auto albedo = copper->getNodeById(copper->textureChannels[TextureChannel::Albedo]);
+    auto albedo = copper->getNodeById(copper->textureChannels[TextureChannel::Albedo].node);
     const QImage before = renderer.readNodeImage(albedo);
     QHash<QString, QOpenGLFramebufferObject*> textures;
     for (const auto& n : copper->nodes)
@@ -601,7 +639,7 @@ void TestRenderer::gpuResetStopsRenderingAndNamesTheNode()
     project->textureWidth = project->textureHeight = 64;
     // The albedo node renders in any full pass, and something else
     // (what it depends on, at least) before it.
-    const QString victim = project->textureChannels[TextureChannel::Albedo];
+    const QString victim = project->textureChannels[TextureChannel::Albedo].node;
     QVERIFY(!victim.isEmpty());
     qputenv("TEXTURELAB_SIMULATE_GPU_RESET", victim.toUtf8());
     struct Restore {
@@ -673,7 +711,7 @@ void TestRenderer::rendersInBatches()
 
     // An edit re-renders the node and what's downstream of it, nothing else.
     rendered.clear();
-    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo]);
+    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo].node);
     project->markNodeAsDirty(albedo);
     QVERIFY(renderToCompletion(renderer));
     QStringList ids;
@@ -693,7 +731,7 @@ void TestRenderer::recreatedNodeKeepsItsTexture()
     TextureRenderer renderer;
     renderer.setProject(project);
     QVERIFY(renderToCompletion(renderer));
-    auto old = project->getNodeById(project->textureChannels[TextureChannel::Albedo]);
+    auto old = project->getNodeById(project->textureChannels[TextureChannel::Albedo].node);
     auto* fbo = renderer.nodeFramebuffer(old);
     QVERIFY(fbo);
     const QImage before = renderer.readNodeImage(old);
@@ -750,6 +788,89 @@ void TestRenderer::anImageIsUploadedOnce()
     project->markNodeAsDirty(b);
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(renderer.imageTextureCount(), 0);
+}
+
+// A node with several outputs renders each to its own texture; a connection
+// reads the output it names, a channel shows the port it names, and a port
+// the node drops is freed (spec A-3b).
+void TestRenderer::rendersEveryOutputOfANode()
+{
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 16;
+    auto split = TextureNodePtr(new TwoOutputNode());
+    split->id = "split";
+    project->addNode(split);
+    auto out = project->library->createNode("output");
+    project->addNode(out);
+    auto con = project->addConnection(split, "b", out, out->inputs.value(0));
+    project->textureChannels[TextureChannel::Albedo] = ChannelRef("split", "a");
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.nodeTexture(split, "a"));
+    QVERIFY(renderer.nodeTexture(split, "b"));
+    QVERIFY(renderer.nodeTexture(split, "a") != renderer.nodeTexture(split, "b"));
+    QCOMPARE(renderer.nodeTexture(split), renderer.nodeTexture(split, "a"));
+    QCOMPARE(renderer.readNodeImage(split, "a").pixelColor(8, 8), QColor(Qt::red));
+    QCOMPARE(renderer.readNodeImage(split, "b").pixelColor(8, 8), QColor(Qt::blue));
+    QCOMPARE(renderer.readNodeImage(out).pixelColor(8, 8), QColor(Qt::blue));
+    const auto& channel = project->textureChannels[TextureChannel::Albedo];
+    QCOMPARE(renderer.readNodeImage(project->getNodeById(channel.node), channel.port)
+                 .pixelColor(8, 8),
+             QColor(Qt::red));
+
+    // Rewired to the other output: the downstream node re-renders.
+    project->removeConnection(con->id);
+    project->addConnection(split, "a", out, out->inputs.value(0));
+    QVERIFY(!renderer.isNodeClean(out));
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(out).pixelColor(8, 8), QColor(Qt::red));
+
+    // A third port, then back to one: textures follow the port list.
+    split->outputs = {"a", "b", "c"};
+    split->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(split, "c").pixelColor(8, 8), QColor(Qt::green));
+    split->outputs = {"a"};
+    split->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.nodeTexture(split, "b"), GLuint(0));
+    QCOMPARE(renderer.nodeTexture(split, "c"), GLuint(0));
+    QCOMPARE(renderer.readNodeImage(split, "a").pixelColor(8, 8), QColor(Qt::red));
+}
+
+// Viewed on its own, a texture shows each graph input's preview: black for a
+// colour, mid grey for a grayscale, a flat normal, or the colour set.
+void TestRenderer::graphInputPreviewsByKind()
+{
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 16;
+    QList<TextureNodePtr> inputs;
+    for (int kind = 0; kind < 4; ++kind) {
+        auto n = project->library->createNode(GraphInputNode::kTypeName);
+        QVERIFY(n);
+        n->props["kind"]->setValue(qMin(kind, 2));
+        if (kind == 3) {
+            n->props["useFallback"]->setValue(true);
+            n->props["fallback"]->setValue(QColor(200, 40, 10));
+        }
+        project->addNode(n);
+        inputs << n;
+    }
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    auto near = [](const QColor& a, const QColor& b) {
+        return qAbs(a.red() - b.red()) <= 1 && qAbs(a.green() - b.green()) <= 1 &&
+               qAbs(a.blue() - b.blue()) <= 1 && a.alpha() == b.alpha();
+    };
+    const QList<QColor> expected{QColor(0, 0, 0), QColor(128, 128, 128),
+                                 QColor(128, 128, 255), QColor(200, 40, 10)};
+    for (int i = 0; i < 4; ++i) {
+        const QColor got = renderer.readNodeImage(inputs[i]).pixelColor(8, 8);
+        QVERIFY2(near(got, expected[i]), qPrintable(QString("kind %1: %2").arg(i).arg(got.name(QColor::HexArgb))));
+    }
 }
 
 int main(int argc, char** argv)

@@ -36,6 +36,8 @@ export class TextureNode {
     title = "";
 
     inputs: string[] = [];
+    /** Output ports, the first being the one a plain connection reads. */
+    outputs: string[] = ["output"];
 
     randomSeed = 0;
     exportName = "";

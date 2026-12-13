@@ -60,8 +60,8 @@ public:
     // "ref": {"texture"}, "seedOffset", "overrides", …}. readJson takes the
     // ref, seed, overrides and unknown keys; id, exportName and position
     // are the caller's, as for every node.
-    void readJson(const QJsonObject& nodeDef);
-    void writeJson(QJsonObject& nodeDef) const;
+    void readJson(const QJsonObject& nodeDef) override;
+    void writeJson(QJsonObject& nodeDef) const override;
 
     // Keys on the saved node this version doesn't know.
     QJsonObject unknownKeys;

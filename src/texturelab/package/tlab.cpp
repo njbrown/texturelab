@@ -1,4 +1,5 @@
 #include "tlab.h"
+#include "../graphinputnode.h"
 
 #include "libraries/libversion.h"
 #include "package/assetstore.h"
@@ -27,7 +28,42 @@ const char* const kScenesFeature = "presentationScenes";
 QStringList knownFeatures()
 {
     return {QLatin1String(kCustomShadersFeature),
-            QLatin1String(kTextureInstancesFeature)};
+            QLatin1String(kTextureInstancesFeature),
+            QLatin1String(kMultiOutputFeature),
+            QLatin1String(kGraphInputsFeature)};
+}
+
+QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
+                          const QList<ConnectionPtr>& connections,
+                          const QList<ChannelRef>& channels)
+{
+    bool shaders = false, multiOutput = false, graphInputs = false;
+    for (const auto& node : nodes) {
+        if (!node)
+            continue;
+        shaders |= node->isShaderInstance();
+        graphInputs |= node->typeName == QLatin1String(GraphInputNode::kTypeName);
+    }
+    for (const auto& con : connections)
+        multiOutput |= con && !con->leftNodeOutputName.isEmpty() &&
+                       con->leftNodeOutputName != QLatin1String("output");
+    for (const auto& ref : channels)
+        multiOutput |= ref.port != QLatin1String("output");
+    QStringList features;
+    if (shaders)
+        features << QLatin1String(kCustomShadersFeature)
+                 << QLatin1String(kTextureInstancesFeature);
+    if (multiOutput)
+        features << QLatin1String(kMultiOutputFeature);
+    if (graphInputs)
+        features << QLatin1String(kGraphInputsFeature);
+    return features;
+}
+
+QStringList graphFeatures(const TextureProject& texture)
+{
+    return graphFeatures(texture.nodes.values(), texture.connections.values(),
+                         texture.textureChannels.values());
 }
 
 FileKind sniff(const QByteArray& head)
@@ -466,6 +502,7 @@ QByteArray graphJson(const TextureProjectPtr& texture, QJsonValue* exportSetting
         *exportSettings = settings;
     graph.insert("id", texture->textureId);
     graph.insert("name", texture->name);
+    graph.insert("interface", Project::textureInterface(*texture));
 
     // Connections name the output they leave from; every node has one,
     // "output", until multi-output (§A7.2).
@@ -513,10 +550,11 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     LibVersion maxLib = libVersionFromString(document.textures.first()->libraryVersion);
     QList<QPair<QString, QByteArray>> graphs; // entry name -> bytes
     QJsonArray textures;
-    bool usesShaders = false;
+    QSet<QString> features;
     for (const auto& texture : document.textures) {
         if (texture->isShader() && texture->shader) {
-            usesShaders = true;
+            features.insert(QLatin1String(kCustomShadersFeature));
+            features.insert(QLatin1String(kTextureInstancesFeature));
             const ShaderTextureData& data = *texture->shader;
             const QJsonObject def = data.invalidDefinitionJson.isEmpty()
                                         ? data.definition.toJson()
@@ -536,8 +574,8 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
             textures.append(entry);
             continue;
         }
-        for (const auto& node : std::as_const(texture->nodes))
-            usesShaders |= node && node->isShaderInstance();
+        for (const auto& f : graphFeatures(*texture))
+            features.insert(f);
 
         // Export settings are the document's; the texture's copy is ignored.
         texture->exportFilePattern = document.exportFilePattern;
@@ -567,13 +605,13 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     manifest.insert("formatVersion", kFormatVersion);
     manifest.insert("appVersion", appVersion);
     manifest.insert("maxLibraryVersion", libVersionToString(maxLib));
-    // Older readers must refuse a file whose graphs use shader textures
-    // (§B3): they'd drop the nodes.
+    // Older readers must refuse a file using what they don't know (§A4.1):
+    // they'd drop shader and graph input nodes, or connect every output's
+    // connections to the first.
     QJsonArray required;
-    if (usesShaders) {
-        required.append(QLatin1String(kCustomShadersFeature));
-        required.append(QLatin1String(kTextureInstancesFeature));
-    }
+    for (const auto& f : knownFeatures())
+        if (features.contains(f))
+            required.append(f);
     manifest.insert("requiredFeatures", required);
     manifest.insert("entryTexture", document.entryTexture()->textureId);
     manifest.insert("textures", textures);

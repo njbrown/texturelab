@@ -173,10 +173,10 @@ public:
 
     // --- render state of a node (spec §A7.1) ---
     // The node's output texture, 0 until it has one.
-    GLuint nodeTexture(const TextureNodePtr& node,
-                       const QString& port = QStringLiteral("output")) const;
-    QOpenGLFramebufferObject* nodeFramebuffer(
-        const TextureNodePtr& node, const QString& port = QStringLiteral("output")) const;
+    // An empty port is the node's first output.
+    GLuint nodeTexture(const TextureNodePtr& node, const QString& port = QString()) const;
+    QOpenGLFramebufferObject* nodeFramebuffer(const TextureNodePtr& node,
+                                              const QString& port = QString()) const;
     // The program the node renders with (shared between nodes).
     QOpenGLShaderProgram* nodeProgram(const TextureNodePtr& node) const;
     // Rendered with its current revision and inputs (and so is everything
@@ -219,10 +219,10 @@ public:
     // Reads a node's current texture back as 8-bit RGBA, top row first.
     // Makes the renderer's context current (restoring the caller's), so it's
     // safe from any GUI-thread code. Null image if the node has no texture.
-    QImage readNodeImage(const TextureNodePtr& node);
+    QImage readNodeImage(const TextureNodePtr& node, const QString& port = QString());
     // The node's texture exactly as it is: RGBA32F, bottom row first. Empty
     // if the node has no texture.
-    QByteArray readNodePixels(const TextureNodePtr& node);
+    QByteArray readNodePixels(const TextureNodePtr& node, const QString& port = QString());
     // Ids of the active texture's nodes still waiting to render.
     QStringList unfinishedNodes() const;
 
@@ -247,7 +247,7 @@ private:
     bool initializeNodeGraphicsResources(RenderNode& rn, const TextureNodePtr& node);
     // False when the FBO could not be allocated — almost always the GPU being
     // out of memory for a w*h*16-byte RGBA32F target per node.
-    bool createNodeTexture(RenderNode& rn);
+    bool createNodeTexture(RenderNode& rn, const TextureNodePtr& node);
 
     // The inputs `node` would render with now.
     QList<RenderInputState> currentInputs(const RenderGraph& graph,

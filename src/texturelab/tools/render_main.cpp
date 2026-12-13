@@ -282,10 +282,10 @@ int main(int argc, char* argv[])
         for (auto it = current->textureChannels.begin();
              it != current->textureChannels.end(); ++it) {
             const QString name = channelName(it.key());
-            auto node = current->getNodeById(it.value());
+            auto node = current->getNodeById(it.value().node);
             if (name.isEmpty() || !node)
                 continue;
-            QImage image = renderer.readNodeImage(node);
+            QImage image = renderer.readNodeImage(node, it.value().port);
             if (image.isNull() || !image.save(outDir.filePath(name + ".png"))) {
                 std::fprintf(stderr, "couldn't write %s\n", qPrintable(name));
                 return 2;

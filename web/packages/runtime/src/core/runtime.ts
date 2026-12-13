@@ -7,13 +7,18 @@
 // - Intermediate textures are released as soon as their last consumer has
 //   rendered, so peak GPU memory follows graph width instead of node count.
 
-import { TEXTURE_CHANNELS, type TextureChannel, type TextureDocument } from "./document.js";
+import { TEXTURE_CHANNELS, type ChannelRef, type TextureChannel, type TextureDocument } from "./document.js";
 import { GlContext, setSampling, type PooledTexture, type RenderTargetFormat } from "./gl/context.js";
 import { NodeRenderContext, RenderResourceCache, type NodeInputBinding } from "./gl/noderenderer.js";
 import { assembleFragmentShader, ProgramCache, ShaderCompileError, uniformLocation, type Program } from "./gl/program.js";
 import type { TextureNode } from "./node.js";
 import type { ImageProp } from "./props.js";
 import { ShaderInstanceNode } from "./shader.js";
+
+/** Key of a node output in the evaluation's output map. */
+function outputKey(ref: ChannelRef): string {
+    return `${ref.node}\u0000${ref.port}`;
+}
 
 export interface RuntimeOptions {
     /**
@@ -277,21 +282,27 @@ export class TextureRuntime {
 
         const size = clampResolution(options.resolution ?? doc.width, this.maxResolution);
 
-        // inputs: rightNodeId -> inputName -> leftNodeId
-        const inputsOf = new Map<string, Map<string, string>>();
+        // inputs: rightNodeId -> inputName -> the left node's output.
+        const inputsOf = new Map<string, Map<string, ChannelRef>>();
         for (const c of doc.connections) {
             let m = inputsOf.get(c.rightNodeId);
             if (!m) inputsOf.set(c.rightNodeId, (m = new Map()));
-            m.set(c.rightNodeInput, c.leftNodeId);
+            m.set(c.rightNodeInput, { node: c.leftNodeId, port: c.leftNodeOutput });
         }
 
         // Channel targets.
-        const targets = new Map<TextureChannel, string>();
+        const targets = new Map<TextureChannel, ChannelRef>();
         for (const channel of TEXTURE_CHANNELS) {
-            const id = doc.textureChannels[channel];
-            if (!id) continue;
-            if (doc.nodes.has(id)) targets.set(channel, id);
-            else warnings.push({ kind: "missing-channel", message: `The ${channel} channel points at a node that didn't load` });
+            const ref = doc.textureChannels[channel];
+            if (!ref) continue;
+            if (doc.nodes.get(ref.node)?.outputs.includes(ref.port)) targets.set(channel, ref);
+            else
+                warnings.push({
+                    kind: "missing-channel",
+                    message: doc.nodes.has(ref.node)
+                        ? `The ${channel} channel points at an output ("${ref.port}") its node doesn't have`
+                        : `The ${channel} channel points at a node that didn't load`,
+                });
         }
 
         // Topological order of everything the targets depend on (DFS post-order).
@@ -300,20 +311,20 @@ export class TextureRuntime {
         const visit = (id: string) => {
             if (visited.has(id)) return;
             visited.add(id);
-            for (const left of inputsOf.get(id)?.values() ?? []) visit(left);
+            for (const left of inputsOf.get(id)?.values() ?? []) visit(left.node);
             order.push(doc.nodes.get(id)!);
         };
-        for (const id of targets.values()) visit(id);
+        for (const ref of targets.values()) visit(ref.node);
 
         // How many rendered nodes consume each node's output, so intermediates
         // can be released after their last use.
         const remainingUses = new Map<string, number>();
         for (const node of order) {
             for (const left of inputsOf.get(node.id)?.values() ?? []) {
-                remainingUses.set(left, (remainingUses.get(left) ?? 0) + 1);
+                remainingUses.set(outputKey(left), (remainingUses.get(outputKey(left)) ?? 0) + 1);
             }
         }
-        const targetIds = new Set(targets.values());
+        const targetKeys = new Set([...targets.values()].map(outputKey));
 
         // Compile every shader up front so the driver can work in parallel,
         // and decode embedded images meanwhile.
@@ -353,6 +364,8 @@ export class TextureRuntime {
         await Promise.all([this.programs.settle(nextFrame), ...imageLoads]);
         this.checkContext();
 
+        // Rendered outputs by outputKey. Every node renders its first port;
+        // a connection to a port the node doesn't have reads as unconnected.
         const outputs = new Map<string, PooledTexture>();
         let lastYield = performance.now();
         let done = 0;
@@ -364,7 +377,7 @@ export class TextureRuntime {
                 this.drawing = { nodeId: node.id, typeName: node.typeName, title: node.title };
                 if (node instanceof ShaderInstanceNode && !node.unsupportedReason) this.lastCustomShader = this.drawing;
                 const target = this.ctx.acquire(size, size);
-                outputs.set(node.id, target);
+                outputs.set(outputKey({ node: node.id, port: node.outputs[0] ?? "output" }), target);
                 this.ctx.bindTarget(target);
 
                 if (node.unsupportedReason) {
@@ -391,12 +404,13 @@ export class TextureRuntime {
 
                 // Release inputs nobody else needs.
                 for (const left of inputsOf.get(node.id)?.values() ?? []) {
-                    const uses = (remainingUses.get(left) ?? 1) - 1;
-                    remainingUses.set(left, uses);
-                    if (uses === 0 && !targetIds.has(left)) {
-                        const tex = outputs.get(left);
+                    const key = outputKey(left);
+                    const uses = (remainingUses.get(key) ?? 1) - 1;
+                    remainingUses.set(key, uses);
+                    if (uses === 0 && !targetKeys.has(key)) {
+                        const tex = outputs.get(key);
                         if (tex) this.ctx.release(tex);
-                        outputs.delete(left);
+                        outputs.delete(key);
                     }
                 }
 
@@ -426,7 +440,10 @@ export class TextureRuntime {
         this.lastCustomShader = null;
 
         const channelTextures = new Map<TextureChannel, PooledTexture>();
-        for (const [channel, id] of targets) channelTextures.set(channel, outputs.get(id)!);
+        for (const [channel, ref] of targets) {
+            const tex = outputs.get(outputKey(ref));
+            if (tex) channelTextures.set(channel, tex);
+        }
 
         return new EvaluationResult(this, size, size, channelTextures, warnings, performance.now() - start, done);
     }
@@ -440,15 +457,15 @@ export class TextureRuntime {
         target: PooledTexture,
         doc: TextureDocument,
         size: number,
-        inputs: Map<string, string> | undefined,
+        inputs: Map<string, ChannelRef> | undefined,
         outputs: Map<string, PooledTexture>,
     ): EvaluationWarning | null {
         const gl = this.gl;
         // Connected inputs in declaration order.
         const bindings: NodeInputBinding[] = [];
         for (const name of node.inputs) {
-            const leftId = inputs?.get(name);
-            const tex = leftId ? outputs.get(leftId) : undefined;
+            const left = inputs?.get(name);
+            const tex = left ? outputs.get(outputKey(left)) : undefined;
             if (tex) bindings.push({ name, texture: tex.texture });
         }
         const ctx = new NodeRenderContext(
@@ -487,7 +504,7 @@ export class TextureRuntime {
         p: Program,
         doc: TextureDocument,
         size: number,
-        inputs: Map<string, string> | undefined,
+        inputs: Map<string, ChannelRef> | undefined,
         outputs: Map<string, PooledTexture>,
         imageTextures: Map<string, WebGLTexture | null>,
     ): void {
@@ -498,8 +515,8 @@ export class TextureRuntime {
         // Inputs, one texture unit each in declaration order (like RenderWorker).
         let unit = 0;
         for (const inputName of node.inputs) {
-            const leftId = inputs?.get(inputName);
-            const tex = leftId ? outputs.get(leftId) : undefined;
+            const left = inputs?.get(inputName);
+            const tex = left ? outputs.get(outputKey(left)) : undefined;
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, tex ? tex.texture : this.ctx.blackTexture);
             const uniform = node.inputUniformName(inputName);

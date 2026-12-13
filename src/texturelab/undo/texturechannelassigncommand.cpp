@@ -3,23 +3,23 @@
 TextureChannelAssignCommand::TextureChannelAssignCommand(
     TextureProjectPtr project,
     TextureChannel channel,
-    const QString& oldNodeId,
-    const QString& newNodeId,
+    const ChannelRef& oldRef,
+    const ChannelRef& newRef,
     std::function<void()> syncViewer)
     : QUndoCommand("Assign Texture Channel")
     , _project(project)
     , _channel(channel)
-    , _oldNodeId(oldNodeId)
-    , _newNodeId(newNodeId)
+    , _oldRef(oldRef)
+    , _newRef(newRef)
     , _syncViewer(syncViewer)
 {}
 
-void TextureChannelAssignCommand::apply(const QString& nodeId)
+void TextureChannelAssignCommand::apply(const ChannelRef& ref)
 {
-    if (nodeId.isEmpty())
+    if (ref.isEmpty())
         _project->textureChannels.remove(_channel);
     else
-        _project->textureChannels[_channel] = nodeId;
+        _project->textureChannels[_channel] = ref;
     if (_syncViewer)
         _syncViewer();
 }
@@ -27,10 +27,10 @@ void TextureChannelAssignCommand::apply(const QString& nodeId)
 void TextureChannelAssignCommand::redo()
 {
     if (_firstRedo) { _firstRedo = false; return; }
-    apply(_newNodeId);
+    apply(_newRef);
 }
 
 void TextureChannelAssignCommand::undo()
 {
-    apply(_oldNodeId);
+    apply(_oldRef);
 }

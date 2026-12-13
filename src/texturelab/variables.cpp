@@ -273,6 +273,7 @@ QJsonObject TextureVariable::toJson() const
         linkArray.append(l);
     }
     obj["linkedProperties"] = linkArray;
+    obj["exposed"] = exposed;
 
     if (type == VariableType::Enum && !options.isEmpty()) {
         QJsonArray optionArray;
@@ -301,6 +302,8 @@ TextureVariablePtr TextureVariable::fromJson(const QJsonObject& obj)
     var->id = jsonutils::getString(obj["id"]);
     if (var->id.isEmpty())
         var->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+    var->exposed = obj["exposed"].toBool(true);
 
     auto propObj = obj["property"].toObject();
     prop->fromJson(propObj);
@@ -335,6 +338,7 @@ TextureVariablePtr TextureVariable::clone() const
     copy->prop = prop ? cloneForVariable(prop) : nullptr;
     copy->options = options;
     copy->links = links;
+    copy->exposed = exposed;
     return copy;
 }
 

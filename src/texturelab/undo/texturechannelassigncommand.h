@@ -8,19 +8,19 @@ class TextureChannelAssignCommand : public QUndoCommand {
 public:
     TextureChannelAssignCommand(TextureProjectPtr project,
                                 TextureChannel channel,
-                                const QString& oldNodeId,
-                                const QString& newNodeId,
+                                const ChannelRef& oldRef,
+                                const ChannelRef& newRef,
                                 std::function<void()> syncViewer);
 
     void redo() override;
     void undo() override;
 
 private:
-    void apply(const QString& nodeId);
+    void apply(const ChannelRef& ref);
 
     TextureProjectPtr _project;
     TextureChannel _channel;
-    QString _oldNodeId, _newNodeId;
+    ChannelRef _oldRef, _newRef;
     std::function<void()> _syncViewer;
     bool _firstRedo = true;
 };

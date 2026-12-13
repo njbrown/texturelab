@@ -75,7 +75,7 @@ public:
     ~Scene();
 };
 
-// An input port as a node wants it: matched by `name` (what connections
+// A port as a node wants it: matched by `name` (what connections
 // use), shown as `label`. A missing port is one kept only because a
 // connection still uses it.
 struct PortSpec {
@@ -148,6 +148,9 @@ public:
     // (by name) keep their connections, new ones are added, and ones not
     // listed are removed along with their connections.
     void setInPorts(const QList<PortSpec>& ports);
+    // The same for output ports: kept by name, new ones added, the rest
+    // removed with their connections.
+    void setOutPorts(const QList<PortSpec>& ports);
     // A small tag in the title bar ("</>" for shader nodes); `error` draws
     // it in red.
     void setBadge(const QString& text, bool error = false);

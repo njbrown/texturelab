@@ -8,6 +8,7 @@ import { getInt, getLong, isObject } from "./json.js";
 import type { Library } from "./libraries/library.js";
 import { createLibraryV2, createLibraryV3 } from "./libraries/registry.js";
 import type { TextureNode } from "./node.js";
+import { GRAPH_INPUT_TYPE, GraphInputNode } from "./graphinput.js";
 import { SHADER_INSTANCE_TYPE, ShaderInstanceNode, type ShaderTexture } from "./shader.js";
 import {
     applyVariable,
@@ -30,8 +31,16 @@ export class TextureParseError extends Error {
 
 export interface TextureConnection {
     leftNodeId: string;
+    /** The left node's output port ("output" unless the file names another). */
+    leftNodeOutput: string;
     rightNodeId: string;
     rightNodeInput: string;
+}
+
+/** A node's output port: what a channel shows. */
+export interface ChannelRef {
+    node: string;
+    port: string;
 }
 
 /** A loaded .texture graph, ready to evaluate. */
@@ -43,8 +52,8 @@ export interface TextureDocument {
     randomSeed: number;
     nodes: Map<string, TextureNode>;
     connections: TextureConnection[];
-    /** Channel -> node id, from editor.textureChannels. */
-    textureChannels: Partial<Record<TextureChannel, string>>;
+    /** Channel -> node output, from editor.textureChannels. */
+    textureChannels: Partial<Record<TextureChannel, ChannelRef>>;
     exportFilePattern: string;
     /** typeNames the library couldn't create; those nodes were skipped. */
     skippedTypes: string[];
@@ -145,6 +154,15 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
             nodes.set(node.id, node);
             continue;
         }
+        if (typeName === GRAPH_INPUT_TYPE) {
+            const node = new GraphInputNode();
+            node.id = typeof item.id === "string" ? item.id : "";
+            node.exportName = typeof item.exportName === "string" ? item.exportName : "";
+            node.randomSeed = getLong(item.randomSeed);
+            node.readProperties(isObject(item.properties) ? item.properties : {});
+            nodes.set(node.id, node);
+            continue;
+        }
         const node = lib.createNode(typeName);
         // Unknown/legacy typeName the resolved library can't build: skip it.
         if (!node) {
@@ -186,6 +204,8 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
         const leftNodeId = String(item.leftNodeId ?? "");
         const rightNodeId = String(item.rightNodeId ?? "");
         const rightNodeInput = String(item.rightNodeInput ?? "");
+        const leftNodeOutput =
+            typeof item.leftNodeOutput === "string" && item.leftNodeOutput ? item.leftNodeOutput : "output";
         if (!nodes.has(leftNodeId) || !nodes.has(rightNodeId)) continue;
         if (feedsInto(rightNodeId, leftNodeId)) continue;
 
@@ -196,7 +216,7 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
         );
         if (existing >= 0) connections.splice(existing, 1);
 
-        connections.push({ leftNodeId, rightNodeId, rightNodeInput });
+        connections.push({ leftNodeId, leftNodeOutput, rightNodeId, rightNodeInput });
         upstream.set(rightNodeId, [...(upstream.get(rightNodeId) ?? []), leftNodeId]);
     }
 
@@ -206,14 +226,15 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
     const res = getInt(json.textureWidth, width);
     if (res >= 32 && res <= 4096 && (res & (res - 1)) === 0) width = res;
 
-    const textureChannels: Partial<Record<TextureChannel, string>> = {};
+    const textureChannels: Partial<Record<TextureChannel, ChannelRef>> = {};
     const editor = isObject(json.editor) ? json.editor : {};
     const channels = isObject(editor.textureChannels) ? editor.textureChannels : {};
     for (const channel of TEXTURE_CHANNELS) {
         // A node id (legacy .texture) or {node, port} (.tlab graph, spec §A5).
         const value = channels[channel];
         const id = isObject(value) ? value.node : value;
-        if (typeof id === "string" && id) textureChannels[channel] = id;
+        const port = isObject(value) && typeof value.port === "string" && value.port ? value.port : "output";
+        if (typeof id === "string" && id) textureChannels[channel] = { node: id, port };
     }
 
     const exportObj = isObject(json.export) ? json.export : {};

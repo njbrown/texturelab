@@ -7,6 +7,7 @@
 #include "gradient.h"
 #include "texturerenderer.h"
 #include <QImage>
+#include <QVarLengthArray>
 #include <QOffscreenSurface>
 #include <QOpenGLBuffer>
 #include <QOpenGLContext>
@@ -373,6 +374,7 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
         renderCtx.gl = gl;
         renderCtx.cache = &resourceCache;
         renderCtx.outputTextureId = command.textureId;
+        renderCtx.outputTextureIds = command.outputTextureIds;
         renderCtx.textureWidth = command.textureWidth;
         renderCtx.textureHeight = command.textureHeight;
         renderCtx.randomSeed = command.randomSeed;
@@ -389,10 +391,14 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
         resourceCache.releaseAllTextures();
 
         // The renderer may leave any framebuffer bound (the CPU ones bind
-        // 0); detach the output from the shared one.
+        // 0) and any outputs attached; detach them from the shared one.
         gl->glBindFramebuffer(GL_FRAMEBUFFER, fboId);
-        gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                                   GL_TEXTURE_2D, 0, 0);
+        const int outputs = qMax(1, int(command.outputTextureIds.size()));
+        for (int i = 0; i < outputs; ++i)
+            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                       GL_TEXTURE_2D, 0, 0);
+        if (outputs > 1)
+            gl->glDrawBuffer(GL_COLOR_ATTACHMENT0);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
         return;
     }
@@ -400,8 +406,12 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
     // Standard single-pass GPU path
     renderSinglePass(command);
 
-    gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                               GL_TEXTURE_2D, 0, 0);
+    const int outputs = qMax(1, int(command.outputTextureIds.size()));
+    for (int i = 0; i < outputs; ++i)
+        gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                   GL_TEXTURE_2D, 0, 0);
+    if (outputs > 1)
+        gl->glDrawBuffer(GL_COLOR_ATTACHMENT0);
     gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
 }
 
@@ -422,6 +432,17 @@ void RenderWorker::renderSinglePass(const RenderCommand& command)
     gl->glBindFramebuffer(GL_FRAMEBUFFER, fboId);
     gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, command.textureId, 0);
+    // Several outputs write in one pass (spec §B3.6): each port its own
+    // attachment, in port order; the shader's outputs use locations 0..n-1.
+    if (command.outputTextureIds.size() > 1) {
+        QVarLengthArray<GLenum, 4> buffers;
+        for (int i = 0; i < command.outputTextureIds.size(); ++i) {
+            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                       GL_TEXTURE_2D, command.outputTextureIds[i], 0);
+            buffers.append(GL_COLOR_ATTACHMENT0 + i);
+        }
+        gl->glDrawBuffers(GLsizei(buffers.size()), buffers.constData());
+    }
 
     GLenum status = gl->glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {

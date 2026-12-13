@@ -11,6 +11,7 @@
 #include <QMap>
 #include <QSharedPointer>
 #include <QString>
+#include <QStringList>
 #include <QWeakPointer>
 
 class QOpenGLFramebufferObject;
@@ -22,6 +23,8 @@ class TextureProject;
 struct RenderInputState {
     QString port;
     QString upstreamId;
+    // The upstream node's output feeding the port.
+    QString upstreamPort;
     // The upstream node's generation: bumped every time it renders, so a
     // re-rendered input makes this node stale.
     quint64 generation = 0;
@@ -29,7 +32,7 @@ struct RenderInputState {
     bool operator==(const RenderInputState& o) const
     {
         return port == o.port && upstreamId == o.upstreamId &&
-               generation == o.generation;
+               upstreamPort == o.upstreamPort && generation == o.generation;
     }
     bool operator!=(const RenderInputState& o) const { return !(*this == o); }
 };
@@ -41,8 +44,10 @@ struct RenderNode {
     QWeakPointer<TextureNode> node;
     const TextureNode* bound = nullptr;
 
-    // Output textures by port. Every node has "output" for now.
+    // Output textures by port, one per port of the node (spec §A7.2), and
+    // the ports in the node's order.
     QMap<QString, QOpenGLFramebufferObject*> outputs;
+    QStringList ports;
     int width = 0;
     int height = 0;
 
@@ -61,9 +66,10 @@ struct RenderNode {
     int renderedHeight = 0;
     quint64 generation = 0;
 
-    QOpenGLFramebufferObject* output(const QString& port = QStringLiteral("output")) const
+    // A port's texture; the first port's for an empty name.
+    QOpenGLFramebufferObject* output(const QString& port = QString()) const
     {
-        return outputs.value(port);
+        return outputs.value(port.isEmpty() ? ports.value(0) : port);
     }
     bool hasResources() const { return output() && program; }
 };

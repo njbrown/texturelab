@@ -37,7 +37,10 @@ struct RenderProp {
 struct RenderCommand {
     QString nodeId;
 
+    // The first output's texture, and every output's, in port order.
     GLuint textureId;
+    QStringList outputNames;
+    QList<GLuint> outputTextureIds;
     GLuint shaderId;
     bool shaderLinked;
 

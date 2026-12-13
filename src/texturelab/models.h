@@ -58,6 +58,23 @@ enum class TextureChannel : int {
 struct ShaderTextureData;
 class TextureDocument;
 
+// A texture channel's source: a node's output port (spec §A5: editor
+// textureChannels hold {node, port}).
+struct ChannelRef {
+    QString node;
+    QString port = QStringLiteral("output");
+
+    ChannelRef() = default;
+    explicit ChannelRef(const QString& node,
+                        const QString& port = QStringLiteral("output"))
+        : node(node), port(port)
+    {
+    }
+    bool isEmpty() const { return node.isEmpty(); }
+    bool operator==(const ChannelRef& o) const { return node == o.node && port == o.port; }
+    bool operator!=(const ChannelRef& o) const { return !(*this == o); }
+};
+
 // A graph texture holds nodes; a shader texture holds GLSL code and its
 // interface (spec Part B) and is used in graphs through @texture nodes.
 enum class TextureKind { Graph, Shader };
@@ -74,8 +91,8 @@ public:
     int textureWidth = 1024;
     int textureHeight = 1024;
 
-    // texturechannel:nodeid
-    QMap<TextureChannel, QString> textureChannels;
+    // Channel -> the node output it shows.
+    QMap<TextureChannel, ChannelRef> textureChannels;
 
     Library* library = nullptr;
     QString libraryVersion = "v3";
@@ -142,11 +159,14 @@ public:
     // dirty so they re-render without this node's output.
     void removeNode(const QString& id);
 
-    // todo: make two port variant
     // Adding or removing a connection marks the right node and everything
     // downstream of it dirty — callers don't need to do it themselves.
-    void addConnection(TextureNodePtr leftNode, TextureNodePtr rightNode,
-                       QString rightNodeInput);
+    // From the left node's `leftNodeOutput` port into `rightNodeInput`.
+    ConnectionPtr addConnection(TextureNodePtr leftNode, const QString& leftNodeOutput,
+                                TextureNodePtr rightNode, const QString& rightNodeInput);
+    // From the left node's "output" port.
+    ConnectionPtr addConnection(TextureNodePtr leftNode, TextureNodePtr rightNode,
+                                QString rightNodeInput);
 
     ConnectionPtr removeConnection(const QString& leftNode,
                                    const QString& rightNode,
@@ -183,6 +203,9 @@ public:
     QVector2D pos;
 
     QList<QString> inputs;
+    // Output ports. One, "output", for every library node; shader nodes
+    // and graph textures used as nodes can have several (spec §A7.2).
+    QStringList outputs{QStringLiteral("output")};
 
     long randomSeed = 0;
     QString exportName;
@@ -222,6 +245,15 @@ public:
     virtual QString propUniformName(const QString& prop) const { return prop; }
     // What the graph shows for an input port.
     virtual QString inputLabel(const QString& port) const { return port; }
+    // What the graph shows for an output port.
+    virtual QString outputLabel(const QString& port) const { return port; }
+
+    // Node kinds with a file form of their own (the format's `@` nodes)
+    // read and write it here: after the props on load, after the common
+    // keys on save. `nodeDef` is the node's object in the file or the
+    // clipboard.
+    virtual void readJson(const QJsonObject& nodeDef) { Q_UNUSED(nodeDef); }
+    virtual void writeJson(QJsonObject& nodeDef) const { Q_UNUSED(nodeDef); }
     // A port kept only because a connection still uses it (the shader no
     // longer has it): drawn as missing, not rendered.
     virtual bool isInputMissing(const QString&) const { return false; }
@@ -304,7 +336,8 @@ public:
     TextureNodePtr leftNode;
     TextureNodePtr rightNode;
 
-    QString leftNodeOutputName;
+    // The left node's output port ("output" unless it has several).
+    QString leftNodeOutputName = QStringLiteral("output");
     QString rightNodeInputName;
 };
 

@@ -216,6 +216,8 @@ set(CORE_SOURCES
     ./libraries/libversion.cpp
     ./libraries/libraryversionmigrator.h
     ./libraries/libraryversionmigrator.cpp
+    ./graphinputnode.h
+    ./graphinputnode.cpp
     ./graphics/rendergraph.h
     ./graphics/texturerenderer.h
     ./graphics/texturerenderer.cpp

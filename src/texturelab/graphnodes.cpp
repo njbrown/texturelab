@@ -14,6 +14,19 @@ static QList<nodegraph::PortSpec> portSpecs(const TextureNodePtr& node)
     return specs;
 }
 
+static QList<nodegraph::PortSpec> outputSpecs(const TextureNodePtr& node)
+{
+    QList<nodegraph::PortSpec> specs;
+    for (const auto& output : node->outputs) {
+        nodegraph::PortSpec spec;
+        spec.name = output;
+        const QString label = node->outputLabel(output);
+        spec.label = label == output ? QString() : label;
+        specs.append(spec);
+    }
+    return specs;
+}
+
 nodegraph::NodePtr createGraphNode(const TextureNodePtr& node)
 {
     auto gnode = nodegraph::Node::create();
@@ -21,7 +34,7 @@ nodegraph::NodePtr createGraphNode(const TextureNodePtr& node)
     gnode->setName(node->title);
     for (const auto& spec : portSpecs(node))
         gnode->addInPort(spec.name, spec.label);
-    gnode->addOutPort("output");
+    gnode->setOutPorts(outputSpecs(node));
     gnode->setCenter(node->pos.x(), node->pos.y());
     syncGraphNode(gnode, node);
     return gnode;
@@ -34,6 +47,7 @@ void syncGraphNode(const nodegraph::NodePtr& gnode, const TextureNodePtr& node,
         return;
     gnode->setName(node->title);
     gnode->setInPorts(portSpecs(node));
+    gnode->setOutPorts(outputSpecs(node));
     if (node->isShaderInstance())
         gnode->setBadge(QStringLiteral("</>"), error);
 }

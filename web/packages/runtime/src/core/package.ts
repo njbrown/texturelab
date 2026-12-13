@@ -22,7 +22,7 @@ export const PACKAGE_FORMAT_VERSION = 1;
  * the `@texture` node; it can only refer to shader textures until graph
  * instancing (A-4w).
  */
-export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances"];
+export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances", "multiOutput", "graphInputs"];
 
 const KNOWN_LIBRARY_VERSIONS = new Set(["v1", "v2", "v3"]);
 const MAX_IMAGE_SIDE = 16384;

@@ -60,9 +60,10 @@ void TextureProject::addNode(const TextureNodePtr& node)
         document->bindInstance(sharedFromThis(), node);
 }
 
-void TextureProject::addConnection(TextureNodePtr leftNode,
-                                   TextureNodePtr rightNode,
-                                   QString rightNodeInput)
+ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,
+                                            const QString& leftNodeOutput,
+                                            TextureNodePtr rightNode,
+                                            const QString& rightNodeInput)
 {
     QSharedPointer<Connection> con(new Connection());
     con->id = createGuid();
@@ -70,6 +71,8 @@ void TextureProject::addConnection(TextureNodePtr leftNode,
     con->leftNode = leftNode;
     con->rightNode = rightNode;
 
+    con->leftNodeOutputName =
+        leftNodeOutput.isEmpty() ? QStringLiteral("output") : leftNodeOutput;
     con->rightNodeInputName = rightNodeInput;
 
     this->connections[con->id] = con;
@@ -77,6 +80,14 @@ void TextureProject::addConnection(TextureNodePtr leftNode,
     // the right node now has a different input, so it and everything
     // downstream of it must re-render
     markNodeAsDirty(rightNode);
+    return con;
+}
+
+ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,
+                                            TextureNodePtr rightNode,
+                                            QString rightNodeInput)
+{
+    return addConnection(leftNode, QStringLiteral("output"), rightNode, rightNodeInput);
 }
 
 ConnectionPtr TextureProject::removeConnection(const QString& leftNode,
@@ -140,7 +151,7 @@ void TextureProject::removeNode(const QString& id)
     // drop any texture-channel assignment for this node so its stale id can't
     // be looked up after deletion
     for (auto channel : textureChannels.keys()) {
-        if (textureChannels.value(channel) == id)
+        if (textureChannels.value(channel).node == id)
             textureChannels.remove(channel);
     }
 

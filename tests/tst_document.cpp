@@ -56,7 +56,7 @@ TextureProjectPtr textureWithImage(const QString& name, const QString& assetId)
     output->id = "out";
     t->addNode(output);
     t->addConnection(image, output, output->inputs.value(0));
-    t->textureChannels[TextureChannel::Albedo] = "out";
+    t->textureChannels[TextureChannel::Albedo] = ChannelRef("out");
     return t;
 }
 

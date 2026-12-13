@@ -43,8 +43,7 @@ void Clipboard::copyItems(TextureProjectPtr project,
         for (auto key : node->props.keys())
             props[key] = node->props[key]->toJsonValue();
         obj["properties"] = props;
-        if (node->isShaderInstance())
-            static_cast<ShaderInstanceNode*>(node.data())->writeJson(obj);
+        node->writeJson(obj);
 
         // propName -> variable id, for props linked to a variable
         QJsonObject links;
@@ -65,6 +64,7 @@ void Clipboard::copyItems(TextureProjectPtr project,
             nodeIdSet.contains(con->rightNode->id)) {
             QJsonObject obj;
             obj["leftNodeId"] = con->leftNode->id;
+            obj["leftNodeOutput"] = con->leftNodeOutputName;
             obj["rightNodeId"] = con->rightNode->id;
             obj["rightNodeInput"] = con->rightNodeInputName;
             conArray.append(obj);
@@ -116,8 +116,17 @@ void Clipboard::copyItems(TextureProjectPtr project,
     }
     if (!assets.isEmpty())
         root["assets"] = assets;
-    // The same gate as files (spec §A4.1). Nothing needs a feature yet.
-    root["requiredFeatures"] = QJsonArray();
+    // The same gate as files (spec §A4.1).
+    QList<TextureNodePtr> copiedNodes;
+    for (const auto& id : nodeIdSet)
+        if (auto node = project->nodes.value(id))
+            copiedNodes.append(node);
+    QList<ConnectionPtr> copiedConnections;
+    for (const auto& con : project->connections)
+        if (nodeIdSet.contains(con->leftNode->id) && nodeIdSet.contains(con->rightNode->id))
+            copiedConnections.append(con);
+    root["requiredFeatures"] =
+        QJsonArray::fromStringList(tlab::graphFeatures(copiedNodes, copiedConnections));
 
     QJsonDocument doc(root);
     QApplication::clipboard()->setText(PREFIX + doc.toJson(QJsonDocument::Compact));
@@ -219,8 +228,6 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         node->id = nodeIdMap[obj["id"].toString()];
         node->exportName = obj["exportName"].toString();
         node->randomSeed = jsonutils::getLong(obj["randomSeed"]);
-        if (node->isShaderInstance())
-            static_cast<ShaderInstanceNode*>(node.data())->readJson(obj);
         node->pos = QVector2D((float)(jsonutils::getDouble(obj["x"]) + offsetX),
                               (float)(jsonutils::getDouble(obj["y"]) + offsetY));
 
@@ -230,6 +237,7 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
             if (prop)
                 prop->fromJsonValue(propObj[key]);
         }
+        node->readJson(obj);
 
         if (outLinks) {
             auto links = obj["variableLinks"].toObject();
@@ -262,7 +270,9 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         con->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         con->leftNode = leftNode;
         con->rightNode = rightNode;
-        con->leftNodeOutputName = "output";
+        con->leftNodeOutputName = obj["leftNodeOutput"].toString("output");
+        if (con->leftNodeOutputName.isEmpty())
+            con->leftNodeOutputName = QStringLiteral("output");
         con->rightNodeInputName = obj["rightNodeInput"].toString();
         outConnections.append(con);
     }

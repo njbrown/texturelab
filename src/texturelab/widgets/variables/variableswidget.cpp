@@ -263,7 +263,20 @@ QWidget* VariablesWidget::createSettings(const TextureVariablePtr& var, int inde
                          "digits and underscores.");
     form->addRow("Name", nameEdit);
     form->addRow("Type", new QLabel(TextureVariable::typeLabel(var->type)));
+    auto exposedCheck = new QCheckBox("Exposed");
+    exposedCheck->setChecked(var->exposed);
+    exposedCheck->setToolTip("Part of the texture's interface: settable where the texture is "
+                             "used as a node in another one.");
+    form->addRow("", exposedCheck);
     layout->addWidget(names);
+
+    connect(exposedCheck, &QCheckBox::toggled, this, [=](bool on) {
+        auto current = project->getVariableById(id);
+        if (!current || current->exposed == on)
+            return;
+        editVariable(id, on ? "Expose Variable" : "Hide Variable",
+                     [&](TextureVariablePtr v) { v->exposed = on; });
+    });
 
     connect(displayEdit, &QLineEdit::editingFinished, this, [=]() {
         auto text = displayEdit->text().trimmed();

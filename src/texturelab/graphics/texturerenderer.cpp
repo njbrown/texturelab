@@ -249,6 +249,15 @@ struct ContextScope {
 
 // --- render graphs ---------------------------------------------------------------
 
+namespace {
+// The ports a node renders: its outputs, or "output" for one that (briefly,
+// while a shader's interface is edited) has none.
+QStringList portsOf(const TextureNode& node)
+{
+    return node.outputs.isEmpty() ? QStringList{QStringLiteral("output")} : node.outputs;
+}
+} // namespace
+
 RenderGraph& TextureRenderer::graphFor(const TextureProjectPtr& project)
 {
     auto it = graphs.find(project.data());
@@ -308,6 +317,7 @@ void TextureRenderer::freeRenderNode(RenderNode& rn)
     for (auto* fbo : rn.outputs)
         retire(fbo);
     rn.outputs.clear();
+    rn.ports.clear();
     rn.width = rn.height = 0;
     releaseProgram(rn);
     rn.program = nullptr;
@@ -361,9 +371,11 @@ void TextureRenderer::update()
         // currently queued/executing on the worker thread. Once that batch
         // completes, batchRendered() re-invokes update(), which will pick
         // this resize back up.
+        // The same for a node whose outputs changed (a shader's interface).
         else if (!renderInFlight && (project->textureWidth != rn.width ||
-                                     project->textureHeight != rn.height)) {
-            if (!createNodeTexture(rn)) {
+                                     project->textureHeight != rn.height ||
+                                     rn.ports != portsOf(*node))) {
+            if (!createNodeTexture(rn, node)) {
                 allocationFailed = true;
                 break;
             }
@@ -694,7 +706,7 @@ static constexpr int kMinResolution = 32;
 bool TextureRenderer::initializeNodeGraphicsResources(RenderNode& rn,
                                                       const TextureNodePtr& node)
 {
-    if (!createNodeTexture(rn))
+    if (!createNodeTexture(rn, node))
         return false;
 
     if (node->isShaderInstance()) {
@@ -746,6 +758,7 @@ QList<RenderInputState> TextureRenderer::currentInputs(const RenderGraph& graph,
         RenderInputState in;
         in.port = con->rightNodeInputName;
         in.upstreamId = con->leftNode->id;
+        in.upstreamPort = con->leftNodeOutputName;
         auto up = graph.nodes.constFind(in.upstreamId);
         if (up != graph.nodes.constEnd() && up->bound == con->leftNode.data())
             in.generation = up->generation;
@@ -797,7 +810,7 @@ QSet<QString> TextureRenderer::staleNodes(const TextureProjectPtr& project) cons
             it->generation == 0 || it->renderedRevision == 0 ||
             it->renderedRevision != node->revision ||
             it->renderedWidth != project->textureWidth ||
-            it->renderedHeight != project->textureHeight)
+            it->renderedHeight != project->textureHeight || it->ports != portsOf(*node))
             result = true;
 
         QList<RenderInputState> inputs;
@@ -811,6 +824,7 @@ QSet<QString> TextureRenderer::staleNodes(const TextureProjectPtr& project) cons
             RenderInputState in;
             in.port = con->rightNodeInputName;
             in.upstreamId = left->id;
+            in.upstreamPort = con->leftNodeOutputName;
             auto up = graph.nodes.constFind(in.upstreamId);
             if (up != graph.nodes.constEnd() && up->bound == left.data())
                 in.generation = up->generation;
@@ -933,16 +947,16 @@ bool TextureRenderer::isRenderComplete() const
 
 // --- read back -----------------------------------------------------------------------
 
-QImage TextureRenderer::readNodeImage(const TextureNodePtr& node)
+QImage TextureRenderer::readNodeImage(const TextureNodePtr& node, const QString& port)
 {
     const RenderNode* rn = renderNodeFor(node);
-    if (!rn || !rn->output() || rn->width <= 0 || rn->height <= 0)
+    if (!rn || !rn->output(port) || rn->width <= 0 || rn->height <= 0)
         return QImage();
 
     ContextScope scope(ctx, surface);
     rendersync::waitOnCurrentContext();
     QImage image(rn->width, rn->height, QImage::Format_RGBA8888);
-    gl->glBindTexture(GL_TEXTURE_2D, rn->output()->texture());
+    gl->glBindTexture(GL_TEXTURE_2D, rn->output(port)->texture());
     gl->glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
     gl->glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -950,15 +964,15 @@ QImage TextureRenderer::readNodeImage(const TextureNodePtr& node)
     return image.mirrored(false, true);
 }
 
-QByteArray TextureRenderer::readNodePixels(const TextureNodePtr& node)
+QByteArray TextureRenderer::readNodePixels(const TextureNodePtr& node, const QString& port)
 {
     const RenderNode* rn = renderNodeFor(node);
-    if (!rn || !rn->output() || rn->width <= 0 || rn->height <= 0)
+    if (!rn || !rn->output(port) || rn->width <= 0 || rn->height <= 0)
         return QByteArray();
     ContextScope scope(ctx, surface);
     rendersync::waitOnCurrentContext();
     QByteArray pixels(qsizetype(rn->width) * rn->height * 16, 0);
-    gl->glBindTexture(GL_TEXTURE_2D, rn->output()->texture());
+    gl->glBindTexture(GL_TEXTURE_2D, rn->output(port)->texture());
     gl->glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     gl->glBindTexture(GL_TEXTURE_2D, 0);
     return pixels;
@@ -1038,6 +1052,10 @@ void TextureRenderer::queueNextBatch()
         cmd.textureHeight = rn.height;
         cmd.fboId = rn.output()->handle();
         cmd.textureId = rn.output()->texture();
+        for (const auto& port : rn.ports) {
+            cmd.outputNames.append(port);
+            cmd.outputTextureIds.append(rn.outputs.value(port)->texture());
+        }
         cmd.nodeId = node->id;
         cmd.shaderId = rn.program->programId();
         cmd.shaderLinked = rn.program->isLinked();
@@ -1062,13 +1080,14 @@ void TextureRenderer::queueNextBatch()
             if (node->isInputMissing(con->rightNodeInputName))
                 continue;
             auto up = graph.nodes.constFind(con->leftNode->id);
+            // An output the upstream node no longer has is no input.
             if (up == graph.nodes.constEnd() || up->bound != con->leftNode.data() ||
-                !up->output())
+                !up->outputs.value(con->leftNodeOutputName))
                 continue;
             RenderNodeInput rin;
             rin.nodeId = con->leftNode->id;
             rin.inputName = node->inputUniformName(con->rightNodeInputName);
-            rin.textureId = up->output()->texture();
+            rin.textureId = up->outputs.value(con->leftNodeOutputName)->texture();
             cmd.inputs.append(rin);
         }
 
@@ -1118,7 +1137,7 @@ void TextureRenderer::queueNextBatch()
 #endif
 }
 
-bool TextureRenderer::createNodeTexture(RenderNode& rn)
+bool TextureRenderer::createNodeTexture(RenderNode& rn, const TextureNodePtr& node)
 {
     ContextScope scope(ctx, surface);
 
@@ -1127,34 +1146,46 @@ bool TextureRenderer::createNodeTexture(RenderNode& rn)
     for (auto* old : rn.outputs)
         retire(old);
     rn.outputs.clear();
+    rn.ports.clear();
     rn.width = rn.height = 0;
-    // What the old texture held is gone with it.
+    // What the old textures held is gone with them.
     rn.renderedRevision = 0;
 
     const int width = project->textureWidth;
     const int height = project->textureHeight;
+    // A node always renders somewhere, even one that (briefly, while a
+    // shader's interface is edited) has no outputs.
+    const QStringList ports = portsOf(*node);
 
     // Start from a clean slate so the GL_OUT_OF_MEMORY check below can only be
     // reporting on this allocation.
     while (gl->glGetError() != GL_NO_ERROR) {
     }
 
-    // create fbo
-    QOpenGLFramebufferObjectFormat fboFormat;
-    fboFormat.setInternalTextureFormat(GL_RGBA32F);
-    auto* fbo = new QOpenGLFramebufferObject(width, height, fboFormat);
+    QMap<QString, QOpenGLFramebufferObject*> made;
+    bool failed = false;
+    GLenum err = GL_NO_ERROR;
+    for (const auto& port : ports) {
+        QOpenGLFramebufferObjectFormat fboFormat;
+        fboFormat.setInternalTextureFormat(GL_RGBA32F);
+        auto* fbo = new QOpenGLFramebufferObject(width, height, fboFormat);
+        made.insert(port, fbo);
 
-    // Running out of VRAM shows up either as an incomplete FBO or as a
-    // GL_OUT_OF_MEMORY left behind by the texture allocation, depending on the
-    // driver. 4096x4096 RGBA32F is 256 MiB per node, so a graph of any size at
-    // 4K will exhaust a 1-2 GB card — this used to qFatal() and take the whole
-    // app down with an unreadable driver-side stack.
-    const GLenum err = gl->glGetError();
-    const bool failed = !fbo->isValid() || err == GL_OUT_OF_MEMORY ||
-                        shouldFailTextureAllocation(width);
+        // Running out of VRAM shows up either as an incomplete FBO or as a
+        // GL_OUT_OF_MEMORY left behind by the texture allocation, depending
+        // on the driver. 4096x4096 RGBA32F is 256 MiB per output, so a graph
+        // of any size at 4K will exhaust a 1-2 GB card — this used to
+        // qFatal() and take the whole app down with an unreadable
+        // driver-side stack.
+        err = gl->glGetError();
+        if (!fbo->isValid() || err == GL_OUT_OF_MEMORY || shouldFailTextureAllocation(width)) {
+            failed = true;
+            break;
+        }
+    }
 
     if (failed) {
-        delete fbo;
+        qDeleteAll(made);
 
         const SystemInfo::GpuMemory mem = SystemInfo::queryGpuMemory();
 
@@ -1178,18 +1209,22 @@ bool TextureRenderer::createNodeTexture(RenderNode& rn)
         return false;
     }
 
-    rn.outputs.insert(QStringLiteral("output"), fbo);
+    rn.outputs = made;
+    rn.ports = ports;
     rn.width = width;
     rn.height = height;
 
     // make texture wrap
-    gl->glBindTexture(GL_TEXTURE_2D, fbo->texture());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    for (auto* fbo : std::as_const(made)) {
+        gl->glBindTexture(GL_TEXTURE_2D, fbo->texture());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
     gl->glBindTexture(GL_TEXTURE_2D, 0);
 
-    // This texture ID is shared into the render worker's context on another
-    // thread; flush so its creation is visible there before it's used.
+    // These texture IDs are shared into the render worker's context on
+    // another thread; flush so their creation is visible there before
+    // they're used.
     gl->glFlush();
 
     return true;
@@ -1223,6 +1258,7 @@ void TextureRenderer::rollBackResolution(int requested)
             for (auto* fbo : rn.outputs)
                 retire(fbo);
             rn.outputs.clear();
+            rn.ports.clear();
             rn.width = rn.height = 0;
             rn.renderedRevision = 0;
         }
@@ -1250,7 +1286,7 @@ void TextureRenderer::rollBackResolution(int requested)
             if (rn.bound != node.data())
                 bind(rn, node);
             if (!rn.output() || rn.width != fallback || rn.height != fallback) {
-                if (!createNodeTexture(rn)) {
+                if (!createNodeTexture(rn, node)) {
                     fits = false;
                     if (onLoad)
                         break;

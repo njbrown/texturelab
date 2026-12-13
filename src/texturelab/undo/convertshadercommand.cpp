@@ -81,7 +81,7 @@ void ConvertShaderCommand::placeNode(const TextureNodePtr& node,
         auto right = _project->getNodeById(l.rightNodeId);
         if (!left || !right)
             continue;
-        _project->addConnection(left, right, l.rightInput);
+        _project->addConnection(left, l.leftOutput, right, l.rightInput);
         auto leftG = _scene->getNodeById(l.leftNodeId);
         auto rightG = _scene->getNodeById(l.rightNodeId);
         if (leftG && rightG)
