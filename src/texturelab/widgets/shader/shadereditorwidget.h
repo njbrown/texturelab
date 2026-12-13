@@ -40,6 +40,12 @@ public:
     // node whose output the 2D view shows. Either may be empty.
     void showShader(const TextureProjectPtr& shader, const TextureProjectPtr& graph,
                     const QString& nodeId);
+    // Shows a shared shader library's code (§B3.4): no interface or
+    // context, its includes picked in the header, problems from compiling
+    // it on its own.
+    void showLibrary(const QString& name);
+    // The library shown; empty when a shader (or nothing) is.
+    QString library() const { return libraryName; }
     void clear();
     TextureProjectPtr shader() const { return current; }
     QString contextNodeId() const { return nodeId; }
@@ -76,12 +82,17 @@ private:
     void fitProblems(bool expanded);
     void fitInterfacePane();
     void onShaderChanged(const TextureProjectPtr& shader, bool interfaceChanged);
+    void onLibrariesChanged();
+    void refreshLibraryProblems();
+    // Shader mode: the shader's problems, kept to re-filter.
+    QList<ShaderProblem> shaderProblems;
 
     TextureDocumentPtr document;
     QPointer<QUndoStack> stack;
     TextureProjectPtr current;
     TextureProjectPtr graph;
     QString nodeId;
+    QString libraryName;
 
     QLabel* title;
     QLabel* contextLabel;
@@ -91,6 +102,7 @@ private:
     QToolButton* templatesButton;
     QToolButton* autoButton;
     QToolButton* compileButton;
+    QToolButton* includesButton;
     QToolButton* declarationsToggle;
     QPlainTextEdit* declarations;
     CodeEditor* editor;

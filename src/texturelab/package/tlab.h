@@ -32,6 +32,8 @@ inline const char kCustomShadersFeature[] = "customShaders";
 inline const char kTextureInstancesFeature[] = "textureInstances";
 inline const char kMultiOutputFeature[] = "multiOutput";
 inline const char kGraphInputsFeature[] = "graphInputs";
+// Shared shader libraries (§B3.4): an older app would drop them on save.
+inline const char kShaderLibrariesFeature[] = "shaderLibraries";
 
 // The features a graph texture uses, in knownFeatures() order. A file (or
 // a clipboard copy) lists every feature of what it holds.
@@ -79,6 +81,9 @@ struct ReadResult {
     // manifest order, and the one the 3D view showed.
     QList<ScenePtr> scenes;
     QString activeSceneId;
+
+    // Shared shader libraries (§B3.4), in manifest order.
+    QList<ShaderLibrary> shaderLibraries;
 
     // The entry texture, for callers that only need one (the render tool).
     QJsonObject graph;

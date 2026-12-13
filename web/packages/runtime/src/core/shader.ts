@@ -66,6 +66,63 @@ export interface ShaderProblem {
     message: string;
     /** The interface item the problem is about, if any. */
     itemId?: string;
+    /** The shader library the problem is in (§B3.4), if any. */
+    library?: string;
+}
+
+/** A shared shader library (spec §B3.4): `<name>.lib.glsl`. */
+export interface ShaderLibrary {
+    name: string;
+    code: string;
+    includes: string[];
+}
+
+/** A library as compiled into a shader: in dependency order, each once. */
+export interface ResolvedInclude {
+    name: string;
+    code: string;
+}
+
+export const MAX_INCLUDE_DEPTH = 8;
+export const isValidLibraryName = (name: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test(name);
+
+/**
+ * The libraries `includes` pulls in, dependencies first, each once
+ * (shadersource::resolveIncludes). Unknown names, cycles and nesting deeper
+ * than MAX_INCLUDE_DEPTH are reported and skipped.
+ */
+export function resolveIncludes(includes: string[], libraries: ShaderLibrary[]): { resolved: ResolvedInclude[]; problems: ShaderProblem[] } {
+    const resolved: ResolvedInclude[] = [];
+    const problems: ShaderProblem[] = [];
+    const done = new Set<string>();
+    const stack: string[] = [];
+    const report = (message: string, library: string) => {
+        if (!problems.some((p) => p.message === message && (p.library ?? "") === library))
+            problems.push({ severity: "error", line: 0, message, ...(library ? { library } : {}) });
+    };
+    const visit = (name: string, from: string): void => {
+        if (done.has(name)) return;
+        if (stack.includes(name)) {
+            report(`Libraries include each other: ${[...stack.slice(stack.indexOf(name)), name].join(" → ")}.`, from);
+            return;
+        }
+        if (stack.length >= MAX_INCLUDE_DEPTH) {
+            report(`Includes nest more than ${MAX_INCLUDE_DEPTH} deep (${[...stack, name].join(" → ")}).`, from);
+            return;
+        }
+        const lib = libraries.find((l) => l.name === name);
+        if (!lib) {
+            report(`There's no shader library "${name}" in this file.`, from);
+            return;
+        }
+        stack.push(name);
+        for (const inner of lib.includes) visit(inner, name);
+        stack.pop();
+        done.add(name);
+        resolved.push({ name: lib.name, code: lib.code });
+    };
+    for (const name of includes) visit(name, "");
+    return { resolved, problems };
 }
 
 const PARAM_TYPES: readonly PropType[] = ["float", "int", "bool", "color", "enum", "string", "gradient", "image", "curve"];
@@ -288,12 +345,15 @@ export interface ShaderTexture {
     code: string;
     /** Definition and lint problems; a texture with errors renders black. */
     problems: ShaderProblem[];
+    /** The libraries `definition.includes` pulls in, resolved. */
+    includes: ResolvedInclude[];
 }
 
-export function loadShaderTexture(id: string, name: string, definitionJson: unknown, code: string): ShaderTexture {
+export function loadShaderTexture(id: string, name: string, definitionJson: unknown, code: string, libraries: ShaderLibrary[] = []): ShaderTexture {
     const { definition, problems } = parseShaderDefinition(definitionJson);
-    problems.push(...validateShaderDefinition(definition), ...lintShaderCode(code, definition.outputs.length));
-    return { id, name, definition, code, problems };
+    const { resolved, problems: includeProblems } = resolveIncludes(definition.includes, libraries);
+    problems.push(...validateShaderDefinition(definition), ...includeProblems, ...lintShaderCode(code, definition.outputs.length));
+    return { id, name, definition, code, problems, includes: resolved };
 }
 
 function createProp(param: ShaderParam): AnyProp | null {
@@ -404,6 +464,10 @@ export class ShaderInstanceNode extends TextureNode {
     override multiOutputNames(): string[] | null {
         const outs = this.shader?.definition.outputs ?? [];
         return outs.length > 1 ? outs.map((o) => o.name) : null;
+    }
+
+    override includeSource(): string {
+        return (this.shader?.includes ?? []).map((i) => (i.code.endsWith("\n") ? i.code : i.code + "\n")).join("");
     }
 
     /** Build the ports and props from `shader`, applying the saved overrides. */

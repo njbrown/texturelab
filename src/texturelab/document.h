@@ -99,11 +99,36 @@ public:
     void bindInstance(const TextureProjectPtr& texture, const TextureNodePtr& node);
     // Rebinds every node using `shaderId` and marks them dirty.
     void syncShaderInstances(const QString& shaderId);
+    // Re-resolves `shader`'s includes; true when what it compiles changed.
+    bool resolveIncludesOf(const TextureProjectPtr& shader);
 
     // Edits; each emits shaderChanged. Undo commands call these.
     void setShaderCode(const TextureProjectPtr& shader, const QString& code);
     void setShaderDefinition(const TextureProjectPtr& shader,
                              const ShaderDefinition& definition);
+
+    // --- shader libraries (spec §B3.4) ---------------------------------
+
+    // In Project panel order. Shaders include them by name.
+    QList<ShaderLibrary> shaderLibraries;
+    // The library named `name`, or null.
+    const ShaderLibrary* shaderLibrary(const QString& name) const;
+    // `base`, `base-2`, `base-3`… unused as a library name.
+    QString uniqueLibraryName(const QString& base) const;
+
+    // Edits; each emits shaderLibrariesChanged and re-resolves the shaders
+    // that include what changed. Undo commands call these.
+    void insertShaderLibrary(int index, const ShaderLibrary& library);
+    void removeShaderLibrary(const QString& name);
+    // Renames it, and every include of it (shaders' and libraries').
+    void renameShaderLibrary(const QString& from, const QString& to);
+    void setShaderLibraryCode(const QString& name, const QString& code);
+    void setShaderLibraryIncludes(const QString& name, const QStringList& includes);
+
+    // Resolves every shader texture's includes against the libraries. A
+    // shader whose resolved code changed recompiles (its revision moves)
+    // and announces it. Run after loading too.
+    void resolveShaderIncludes();
 
     // --- assets ---------------------------------------------------------
 
@@ -161,6 +186,10 @@ signals:
     // A shader texture's code or interface changed (`interfaceChanged`:
     // its nodes' ports and props were rebuilt, or it was renamed).
     void shaderChanged(const TextureProjectPtr& shader, bool interfaceChanged);
+    // The library list, or a library's code or includes, changed.
+    void shaderLibrariesChanged();
+    // Sent before shaderLibrariesChanged, so an open library follows.
+    void shaderLibraryRenamed(const QString& from, const QString& to);
     void scenesChanged();
     void sceneChanged(const ScenePtr& scene);
     void activeSceneChanged();

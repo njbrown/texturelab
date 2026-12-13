@@ -2214,6 +2214,41 @@ void MainWindow::connectProjectPanel()
             [this](const TextureProjectPtr& t) {
                 documentStack->push(new SetEntryTextureCommand(document, t->textureId));
             });
+    // Shared shader libraries (spec §B3.4): edited in the Shader Editor.
+    auto openLibrary = [this](const QString& name) {
+        if (!document || !document->shaderLibrary(name))
+            return;
+        clearShaderPreview();
+        shaderEditor->showLibrary(name);
+        layouts->switchTo("shader");
+        shaderEditorDock->toggleView(true);
+        shaderEditorDock->setAsCurrentTab();
+        shaderEditor->focusCode();
+    };
+    connect(p, &ProjectPanel::shaderLibraryActivated, this, openLibrary);
+    connect(p, &ProjectPanel::newShaderLibraryRequested, this, [this, openLibrary]() {
+        ShaderLibrary lib;
+        lib.name = document->uniqueLibraryName(QStringLiteral("library"));
+        lib.code = QStringLiteral(
+            "// Functions any shader can use: tick this library under Includes\n"
+            "// in its Interface panel. Shader parameters and inputs aren't\n"
+            "// visible here; pass what a function needs as arguments.\n"
+            "\n"
+            "float remap(float value, float lo, float hi)\n"
+            "{\n"
+            "    return clamp((value - lo) / (hi - lo), 0.0, 1.0);\n"
+            "}\n");
+        documentStack->push(
+            new AddShaderLibraryCommand(document, int(document->shaderLibraries.size()), lib));
+        openLibrary(lib.name);
+    });
+    connect(p, &ProjectPanel::renameShaderLibraryRequested, this,
+            [this](const QString& from, const QString& to) {
+                documentStack->push(new RenameShaderLibraryCommand(document, from, to));
+            });
+    connect(p, &ProjectPanel::deleteShaderLibraryRequested, this, [this](const QString& name) {
+        documentStack->push(new RemoveShaderLibraryCommand(document, name));
+    });
     connect(p, &ProjectPanel::importImagesRequested, this, &MainWindow::importImages);
     connect(p, &ProjectPanel::renameImageRequested, this,
             [this](const QString& id, const QString& name) {

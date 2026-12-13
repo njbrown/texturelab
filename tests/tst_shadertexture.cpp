@@ -155,6 +155,10 @@ private slots:
     void sharedFixturesMatch();
     void multiOutputCodeRewrites();
     void multiOutputShadersSaveAndRequireTheFeature();
+    void includesResolveInDependencyOrder();
+    void includeProblemsAndLibraryLines();
+    void librariesRoundTripAndRequireTheFeature();
+    void libraryEditsUndo();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -916,6 +920,179 @@ void TestShaderTexture::multiOutputShadersSaveAndRequireTheFeature()
             loaded << con->leftNodeOutputName;
     loaded.sort();
     QCOMPARE(loaded, QStringList({"o_mask", "o_out"}));
+}
+
+namespace {
+ShaderLibrary lib(const QString& name, const QString& code, const QStringList& includes = {})
+{
+    return ShaderLibrary{name, code, includes};
+}
+QStringList namesOf(const QList<ResolvedInclude>& resolved)
+{
+    QStringList names;
+    for (const auto& r : resolved)
+        names << r.name;
+    return names;
+}
+} // namespace
+
+// Dependencies come first and each library once, whoever includes it.
+void TestShaderTexture::includesResolveInDependencyOrder()
+{
+    const QList<ShaderLibrary> libs = {lib("a", "float a() { return b() + c(); }", {"b", "c"}),
+                                       lib("b", "float b() { return c(); }", {"c"}),
+                                       lib("c", "float c() { return 1.0; }"),
+                                       lib("d", "float d() { return 2.0; }")};
+    QList<ShaderProblem> problems;
+    QCOMPARE(namesOf(shadersource::resolveIncludes({"a", "d", "c"}, libs, &problems)),
+             QStringList({"c", "b", "a", "d"}));
+    QVERIFY(problems.isEmpty());
+
+    ShaderDefinition def = shadersource::filterTemplateDefinition();
+    def.includes = {"a"};
+    const auto resolved = shadersource::resolveIncludes(def.includes, libs, nullptr);
+    const QString code = shadersource::filterTemplateCode() + "\nfloat useA() { return a(); }\n";
+    const auto compiled = shadersource::validate(def, code, resolved);
+    QVERIFY2(compiled.isEmpty(), qPrintable(compiled.isEmpty() ? QString() : compiled.first().message));
+    // Without the include the call is an error.
+    QVERIFY(!shadersource::validate(def, code).isEmpty());
+}
+
+void TestShaderTexture::includeProblemsAndLibraryLines()
+{
+    // Unknown, cycle and depth: errors, named after the library holding them.
+    QList<ShaderProblem> problems;
+    shadersource::resolveIncludes({"missing"}, {}, &problems);
+    QCOMPARE(problems.size(), 1);
+    QVERIFY(problems.first().message.contains("missing"));
+    QVERIFY(problems.first().library.isEmpty());
+
+    problems.clear();
+    const QList<ShaderLibrary> loop = {lib("x", "", {"y"}), lib("y", "", {"x"})};
+    const auto resolved = shadersource::resolveIncludes({"x"}, loop, &problems);
+    QCOMPARE(problems.size(), 1);
+    QVERIFY(problems.first().message.contains("x → y → x"));
+    QCOMPARE(problems.first().library, QStringLiteral("y"));
+    QCOMPARE(namesOf(resolved), QStringList({"y", "x"}));
+
+    problems.clear();
+    QList<ShaderLibrary> chain;
+    for (int i = 0; i <= shadersource::kMaxIncludeDepth; ++i)
+        chain << lib(QString("l%1").arg(i), "",
+                     i < shadersource::kMaxIncludeDepth ? QStringList{QString("l%1").arg(i + 1)}
+                                                        : QStringList{});
+    shadersource::resolveIncludes({"l0"}, chain, &problems);
+    QCOMPARE(problems.size(), 1);
+    QVERIFY(problems.first().message.contains("deep"));
+
+    // An error in a library lands on the library's own line.
+    const QList<ShaderLibrary> bad = {lib("good", "float g() { return 1.0; }\n"),
+                                      lib("bad", "float h() {\n  return 1.0\n}\n", {"good"})};
+    ShaderDefinition def = shadersource::filterTemplateDefinition();
+    def.includes = {"bad"};
+    const auto errors = shadersource::validate(
+        def, shadersource::filterTemplateCode(),
+        shadersource::resolveIncludes(def.includes, bad, nullptr));
+    QVERIFY(!errors.isEmpty());
+    QCOMPARE(errors.first().library, QStringLiteral("bad"));
+    QVERIFY2(errors.first().line == 2 || errors.first().line == 3,
+             qPrintable(QString::number(errors.first().line)));
+    const auto libProblems = shadersource::validateLibrary("bad", bad);
+    QVERIFY(!libProblems.isEmpty());
+    QCOMPARE(libProblems.first().library, QStringLiteral("bad"));
+    QVERIFY(shadersource::validateLibrary("good", bad).isEmpty());
+
+    // Driver logs map the same way.
+    QList<IncludeSpan> spans = {{"bad", 10, 3}};
+    const auto mapped = shadersource::parseDriverLog("0:11(5): error: syntax error", 20, spans);
+    QCOMPARE(mapped.size(), 1);
+    QCOMPARE(mapped.first().library, QStringLiteral("bad"));
+    QCOMPARE(mapped.first().line, 2);
+}
+
+// Libraries save as flat `<name>.lib.glsl` entries, need the feature, and
+// load back resolved into the shaders that include them.
+void TestShaderTexture::librariesRoundTripAndRequireTheFeature()
+{
+    auto f = makeFixture();
+    QVERIFY(!manifestOf(tlab::write(*f.doc, QByteArray(), "test").bytes).contains("shaderLibraries"));
+
+    f.doc->insertShaderLibrary(0, lib("base", "float base() { return 0.25; }\n"));
+    f.doc->insertShaderLibrary(1, lib("noise", "float n() { return base(); }\n", {"base"}));
+    auto def = f.shader->shader->definition;
+    def.includes = {"noise"};
+    f.doc->setShaderDefinition(f.shader, def);
+    QCOMPARE(namesOf(f.shader->shader->includes), QStringList({"base", "noise"}));
+    QVERIFY(f.shader->shader->includeProblems.isEmpty());
+
+    const auto written = tlab::write(*f.doc, QByteArray(), "test");
+    QVERIFY(written.ok);
+    const auto manifest = manifestOf(written.bytes);
+    QVERIFY(manifest.value("requiredFeatures").toArray().contains(QJsonValue("shaderLibraries")));
+    const auto entries = manifest.value("shaderLibraries").toArray();
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(entries[1].toObject().value("path").toString(), QStringLiteral("noise.lib.glsl"));
+    QCOMPARE(entries[1].toObject().value("includes").toArray().first().toString(),
+             QStringLiteral("base"));
+
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    QCOMPARE(read.shaderLibraries.size(), 2);
+    auto doc = Project::loadDocument(read);
+    QCOMPARE(doc->shaderLibraries, f.doc->shaderLibraries);
+    auto shader = doc->textureById(f.shader->textureId);
+    QVERIFY(shader && shader->shader);
+    QCOMPARE(namesOf(shader->shader->includes), QStringList({"base", "noise"}));
+
+    // Renaming follows into includes; removing leaves the shader an error.
+    const int revision = f.shader->shader->revision;
+    f.doc->renameShaderLibrary("base", "core");
+    QCOMPARE(f.doc->shaderLibraries[1].includes, QStringList({"core"}));
+    QCOMPARE(namesOf(f.shader->shader->includes), QStringList({"core", "noise"}));
+    QVERIFY(f.shader->shader->revision > revision);
+    f.doc->removeShaderLibrary("noise");
+    QCOMPARE(f.shader->shader->includeProblems.size(), 1);
+
+    // A bad name in the manifest fails the file.
+    auto broken = manifest;
+    auto list = broken.value("shaderLibraries").toArray();
+    auto first = list[0].toObject();
+    first["name"] = "../evil";
+    list[0] = first;
+    broken["shaderLibraries"] = list;
+    QVERIFY(!tlab::readBytes(withManifest(written.bytes, broken)).ok);
+}
+
+void TestShaderTexture::libraryEditsUndo()
+{
+    auto f = makeFixture();
+    QUndoStack stack;
+    stack.push(new AddShaderLibraryCommand(f.doc, 0, lib("base", "float b() { return 1.0; }\n")));
+    auto def = f.shader->shader->definition;
+    def.includes = {"base"};
+    stack.push(new ShaderDefinitionCommand(f.doc, f.shader, f.shader->shader->definition, def, "Include"));
+    stack.push(new RenameShaderLibraryCommand(f.doc, "base", "core"));
+    QCOMPARE(f.shader->shader->definition.includes, QStringList({"core"}));
+    stack.push(new ShaderLibraryCodeCommand(f.doc, "core", "float b() { return 1.0; }\n", "x"));
+    stack.push(new ShaderLibraryCodeCommand(f.doc, "core", "x", "float b() { return 2.0; }\n"));
+    QCOMPARE(stack.count(), 4); // typing merged
+    stack.push(new RemoveShaderLibraryCommand(f.doc, "core"));
+    QVERIFY(f.doc->shaderLibraries.isEmpty());
+    QCOMPARE(f.shader->shader->includeProblems.size(), 1);
+
+    stack.undo(); // remove
+    QCOMPARE(f.doc->shaderLibraries.size(), 1);
+    QVERIFY(f.shader->shader->includeProblems.isEmpty());
+    stack.undo(); // code
+    QCOMPARE(f.doc->shaderLibraries[0].code, QStringLiteral("float b() { return 1.0; }\n"));
+    stack.undo(); // rename
+    QCOMPARE(f.doc->shaderLibraries[0].name, QStringLiteral("base"));
+    QCOMPARE(f.shader->shader->definition.includes, QStringList({"base"}));
+    QCOMPARE(f.shader->shader->includes.first().name, QStringLiteral("base"));
+    stack.undo();
+    stack.undo();
+    QVERIFY(f.doc->shaderLibraries.isEmpty());
+    QVERIFY(f.shader->shader->includeProblems.isEmpty());
 }
 
 QTEST_MAIN(TestShaderTexture)

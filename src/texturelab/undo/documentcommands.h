@@ -227,3 +227,70 @@ private:
     QString mergeKey;
     qint64 editedAt;
 };
+
+// Shared shader libraries (spec §B3.4). Each edit re-resolves the shaders
+// that include the library, so they recompile on redo and undo alike.
+class AddShaderLibraryCommand : public QUndoCommand {
+public:
+    AddShaderLibraryCommand(TextureDocumentPtr doc, int index, const ShaderLibrary& library);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    int index;
+    ShaderLibrary library;
+};
+
+class RemoveShaderLibraryCommand : public QUndoCommand {
+public:
+    RemoveShaderLibraryCommand(TextureDocumentPtr doc, const QString& name);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    int index = 0;
+    ShaderLibrary library;
+};
+
+// Renames it and every include of it; undo renames back.
+class RenameShaderLibraryCommand : public QUndoCommand {
+public:
+    RenameShaderLibraryCommand(TextureDocumentPtr doc, const QString& from, const QString& to);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    QString from, to;
+};
+
+// A library's code, merging within the window like ShaderCodeCommand.
+class ShaderLibraryCodeCommand : public QUndoCommand {
+public:
+    ShaderLibraryCodeCommand(TextureDocumentPtr doc, const QString& name,
+                             const QString& before, const QString& after);
+    void redo() override;
+    void undo() override;
+    int id() const override { return 0x5c1b; }
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    TextureDocumentPtr doc;
+    QString name, before, after;
+    qint64 editedAt;
+};
+
+class ShaderLibraryIncludesCommand : public QUndoCommand {
+public:
+    ShaderLibraryIncludesCommand(TextureDocumentPtr doc, const QString& name,
+                                 const QStringList& before, const QStringList& after);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    QString name;
+    QStringList before, after;
+};

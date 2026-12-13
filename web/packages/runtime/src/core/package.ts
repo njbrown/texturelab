@@ -11,7 +11,7 @@ import { unzip, type UnzipFileInfo } from "fflate";
 
 import { parseTexture, TextureParseError, type ParseOptions, type TextureDocument } from "./document.js";
 import { isObject } from "./json.js";
-import { loadShaderTexture, SHADER_INSTANCE_TYPE, type ShaderTexture } from "./shader.js";
+import { isValidLibraryName, loadShaderTexture, SHADER_INSTANCE_TYPE, type ShaderLibrary, type ShaderTexture } from "./shader.js";
 
 export const PACKAGE_MIME_TYPE = "application/vnd.texturelab.project+zip";
 export const PACKAGE_FORMAT = "texturelab.project";
@@ -22,7 +22,7 @@ export const PACKAGE_FORMAT_VERSION = 1;
  * the `@texture` node; it can only refer to shader textures until graph
  * instancing (A-4w).
  */
-export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances", "multiOutput", "graphInputs"];
+export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances", "multiOutput", "graphInputs", "shaderLibraries"];
 
 const KNOWN_LIBRARY_VERSIONS = new Set(["v1", "v2", "v3"]);
 const MAX_IMAGE_SIDE = 16384;
@@ -266,6 +266,18 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
         if (kind && kind !== "graph") throw newer(`${kind} textures`);
         if (!isSafeEntryName(path) || !files[path]) throw damaged(`missing texture ${path}`);
     }
+    // Shared shader libraries (§B3.4): shaders compile against them.
+    const libraries: ShaderLibrary[] = [];
+    for (const l of Array.isArray(manifest.shaderLibraries) ? manifest.shaderLibraries.filter(isObject) : []) {
+        const name = typeof l.name === "string" ? l.name : "";
+        const path = typeof l.path === "string" ? l.path : "";
+        if (!isValidLibraryName(name) || libraries.some((x) => x.name === name) || path !== `${name}.lib.glsl`)
+            throw damaged(`bad shader library ${name}`);
+        if (!files[path]) throw damaged(`missing shader library ${path}`);
+        const includes = Array.isArray(l.includes) ? l.includes.filter((i): i is string => typeof i === "string") : [];
+        libraries.push({ name, code: decoder.decode(files[path]), includes });
+    }
+
     let entryId = typeof manifest.entryTexture === "string" && manifest.entryTexture ? manifest.entryTexture : String(textures[0]!.id ?? "");
     let entry = textures.find((t) => t.id === entryId);
     if (!entry) throw damaged("the entry texture is missing");
@@ -316,7 +328,7 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
             const id = String(t.id);
             const definition = mapAssetRefs(parseJsonEntry(files[String(t.path)], `shader ${String(t.path)}`), urls);
             const name = typeof t.name === "string" ? t.name : id;
-            shaders.set(id, loadShaderTexture(id, name, definition, decoder.decode(files[String(t.code)])));
+            shaders.set(id, loadShaderTexture(id, name, definition, decoder.decode(files[String(t.code)]), libraries));
         }
 
         const document = parseTexture(json, { ...options, shaders });

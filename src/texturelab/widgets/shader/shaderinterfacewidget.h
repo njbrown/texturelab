@@ -86,6 +86,8 @@ private:
     QWidget* form;
     QFormLayout* formLayout;
     QCheckBox* clamp;
+    // The shared libraries the shader includes (§B3.4): a checkable menu.
+    QToolButton* includesButton;
     QLabel* budget;
     QLabel* error;
     std::vector<std::unique_ptr<Prop>> formProps;

@@ -1473,18 +1473,20 @@ void TextureRenderer::compileShader(const TextureProjectPtr& shader)
     QList<ShaderProblem> problems = data.loadProblems;
     if (problems.isEmpty())
         problems = data.definition.validate();
+    problems += data.includeProblems;
     bool hasErrors = false;
     for (const auto& p : problems)
         hasErrors |= p.severity == ShaderProblem::Error;
     if (!hasErrors) {
-        problems += shadersource::validate(data.definition, data.code);
+        problems += shadersource::validate(data.definition, data.code, data.includes);
         for (const auto& p : problems)
             hasErrors |= p.severity == ShaderProblem::Error;
     }
     if (!hasErrors) {
         int codeLine = 0;
-        const QString source =
-            shadersource::assemble(data.definition, data.code, false, &codeLine);
+        QList<IncludeSpan> spans;
+        const QString source = shadersource::assemble(data.definition, data.code, false,
+                                                      &codeLine, data.includes, &spans);
         ContextScope scope(ctx, surface);
         QString log;
         if (auto* program = linkProgram(source, &log)) {
@@ -1494,7 +1496,7 @@ void TextureRenderer::compileShader(const TextureProjectPtr& shader)
         else {
             // glslang passed but the driver didn't: a driver quirk. Show
             // what it said.
-            problems += shadersource::parseDriverLog(log, codeLine);
+            problems += shadersource::parseDriverLog(log, codeLine, spans);
             hasErrors = true;
         }
     }

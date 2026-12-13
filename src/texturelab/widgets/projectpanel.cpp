@@ -14,6 +14,7 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QTimer>
 #include <QSettings>
@@ -25,8 +26,8 @@
 namespace {
 
 enum Role {
-    KindRole = Qt::UserRole + 1, // "texture" / "image" / "section"
-    IdRole,                      // texture id / asset id
+    KindRole = Qt::UserRole + 1, // "texture" / "image" / "library" / "section"
+    IdRole,                      // texture id / asset id / library name
     ShaderRole,                  // true on shader textures
     UnusedRole,
 };
@@ -151,6 +152,8 @@ ProjectPanel::ProjectPanel(QWidget* parent) : QWidget(parent)
     connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
         if (auto t = textureFor(item))
             emit textureActivated(t);
+        else if (const QString lib = libraryFor(item); !lib.isEmpty())
+            emit shaderLibraryActivated(lib);
     });
     connect(tree, &QTreeWidget::itemExpanded, this, [this]() { saveCollapsed(); });
     connect(tree, &QTreeWidget::itemCollapsed, this, [this]() { saveCollapsed(); });
@@ -167,6 +170,12 @@ void ProjectPanel::setDocument(const TextureDocumentPtr& doc)
         connect(d, &TextureDocument::texturesChanged, this, &ProjectPanel::refresh);
         connect(d, &TextureDocument::assetsChanged, this, &ProjectPanel::refresh);
         connect(d, &TextureDocument::assetRefsChanged, this, &ProjectPanel::refresh);
+        connect(d, &TextureDocument::shaderLibrariesChanged, this, &ProjectPanel::refresh);
+        connect(d, &TextureDocument::shaderChanged, this,
+                [this](const TextureProjectPtr&, bool interfaceChanged) {
+                    if (interfaceChanged) // includes may have changed
+                        refresh();
+                });
     }
     refresh();
 }
@@ -236,6 +245,7 @@ void ProjectPanel::refresh()
     tree->clear();
     texturesSection = nullptr;
     imagesSection = nullptr;
+    librariesSection = nullptr;
     if (!document) {
         rebuilding = false;
         return;
@@ -337,6 +347,41 @@ void ProjectPanel::refresh()
     }
     removeUnusedButton->setEnabled(anyUnused);
 
+    // Shader libraries: code shaders include (`#include`-like, picked in
+    // the Interface panel). Shown once there's a shader texture to use them.
+    bool anyShader = !document->shaderLibraries.isEmpty();
+    for (const auto& t : document->textures)
+        anyShader |= t->isShader();
+    if (anyShader) {
+        librariesSection = section("Shader Libraries", "libraries");
+        for (const auto& lib : document->shaderLibraries) {
+            auto* item = new QTreeWidgetItem(librariesSection, {lib.name});
+            item->setData(0, KindRole, "library");
+            item->setData(0, IdRole, lib.name);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+            item->setIcon(0, themedToolIcon(":/icons/code.svg"));
+            QStringList users;
+            for (const auto& t : document->textures)
+                if (t->isShader() && t->shader)
+                    for (const auto& inc : t->shader->includes)
+                        if (inc.name == lib.name)
+                            users << t->name;
+            for (const auto& other : document->shaderLibraries)
+                if (other.includes.contains(lib.name))
+                    users << other.name + QStringLiteral(".lib.glsl");
+            item->setToolTip(0, QStringLiteral("%1.lib.glsl\nShader library, %2")
+                                    .arg(lib.name,
+                                         users.isEmpty()
+                                             ? QStringLiteral("not included anywhere")
+                                             : QStringLiteral("included by ") +
+                                                   users.join(QStringLiteral(", "))));
+            if (selected.contains("library:" + lib.name))
+                item->setSelected(true);
+            if (current == "library:" + lib.name)
+                restoreCurrent = item;
+        }
+    }
+
     if (restoreCurrent)
         tree->selectionModel()->setCurrentIndex(tree->indexFromItem(restoreCurrent),
                                                 QItemSelectionModel::NoUpdate);
@@ -363,7 +408,7 @@ void ProjectPanel::editTextureName(const TextureProjectPtr& texture)
 void ProjectPanel::applyFilter()
 {
     const QString text = search->text().trimmed();
-    for (auto* section : {texturesSection, imagesSection}) {
+    for (auto* section : {texturesSection, imagesSection, librariesSection}) {
         if (!section)
             continue;
         for (int i = 0; i < section->childCount(); ++i) {
@@ -379,7 +424,7 @@ void ProjectPanel::saveCollapsed()
     if (rebuilding)
         return;
     QStringList collapsed;
-    for (auto* section : {texturesSection, imagesSection})
+    for (auto* section : {texturesSection, imagesSection, librariesSection})
         if (section && !section->isExpanded())
             collapsed << section->data(0, IdRole).toString();
     QSettings().setValue("projectPanel/collapsed", collapsed);
@@ -395,6 +440,13 @@ TextureProjectPtr ProjectPanel::textureFor(const QTreeWidgetItem* item) const
 QString ProjectPanel::assetFor(const QTreeWidgetItem* item) const
 {
     if (!item || item->data(0, KindRole).toString() != "image")
+        return QString();
+    return item->data(0, IdRole).toString();
+}
+
+QString ProjectPanel::libraryFor(const QTreeWidgetItem* item) const
+{
+    if (!item || item->data(0, KindRole).toString() != "library")
         return QString();
     return item->data(0, IdRole).toString();
 }
@@ -416,6 +468,18 @@ void ProjectPanel::onItemChanged(QTreeWidgetItem* item, int)
     if (auto t = textureFor(item)) {
         if (!name.isEmpty() && name != t->name)
             emit renameTextureRequested(t, name);
+        else
+            QMetaObject::invokeMethod(this, &ProjectPanel::refresh, Qt::QueuedConnection);
+        return;
+    }
+    if (const QString lib = libraryFor(item); !lib.isEmpty()) {
+        // Library names are include keys: letters, digits, _ and -.
+        QString clean = name;
+        clean.replace(QRegularExpression(QStringLiteral("\\.lib\\.glsl$")), QString());
+        clean.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral("-"));
+        clean.remove(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]")));
+        if (isValidLibraryName(clean) && clean != lib)
+            emit renameShaderLibraryRequested(lib, document->uniqueLibraryName(clean));
         else
             QMetaObject::invokeMethod(this, &ProjectPanel::refresh, Qt::QueuedConnection);
         return;
@@ -454,6 +518,16 @@ void ProjectPanel::showContextMenu(const QPoint& pos)
         auto* del = menu.addAction("Delete", [this, t]() { emit deleteTextureRequested(t); });
         del->setEnabled(canDelete(t));
     }
+    else if (const QString lib = libraryFor(item); !lib.isEmpty()) {
+        menu.addAction("Open", [this, lib]() { emit shaderLibraryActivated(lib); });
+        menu.addAction("Rename", [this, item]() { tree->editItem(item); });
+        menu.addSeparator();
+        menu.addAction("Delete", [this, lib]() { emit deleteShaderLibraryRequested(lib); });
+    }
+    else if (item && item == librariesSection) {
+        menu.addAction("New Shader Library",
+                       [this]() { emit newShaderLibraryRequested(); });
+    }
     else if (const QString id = assetFor(item); !id.isEmpty()) {
         QStringList ids = selectedAssetIds();
         if (!ids.contains(id))
@@ -475,6 +549,7 @@ void ProjectPanel::showContextMenu(const QPoint& pos)
     else {
         menu.addAction("New Texture", [this]() { emit newTextureRequested(); });
         menu.addAction("Import Images...", [this]() { emit importImagesRequested({}); });
+        menu.addAction("New Shader Library", [this]() { emit newShaderLibraryRequested(); });
         auto* unused = menu.addAction("Remove Unused Images",
                                       [this]() { emit removeUnusedRequested(); });
         unused->setEnabled(removeUnusedButton->isEnabled());
@@ -493,6 +568,10 @@ bool ProjectPanel::eventFilter(QObject* watched, QEvent* event)
                     emit deleteTextureRequested(t);
                 return true;
             }
+            if (const QString lib = libraryFor(item); !lib.isEmpty()) {
+                emit deleteShaderLibraryRequested(lib);
+                return true;
+            }
             const QStringList ids = selectedAssetIds();
             if (!ids.isEmpty()) {
                 emit deleteImagesRequested(ids);
@@ -502,6 +581,10 @@ bool ProjectPanel::eventFilter(QObject* watched, QEvent* event)
         if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
             if (auto t = textureFor(tree->currentItem())) {
                 emit textureActivated(t);
+                return true;
+            }
+            if (const QString lib = libraryFor(tree->currentItem()); !lib.isEmpty()) {
+                emit shaderLibraryActivated(lib);
                 return true;
             }
         }

@@ -57,6 +57,7 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
 {
     auto doc = TextureDocument::create();
     doc->package = read.package;
+    doc->shaderLibraries = read.shaderLibraries;
 
     // Shader textures first: graphs build their @texture nodes from them.
     QMap<QString, TextureProjectPtr> shaders;
@@ -68,6 +69,7 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
         shader->packageEntry = t.entry;
         shader->name = t.name.isEmpty() ? QStringLiteral("Shader") : t.name;
         shader->document = doc.data();
+        doc->resolveIncludesOf(shader);
         shaders.insert(t.id, shader);
     }
     auto lookup = [&shaders](const QString& id) { return shaders.value(id); };

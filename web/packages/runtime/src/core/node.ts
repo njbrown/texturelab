@@ -119,6 +119,14 @@ export class TextureNode {
         return null;
     }
 
+    /**
+     * Shared shader library code (spec §B3.4) placed after the built-in
+     * libraries and before the declarations; empty for library nodes.
+     */
+    includeSource(): string {
+        return "";
+    }
+
     addInput(inputName: string): void {
         this.inputs.push(inputName);
     }

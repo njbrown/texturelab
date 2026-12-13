@@ -29,11 +29,14 @@ struct ShaderProblem {
     QString message;
     // The input, param or output a definition problem is about.
     QString itemId;
+    // The shader library (§B3.4) `line` is in; empty for the shader's code.
+    QString library;
 
     bool operator==(const ShaderProblem& o) const
     {
         return severity == o.severity && source == o.source &&
-               line == o.line && message == o.message && itemId == o.itemId;
+               line == o.line && message == o.message && itemId == o.itemId &&
+               library == o.library;
     }
 };
 
@@ -153,6 +156,35 @@ struct ShaderDefinition {
     bool operator!=(const ShaderDefinition& o) const { return !(*this == o); }
 };
 
+// A shared shader library (spec §B3.4): functions any shader in the file
+// can include, as `<name>.lib.glsl`. A library can include others.
+struct ShaderLibrary {
+    QString name; // [A-Za-z0-9_-]+, unique in the file; the include key
+    QString code;
+    QStringList includes;
+    bool operator==(const ShaderLibrary& o) const
+    {
+        return name == o.name && code == o.code && includes == o.includes;
+    }
+};
+// A library name a file can hold: letters, digits, _ and -.
+bool isValidLibraryName(const QString& name);
+
+// A library as compiled into a shader: in dependency order, each once.
+struct ResolvedInclude {
+    QString name;
+    QString code;
+    bool operator==(const ResolvedInclude& o) const { return name == o.name && code == o.code; }
+};
+
+// Where an included library sits in the assembled source: lines
+// [firstLine, firstLine + lines), 1-based.
+struct IncludeSpan {
+    QString library;
+    int firstLine = 0;
+    int lines = 0;
+};
+
 // GLSL identifier rules plus the names the generated code already uses.
 bool isValidShaderIdentifier(const QString& name);
 bool isReservedShaderName(const QString& name);
@@ -170,6 +202,11 @@ struct ShaderTextureData {
     // lost.
     QJsonObject invalidDefinitionJson;
     QList<ShaderProblem> loadProblems;
+    // The libraries `definition.includes` pulls in, resolved by the
+    // document (TextureDocument::resolveShaderIncludes), and what was wrong
+    // with them: an unknown name, a cycle, too deep.
+    QList<ResolvedInclude> includes;
+    QList<ShaderProblem> includeProblems;
 };
 
 namespace shadersource {
@@ -184,8 +221,24 @@ namespace shadersource {
 // process(vec2 uv)` writes the globals `out_<name>` (opaque black to start),
 // and main() copies each to fragment output i (`_fragOut<i>`, bound to
 // location i; see fragOutputName).
+// `includes` go after the built-in libraries and before the declarations;
+// `spans` says where each landed.
 QString assemble(const ShaderDefinition& def, const QString& code, bool es,
-                 int* codeLine = nullptr);
+                 int* codeLine = nullptr, const QList<ResolvedInclude>& includes = {},
+                 QList<IncludeSpan>* spans = nullptr);
+
+// The libraries `includes` pulls in from `libraries`, dependencies first,
+// each once. Unknown names, cycles and nesting deeper than kMaxIncludeDepth
+// are reported in `problems` (and skipped).
+QList<ResolvedInclude> resolveIncludes(const QStringList& includes,
+                                       const QList<ShaderLibrary>& libraries,
+                                       QList<ShaderProblem>* problems = nullptr);
+constexpr int kMaxIncludeDepth = 8;
+
+// A library on its own: its includes resolved and its code compiled inside a
+// minimal shader, so its problems show before any shader uses it. Problems
+// are about `name` (or the libraries it includes).
+QList<ShaderProblem> validateLibrary(const QString& name, const QList<ShaderLibrary>& libraries);
 
 // The fragment outputs of a multi-output shader, by location.
 QString fragOutputName(int location);
@@ -204,12 +257,14 @@ QString toSingleOutputCode(const QString& code, const QString& outputName);
 // Validates with glslang as GLSL ES 3.00 against the WebGL2 limits and as
 // GLSL 1.50, and maps the diagnostics to code lines. Empty when it
 // compiles everywhere. Thread-safe.
-QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code);
+QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code,
+                              const QList<ResolvedInclude>& includes = {});
 
 // Problems from a driver's info log (Mesa, NVIDIA, AMD/Intel, Apple
 // formats), mapped to code lines; a single unplaced problem holding the log
 // when nothing matches.
-QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine);
+QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine,
+                                   const QList<IncludeSpan>& spans = {});
 
 // `code` with every use of the identifier `from` renamed to `to`. Whole
 // identifiers only; comments are left as they are.

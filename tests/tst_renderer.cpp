@@ -155,6 +155,7 @@ private slots:
     void rendersEveryOutputOfANode();
     void graphInputPreviewsByKind();
     void rendersAFourOutputShader();
+    void libraryEditsRecompileTheirShaders();
 };
 
 void TestRenderer::initTestCase()
@@ -947,6 +948,41 @@ void TestRenderer::rendersAFourOutputShader()
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(renderer.nodeTexture(s.node, "o_c"), GLuint(0));
     QCOMPARE(at(s.node, "o_b"), QColor(0, 255, 0));
+}
+
+// Shared shader libraries (§B3.4): a shader renders with what it includes,
+// and editing the library recompiles it.
+void TestRenderer::libraryEditsRecompileTheirShaders()
+{
+    auto s = makeShaderScene(QStringLiteral(
+        "vec4 process(vec2 uv) { return vec4(tint(), 1.0); }\n"));
+    s.doc->insertShaderLibrary(0, ShaderLibrary{"base", "float level() { return 1.0; }\n", {}});
+    s.doc->insertShaderLibrary(1, ShaderLibrary{"colors", "vec3 tint() { return vec3(level(), 0.0, 0.0); }\n", {"base"}});
+    ShaderDefinition def = s.shader->shader->definition;
+    def.includes = {"colors"};
+    s.doc->setShaderDefinition(s.shader, def);
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY2(renderer.shaderCompiledOk(s.shader->textureId), "compiles with its includes");
+    auto at = [&]() { return renderer.readNodeImage(s.node, QString()).pixelColor(16, 16); };
+    QCOMPARE(at(), QColor(255, 0, 0));
+
+    // An edit to the included library's dependency.
+    s.doc->setShaderLibraryCode("base", "float level() { return 0.0; }\n");
+    s.doc->setShaderLibraryCode("colors", "vec3 tint() { return vec3(level(), 1.0, 0.0); }\n");
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(), QColor(0, 255, 0));
+
+    // A library error is the shader's error, on the library's line.
+    s.doc->setShaderLibraryCode("colors", "vec3 tint() {\n  return vec3(1.0)\n}\n");
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(!renderer.shaderCompiledOk(s.shader->textureId));
+    const auto problems = renderer.shaderProblems(s.shader->textureId);
+    QVERIFY(!problems.isEmpty());
+    QCOMPARE(problems.first().library, QStringLiteral("colors"));
 }
 
 int main(int argc, char** argv)

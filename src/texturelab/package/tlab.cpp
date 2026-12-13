@@ -30,7 +30,8 @@ QStringList knownFeatures()
     return {QLatin1String(kCustomShadersFeature),
             QLatin1String(kTextureInstancesFeature),
             QLatin1String(kMultiOutputFeature),
-            QLatin1String(kGraphInputsFeature)};
+            QLatin1String(kGraphInputsFeature),
+            QLatin1String(kShaderLibrariesFeature)};
 }
 
 QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
@@ -402,6 +403,28 @@ ReadResult readPackage(const QByteArray& bytes)
         pkg.sourceAssetNames.insert(id, path);
     }
 
+    // Shared shader libraries (§B3.4). Shaders compile against them, so a
+    // missing or misnamed one fails the file like a missing shader would.
+    QSet<QString> libraryNames;
+    for (const auto& item : manifest.value("shaderLibraries").toArray()) {
+        const QJsonObject entry = item.toObject();
+        ShaderLibrary lib;
+        lib.name = entry.value("name").toString();
+        const QString path = entry.value("path").toString();
+        if (!isValidLibraryName(lib.name) || libraryNames.contains(lib.name) ||
+            path != lib.name + QStringLiteral(".lib.glsl"))
+            return fail(damaged(QStringLiteral("bad shader library %1").arg(lib.name)));
+        const auto bytes = entryBytes(path);
+        if (!bytes)
+            return fail(damaged(QStringLiteral("missing shader library %1").arg(path)));
+        lib.code = QString::fromUtf8(*bytes);
+        for (const auto& inc : entry.value("includes").toArray())
+            if (inc.isString())
+                lib.includes.append(inc.toString());
+        libraryNames.insert(lib.name);
+        r.shaderLibraries.append(lib);
+    }
+
     // Presentation scenes (spec §C3). Optional: one that can't be read is
     // left out rather than failing the file, since scenes never change what
     // the textures render.
@@ -436,7 +459,7 @@ ReadResult readPackage(const QByteArray& bytes)
     static const QSet<QString> written = {
         "format", "formatVersion", "appVersion", "maxLibraryVersion",
         "requiredFeatures", "entryTexture", "textures", "assets", "export",
-        "scenes", "activeScene"};
+        "scenes", "activeScene", "shaderLibraries"};
     for (auto it = manifest.begin(); it != manifest.end(); ++it)
         if (!written.contains(it.key()))
             pkg.manifestExtra.insert(it.key(), it.value());
@@ -588,6 +611,8 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
             const QString codeName = texture->textureId + QStringLiteral(".shader.glsl");
             graphs.append({defName, QJsonDocument(def).toJson(QJsonDocument::Indented)});
             graphs.append({codeName, data.code.toUtf8()});
+            for (const auto& f : graphFeatures(*texture))
+                features.insert(f);
 
             QJsonObject entry = texture->packageEntry;
             entry.insert("id", texture->textureId);
@@ -620,6 +645,19 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
         if (it.value().value("origin").toString() == QLatin1String("project"))
             used.insert(it.key());
 
+    // Shared shader libraries (§B3.4): `<name>.lib.glsl`, listed in the
+    // manifest with what each includes.
+    QJsonArray libraryEntries;
+    for (const auto& lib : document.shaderLibraries) {
+        const QString name = lib.name + QStringLiteral(".lib.glsl");
+        graphs.append({name, lib.code.toUtf8()});
+        libraryEntries.append(QJsonObject{{"name", lib.name},
+                                          {"path", name},
+                                          {"includes", QJsonArray::fromStringList(lib.includes)}});
+    }
+    if (!libraryEntries.isEmpty())
+        features.insert(QLatin1String(kShaderLibrariesFeature));
+
     QStringList assetIds(used.begin(), used.end());
     assetIds.sort(); // stable manifest order
 
@@ -639,6 +677,10 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     manifest.insert("requiredFeatures", required);
     manifest.insert("entryTexture", document.entryTexture()->textureId);
     manifest.insert("textures", textures);
+    if (libraryEntries.isEmpty())
+        manifest.remove("shaderLibraries");
+    else
+        manifest.insert("shaderLibraries", libraryEntries);
     QJsonObject exportSettings{{"filePattern", document.exportFilePattern},
                                {"destination", document.exportDestination}};
 

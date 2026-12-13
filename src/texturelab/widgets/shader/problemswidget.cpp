@@ -59,7 +59,9 @@ ProblemsWidget::ProblemsWidget(QWidget* parent) : QWidget(parent)
         if (index < 0 || index >= problems.size())
             return;
         const auto& p = problems[index];
-        if (p.line > 0)
+        if (!p.library.isEmpty())
+            emit libraryLineActivated(p.library, p.line);
+        else if (p.line > 0)
             emit lineActivated(p.line);
         else if (!p.itemId.isEmpty())
             emit interfaceItemActivated(p.itemId);
@@ -78,7 +80,13 @@ void ProblemsWidget::setProblems(const QString& shaderName, const QList<ShaderPr
         const bool error = p.severity == ShaderProblem::Error;
         (error ? errors : warnings)++;
         QString where;
-        if (p.line > 0)
+        if (!p.library.isEmpty() && p.line > 0)
+            where = QStringLiteral("%1 %2.lib.glsl:%3")
+                        .arg(error ? "✖" : "⚠", p.library)
+                        .arg(p.line);
+        else if (!p.library.isEmpty())
+            where = QStringLiteral("%1 %2.lib.glsl").arg(error ? "✖" : "⚠", p.library);
+        else if (p.line > 0)
             where = QStringLiteral("%1 %2").arg(error ? "✖" : "⚠").arg(p.line);
         else
             where = QStringLiteral("%1 %2").arg(error ? "✖" : "⚠")

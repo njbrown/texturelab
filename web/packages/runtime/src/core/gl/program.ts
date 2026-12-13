@@ -15,7 +15,9 @@ export function assembleFragmentShader(node: TextureNode): AssembledShader {
     const outputs = node.multiOutputNames();
     if (outputs) preamble = multiOutputPreamble(preamble, outputs, node.clampOutput);
     else if (!node.clampOutput) preamble = preamble.replace("fragColor = clamp(result, 0.0, 1.0);", "fragColor = result;");
-    const prefix = preamble + randomLib + gradientLib + curveLib + node.uniformDeclarations() + "\n";
+    // As shadersource::assemble: the built-in libraries, the shader's
+    // included libraries (§B3.4), then the declarations.
+    const prefix = preamble + randomLib + gradientLib + curveLib + "\n" + node.includeSource() + node.uniformDeclarations() + "\n";
     return {
         source: prefix + node.shaderSource,
         prefixLines: prefix.split("\n").length - 1,

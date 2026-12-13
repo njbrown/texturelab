@@ -133,6 +133,56 @@ ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
     error->setVisible(false);
     layout->addWidget(error);
 
+    includesButton = new QToolButton(this);
+    includesButton->setObjectName("ShaderInterfaceIncludes");
+    includesButton->setPopupMode(QToolButton::InstantPopup);
+    includesButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    includesButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    includesButton->setToolTip("Shader libraries this shader's code can use. Their "
+                               "code goes before the shader's, in dependency order.");
+    auto* includesMenu = new QMenu(includesButton);
+    includesButton->setMenu(includesMenu);
+    connect(includesMenu, &QMenu::aboutToShow, this, [this, includesMenu]() {
+        includesMenu->clear();
+        if (!current || !document)
+            return;
+        const QStringList included = current->shader->definition.includes;
+        if (document->shaderLibraries.isEmpty())
+            includesMenu->addAction("No shader libraries yet: Project panel › "
+                                    "New Shader Library")
+                ->setEnabled(false);
+        for (const auto& lib : document->shaderLibraries) {
+            auto* a = includesMenu->addAction(lib.name + QStringLiteral(".lib.glsl"));
+            a->setCheckable(true);
+            a->setChecked(included.contains(lib.name));
+            const QString name = lib.name;
+            connect(a, &QAction::toggled, this, [this, name](bool on) {
+                if (!current)
+                    return;
+                auto def = current->shader->definition;
+                if (on && !def.includes.contains(name))
+                    def.includes.append(name);
+                else if (!on)
+                    def.includes.removeAll(name);
+                apply(def, on ? "Include Shader Library" : "Remove Shader Include");
+            });
+        }
+        // Includes whose library is gone: uncheck to drop them.
+        for (const auto& name : included) {
+            if (document->shaderLibrary(name))
+                continue;
+            auto* a = includesMenu->addAction(name + QStringLiteral(" (missing)"));
+            a->setCheckable(true);
+            a->setChecked(true);
+            connect(a, &QAction::toggled, this, [this, name](bool) {
+                auto def = current->shader->definition;
+                def.includes.removeAll(name);
+                apply(def, "Remove Shader Include");
+            });
+        }
+    });
+    layout->addWidget(includesButton);
+
     clamp = new QCheckBox("Clamp output to 0–1", this);
     clamp->setToolTip("Built-in nodes clamp. Off lets values beyond 1 through "
                       "(they may be quantised on some web devices).");
@@ -190,7 +240,8 @@ void ShaderInterfaceWidget::refresh()
 {
     const bool on = !!current;
     for (QWidget* w : std::initializer_list<QWidget*>{addInputButton, addParamButton, removeButton,
-                                                      upButton, downButton, tree, clamp})
+                                                      upButton, downButton, tree, clamp,
+                                                      includesButton})
         w->setEnabled(on);
     addOutputButton->setEnabled(on && current->shader->definition.outputs.size() <
                                           ShaderDefinition::kMaxOutputs);
@@ -200,6 +251,7 @@ void ShaderInterfaceWidget::refresh()
         inputsSection = paramsSection = outputsSection = nullptr;
         rebuildForm();
         budget->clear();
+        includesButton->setText("Includes: none  ▾");
         error->setVisible(false);
         return;
     }
@@ -209,6 +261,10 @@ void ShaderInterfaceWidget::refresh()
         QSignalBlocker block(clamp);
         clamp->setChecked(def.clampOutput);
     }
+    includesButton->setText(QStringLiteral("Includes: ") +
+                            (def.includes.isEmpty() ? QStringLiteral("none")
+                                                    : def.includes.join(QStringLiteral(", "))) +
+                            QStringLiteral("  ▾"));
     budget->setText(QStringLiteral("Uniforms %1 / %2   ·   Textures %3 / %4")
                         .arg(def.uniformVectors())
                         .arg(ShaderDefinition::kMaxUniformVectors)

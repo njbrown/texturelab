@@ -327,3 +327,72 @@ bool ShaderDefinitionCommand::mergeWith(const QUndoCommand* other)
         setObsolete(true);
     return true;
 }
+
+// --- shader libraries -------------------------------------------------------
+
+AddShaderLibraryCommand::AddShaderLibraryCommand(TextureDocumentPtr doc, int index,
+                                                 const ShaderLibrary& library)
+    : QUndoCommand(QStringLiteral("New Shader Library")), doc(doc), index(index),
+      library(library)
+{
+}
+
+void AddShaderLibraryCommand::redo() { doc->insertShaderLibrary(index, library); }
+void AddShaderLibraryCommand::undo() { doc->removeShaderLibrary(library.name); }
+
+RemoveShaderLibraryCommand::RemoveShaderLibraryCommand(TextureDocumentPtr doc,
+                                                       const QString& name)
+    : QUndoCommand(QStringLiteral("Delete Shader Library")), doc(doc)
+{
+    for (int i = 0; i < doc->shaderLibraries.size(); ++i)
+        if (doc->shaderLibraries[i].name == name) {
+            index = i;
+            library = doc->shaderLibraries[i];
+        }
+}
+
+void RemoveShaderLibraryCommand::redo() { doc->removeShaderLibrary(library.name); }
+void RemoveShaderLibraryCommand::undo() { doc->insertShaderLibrary(index, library); }
+
+RenameShaderLibraryCommand::RenameShaderLibraryCommand(TextureDocumentPtr doc,
+                                                       const QString& from, const QString& to)
+    : QUndoCommand(QStringLiteral("Rename Shader Library")), doc(doc), from(from), to(to)
+{
+}
+
+void RenameShaderLibraryCommand::redo() { doc->renameShaderLibrary(from, to); }
+void RenameShaderLibraryCommand::undo() { doc->renameShaderLibrary(to, from); }
+
+ShaderLibraryCodeCommand::ShaderLibraryCodeCommand(TextureDocumentPtr doc, const QString& name,
+                                                   const QString& before, const QString& after)
+    : QUndoCommand(QStringLiteral("Edit Shader Library")), doc(doc), name(name),
+      before(before), after(after), editedAt(UndoMerge::now())
+{
+}
+
+void ShaderLibraryCodeCommand::redo() { doc->setShaderLibraryCode(name, after); }
+void ShaderLibraryCodeCommand::undo() { doc->setShaderLibraryCode(name, before); }
+
+bool ShaderLibraryCodeCommand::mergeWith(const QUndoCommand* other)
+{
+    auto* o = static_cast<const ShaderLibraryCodeCommand*>(other);
+    if (o->name != name || !UndoMerge::withinWindow(editedAt, o->editedAt))
+        return false;
+    after = o->after;
+    editedAt = o->editedAt;
+    if (after == before)
+        setObsolete(true);
+    return true;
+}
+
+ShaderLibraryIncludesCommand::ShaderLibraryIncludesCommand(TextureDocumentPtr doc,
+                                                           const QString& name,
+                                                           const QStringList& before,
+                                                           const QStringList& after)
+    : QUndoCommand(QStringLiteral("Change Library Includes")), doc(doc), name(name),
+      before(before), after(after)
+{
+}
+
+void ShaderLibraryIncludesCommand::redo() { doc->setShaderLibraryIncludes(name, after); }
+void ShaderLibraryIncludesCommand::undo() { doc->setShaderLibraryIncludes(name, before); }

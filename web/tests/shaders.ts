@@ -12,11 +12,13 @@ import {
     lintShaderCode,
     loadShaderTexture,
     parseShaderDefinition,
+    resolveIncludes,
     shaderDeclarations,
     ShaderInstanceNode,
     validateShaderDefinition,
 } from "../packages/runtime/src/core/shader.ts";
 import { parseTexture } from "../packages/runtime/src/core/document.ts";
+import { assembleFragmentShader } from "../packages/runtime/src/core/gl/program.ts";
 import { GraphInputNode } from "../packages/runtime/src/core/graphinput.ts";
 import { KNOWN_FEATURES } from "../packages/runtime/src/core/package.ts";
 
@@ -119,6 +121,29 @@ check(!!brokenNode.unsupportedReason?.includes("line 1"), "lint errors stop the 
     check(doc.textureChannels.albedo?.node === "blend" && doc.textureChannels.albedo.port === "output", "legacy channel is the first output");
     check(doc.textureChannels.height?.port === "alt", "channel keeps its port");
     check(KNOWN_FEATURES.includes("multiOutput") && KNOWN_FEATURES.includes("graphInputs"), "A-3b features are known");
+}
+
+// Shared shader libraries, spec §B3.4: dependency order, once each, and the
+// same problems as the desktop.
+{
+    const libs = [
+        { name: "a", code: "float a() { return b() + c(); }", includes: ["b", "c"] },
+        { name: "b", code: "float b() { return c(); }", includes: ["c"] },
+        { name: "c", code: "float c() { return 1.0; }", includes: [] },
+    ];
+    const order = resolveIncludes(["a", "c"], libs);
+    check(order.resolved.map((r) => r.name).join() === "c,b,a" && !order.problems.length, "includes resolve dependencies first", JSON.stringify(order));
+    const loop = resolveIncludes(["x"], [{ name: "x", code: "", includes: ["y"] }, { name: "y", code: "", includes: ["x"] }]);
+    check(loop.problems.length === 1 && loop.problems[0]!.message.includes("x → y → x") && loop.problems[0]!.library === "y", "include cycles are reported", JSON.stringify(loop.problems));
+    check(resolveIncludes(["nope"], []).problems[0]?.message === 'There\'s no shader library "nope" in this file.', "unknown includes are reported");
+
+    const withLib = loadShaderTexture("tex_3", "Uses A", { ...def, includes: ["a"] }, "vec4 process(vec2 uv) { return vec4(a()); }", libs);
+    check(withLib.includes.map((i) => i.name).join() === "c,b,a", "a shader texture resolves its includes");
+    const node = new ShaderInstanceNode();
+    node.bind(withLib, {});
+    const src = assembleFragmentShader(node).source;
+    check(src.indexOf("float c()") < src.indexOf("float a()") && src.indexOf("float a()") < src.indexOf("uniform float prop_amount"), "library code goes before the declarations");
+    check(KNOWN_FEATURES.includes("shaderLibraries"), "shaderLibraries is a known feature");
 }
 
 console.log(failures ? `${failures} failed` : "shaders: all passed");

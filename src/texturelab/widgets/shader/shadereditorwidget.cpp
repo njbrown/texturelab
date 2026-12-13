@@ -98,6 +98,37 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
         ->setEnabled(false);
     templatesButton->setMenu(templatesMenu);
     hl->addWidget(templatesButton);
+    // Library mode: what this library includes.
+    includesButton = headerButton(QString(), "Includes", "Libraries this library uses", header);
+    includesButton->setPopupMode(QToolButton::InstantPopup);
+    auto* includesMenu = new QMenu(includesButton);
+    includesButton->setMenu(includesMenu);
+    connect(includesMenu, &QMenu::aboutToShow, this, [this, includesMenu]() {
+        includesMenu->clear();
+        const ShaderLibrary* lib = document ? document->shaderLibrary(libraryName) : nullptr;
+        if (!lib)
+            return;
+        const QStringList before = lib->includes;
+        if (document->shaderLibraries.size() < 2)
+            includesMenu->addAction("No other libraries")->setEnabled(false);
+        for (const auto& other : document->shaderLibraries) {
+            if (other.name == libraryName)
+                continue;
+            auto* a = includesMenu->addAction(other.name + QStringLiteral(".lib.glsl"));
+            a->setCheckable(true);
+            a->setChecked(before.contains(other.name));
+            const QString name = other.name;
+            connect(a, &QAction::toggled, this, [this, before, name](bool on) {
+                QStringList after = before;
+                if (on)
+                    after.append(name);
+                else
+                    after.removeAll(name);
+                stack->push(new ShaderLibraryIncludesCommand(document, libraryName, before, after));
+            });
+        }
+    });
+    hl->addWidget(includesButton);
     autoButton = headerButton(QString(), "Auto", "Compile 400 ms after typing stops", header);
     autoButton->setCheckable(true);
     autoButton->setChecked(QSettings().value("shaderEditor/autoCompile", true).toBool());
@@ -192,6 +223,16 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
     layout->addWidget(columns, 1);
     connect(problemsSection, &ProblemsWidget::lineActivated, this,
             &ShaderEditorWidget::goToLine);
+    // A problem in an included library: open it there.
+    connect(problemsSection, &ProblemsWidget::libraryLineActivated, this,
+            [this](const QString& name, int line) {
+                if (!document || !document->shaderLibrary(name))
+                    return;
+                if (name != libraryName)
+                    showLibrary(name);
+                if (line > 0)
+                    goToLine(line);
+            });
     // Picking an item in the Interface highlights where the code uses it.
     connect(interfacePanel, &ShaderInterfaceWidget::itemSelected, this,
             [this](const QString& itemId) {
@@ -222,7 +263,7 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
             commit();
     });
     connect(editor, &QPlainTextEdit::textChanged, this, [this]() {
-        if (settingText || !current)
+        if (settingText || (!current && libraryName.isEmpty()))
             return;
         debounce->start();
     });
@@ -283,6 +324,13 @@ void ShaderEditorWidget::setDocument(const TextureDocumentPtr& doc, QUndoStack* 
             });
     connect(document.data(), &TextureDocument::textureAdded, this,
             [this](const TextureProjectPtr&) { refreshHeader(); });
+    connect(document.data(), &TextureDocument::shaderLibraryRenamed, this,
+            [this](const QString& from, const QString& to) {
+                if (libraryName == from)
+                    libraryName = to;
+            });
+    connect(document.data(), &TextureDocument::shaderLibrariesChanged, this,
+            &ShaderEditorWidget::onLibrariesChanged);
 }
 
 void ShaderEditorWidget::clear()
@@ -291,6 +339,11 @@ void ShaderEditorWidget::clear()
     current.reset();
     graph.reset();
     nodeId.clear();
+    libraryName.clear();
+    shaderProblems.clear();
+    includesButton->setVisible(false);
+    templatesButton->setVisible(true);
+    interfaceScroll->setVisible(true);
     settingText = true;
     editor->setPlainText(QString());
     settingText = false;
@@ -315,9 +368,13 @@ void ShaderEditorWidget::showShader(const TextureProjectPtr& shader,
         clear();
         return;
     }
-    if (shader != current)
-        commit(); // what was typed for the previous shader
-    const bool sameShader = shader == current;
+    if (shader != current || !libraryName.isEmpty())
+        commit(); // what was typed for the previous shader or library
+    const bool sameShader = shader == current && libraryName.isEmpty();
+    libraryName.clear();
+    includesButton->setVisible(false);
+    templatesButton->setVisible(true);
+    interfaceScroll->setVisible(true);
     current = shader;
     graph = contextGraph;
     nodeId = contextNode;
@@ -338,6 +395,94 @@ void ShaderEditorWidget::showShader(const TextureProjectPtr& shader,
     refreshDeclarations();
     if (!hint->isHidden())
         QSettings().setValue("shaderEditor/hintShown", true);
+}
+
+void ShaderEditorWidget::showLibrary(const QString& name)
+{
+    if (!document || !document->shaderLibrary(name)) {
+        clear();
+        return;
+    }
+    if (name != libraryName)
+        commit();
+    const bool same = name == libraryName;
+    current.reset();
+    graph.reset();
+    nodeId.clear();
+    shaderProblems.clear();
+    libraryName = name;
+    editor->setReadOnly(false);
+    compileButton->setEnabled(true);
+    addButton->setVisible(false);
+    templatesButton->setVisible(false);
+    declarationsToggle->setVisible(false);
+    declarations->setVisible(false);
+    interfaceScroll->setVisible(false);
+    interfacePanel->showShader({});
+    includesButton->setVisible(true);
+    if (!same) {
+        settingText = true;
+        editor->setPlainText(document->shaderLibrary(name)->code);
+        settingText = false;
+        editor->document()->clearUndoRedoStacks();
+    }
+    // Completion: the API and GLSL (a library sees no shader's interface).
+    QList<CodeEditor::Completion> completions;
+    for (const auto& e : shadersource::apiReference())
+        completions.append({e.name, e.signature});
+    for (const auto& w : highlighter->glslWords())
+        completions.append({w, QString()});
+    editor->setCompletions(completions);
+    highlighter->setDeclaredNames({});
+    onLibrariesChanged();
+}
+
+void ShaderEditorWidget::onLibrariesChanged()
+{
+    if (libraryName.isEmpty() || !document)
+        return;
+    const ShaderLibrary* lib = document->shaderLibrary(libraryName);
+    if (!lib) {
+        clear();
+        return;
+    }
+    title->setText(lib->name + QStringLiteral(".lib.glsl"));
+    int users = 0;
+    for (const auto& t : document->textures)
+        if (t->isShader() && t->shader)
+            for (const auto& inc : t->shader->includes)
+                users += inc.name == lib->name;
+    contextLabel->setText(
+        users == 0 ? QStringLiteral("— shared library, not included by any shader yet")
+                   : QStringLiteral("— shared library, included by %1 shader%2")
+                         .arg(users)
+                         .arg(users == 1 ? "" : "s"));
+    includesButton->setText((lib->includes.isEmpty()
+                                 ? QStringLiteral("Includes: none")
+                                 : QStringLiteral("Includes: ") +
+                                       lib->includes.join(QStringLiteral(", "))) +
+                            QStringLiteral("  ▾"));
+    // Undo or redo changed the code: show it, keeping the cursor's line.
+    if (lib->code != editor->toPlainText()) {
+        debounce->stop();
+        const int line = editor->textCursor().blockNumber() + 1;
+        settingText = true;
+        editor->setPlainText(lib->code);
+        settingText = false;
+        editor->goToLine(line);
+    }
+    refreshLibraryProblems();
+}
+
+void ShaderEditorWidget::refreshLibraryProblems()
+{
+    const auto problems = shadersource::validateLibrary(libraryName, document->shaderLibraries);
+    QList<ShaderProblem> own;
+    for (const auto& p : problems)
+        if (p.library == libraryName)
+            own.append(p);
+    editor->setProblems(own);
+    problemsSection->setProblems(libraryName, problems);
 }
 
 void ShaderEditorWidget::refreshHeader()
@@ -431,7 +576,16 @@ void ShaderEditorWidget::onShaderChanged(const TextureProjectPtr& shader, bool i
 
 void ShaderEditorWidget::setProblems(const QList<ShaderProblem>& problems)
 {
-    editor->setProblems(problems);
+    if (!libraryName.isEmpty())
+        return; // a library's problems are its own (refreshLibraryProblems)
+    shaderProblems = problems;
+    // Underlines only for the shader's own lines; included libraries'
+    // problems are listed, and open the library.
+    QList<ShaderProblem> own;
+    for (const auto& p : problems)
+        if (p.library.isEmpty())
+            own.append(p);
+    editor->setProblems(own);
     problemsSection->setProblems(current ? current->name : QString(), problems);
 }
 
@@ -532,6 +686,13 @@ void ShaderEditorWidget::focusCode()
 void ShaderEditorWidget::commit()
 {
     debounce->stop();
+    if (!libraryName.isEmpty() && document && stack) {
+        const ShaderLibrary* lib = document->shaderLibrary(libraryName);
+        const QString text = editor->toPlainText();
+        if (lib && text != lib->code)
+            stack->push(new ShaderLibraryCodeCommand(document, libraryName, lib->code, text));
+        return;
+    }
     if (!current || !current->shader || !document || !stack)
         return;
     const QString text = editor->toPlainText();
