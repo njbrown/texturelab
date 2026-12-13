@@ -97,7 +97,7 @@ export class LineCellNode extends TextureNode {
 
             vec3 color = vec3(0.0);
 
-            color = mix( vec3(1.0), color, smoothstep( prop_thickness, prop_thickness, c.x ) );
+            color = mix( vec3(1.0), color, step( prop_thickness, c.x ) );
 
             if (prop_invert)
                 color = vec3(1.0) - color;
