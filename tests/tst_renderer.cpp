@@ -138,6 +138,7 @@ private slots:
     void publishesAFenceAfterEachRender();
     void switchingTexturesKeepsRenders();
     void removedTextureIsFreed();
+    void rendersBackgroundTexturesAfterTheActiveOne();
     void rendersAnImageAsset();
     void clearingAndRestoringAnImageRendersTheSame();
     void rendersAShaderInstance();
@@ -300,6 +301,59 @@ void TestRenderer::switchingTexturesKeepsRenders()
     // An edit there renders again.
     albedo->markDirty();
     QVERIFY(renderToCompletion(renderer));
+}
+
+// Spec §C3: a scene object bound to a texture that isn't the one being
+// edited still shows it, rendered once the active texture is done.
+void TestRenderer::rendersBackgroundTexturesAfterTheActiveOne()
+{
+    auto copper = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    auto sand = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Sand.texture");
+    QVERIFY(copper && sand);
+    copper->textureWidth = copper->textureHeight = 64;
+    sand->textureWidth = sand->textureHeight = 32;
+    TextureRenderer renderer;
+    renderer.setTextures({copper, sand});
+    renderer.setProject(copper);
+
+    QSignalSpy thumbs(&renderer, &TextureRenderer::thumbnailGenerated);
+    QSignalSpy background(&renderer, &TextureRenderer::backgroundTextureRendered);
+    renderer.setBackgroundTextures({sand});
+    QElapsedTimer t;
+    t.start();
+    while (!(renderer.isRenderComplete() && renderer.isTextureRenderComplete(sand)) &&
+           t.elapsed() < 30000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY(renderer.isTextureRenderComplete(sand));
+    QVERIFY(renderer.isRenderComplete());
+    QVERIFY(background.count() > 0);
+    QCOMPARE(background.first().first().value<TextureProjectPtr>(), sand);
+
+    // Thumbnails only for the active texture's nodes.
+    QSet<QString> thumbIds;
+    for (const auto& args : thumbs)
+        thumbIds.insert(args.first().toString());
+    for (const auto& id : thumbIds)
+        QVERIFY(copper->nodes.contains(id));
+
+    // At its own size, with the same pixels as rendering it actively.
+    auto albedo = sand->getNodeById(sand->textureChannels[TextureChannel::Albedo].node);
+    const QImage image = renderer.readNodeImage(albedo);
+    QCOMPARE(image.size(), QSize(32, 32));
+    TextureRenderer reference;
+    reference.setTextures({sand});
+    reference.setProject(sand);
+    QVERIFY(renderToCompletion(reference));
+    QCOMPARE(image, reference.readNodeImage(albedo));
+
+    // An edit to it renders again, in the background.
+    albedo->markDirty();
+    QVERIFY(!renderer.isTextureRenderComplete(sand));
+    renderer.update();
+    t.restart();
+    while (!renderer.isTextureRenderComplete(sand) && t.elapsed() < 30000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY(renderer.isTextureRenderComplete(sand));
 }
 
 void TestRenderer::removedTextureIsFreed()

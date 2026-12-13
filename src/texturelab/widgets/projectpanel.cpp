@@ -349,7 +349,10 @@ void ProjectPanel::refresh()
                        Qt::ItemIsDragEnabled);
         if (store.contains(id) && info.kind == QLatin1String("model")) {
             item->setIcon(0, themedToolIcon(":/icons/model.svg"));
-            const bool shown = activeScene && activeScene->mesh == AssetStore::refForId(id);
+            bool shown = false;
+            if (activeScene)
+                for (const auto& o : activeScene->objects)
+                    shown |= o.mesh == AssetStore::refForId(id);
             item->setToolTip(0, QStringLiteral("%1\n%2 vertices, %3 triangles, %4 KB%5%6")
                                     .arg(document->assetName(id))
                                     .arg(QLocale().toString(info.vertexCount))

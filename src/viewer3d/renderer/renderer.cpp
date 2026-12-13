@@ -106,9 +106,7 @@ void Renderer::renderMesh(Mesh* mesh, Material* material) {}
 
 void Renderer::updateMaterial(Material* material)
 {
-    // Called from paintGL with the context current, so free it now;
-    // deleteLater() could run with no (or another) context current.
-    delete material->shader;
+    // Programs are shared through pbrPrograms, which owns them.
     material->shader = nullptr;
 
     // flags
@@ -159,6 +157,13 @@ void Renderer::updateMaterial(Material* material)
     // together (spec §C4), with exposure.
     flags << "LINEAR_OUTPUT 1";
 
+    auto& cached = pbrPrograms[flags.join('|')];
+    if (cached) {
+        material->shader = cached;
+        material->needsUpdate = false;
+        return;
+    }
+
     // build shader
     auto vertShader =
         shaderCache->generateShaderSource("primitive.vert", flags);
@@ -181,6 +186,7 @@ void Renderer::updateMaterial(Material* material)
 
     shader->link();
 
+    cached = shader;
     material->shader = shader;
     material->needsUpdate = false;
 }
@@ -392,6 +398,8 @@ void Renderer::renderGltfMesh(Mesh* mesh, Material* material,
     bindLinear(mat->heightMapId);
 
     shader->setUniformValue("u_HeightScale", material->heightScale);
+    shader->setUniformValue("u_UVTiling", material->tiling);
+    shader->setUniformValue("u_IgnoreShadows", material->receiveShadows ? 0.0f : 1.0f);
 
     shader->setUniformValue("u_OcclusionSampler", 5);
     gl->glActiveTexture(GL_TEXTURE5);
@@ -563,7 +571,8 @@ static QVector3D displayColor(const QColor& c)
     return QVector3D(c.redF(), c.greenF(), c.blueF());
 }
 
-void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, bool checker)
+void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, bool checker,
+                          const QRectF& tile)
 {
     auto* program = postShader(settings.tonemapper);
     int mode = 0;
@@ -588,6 +597,7 @@ void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, boo
     program->setUniformValue("u_gradientTop", displayColor(settings.gradientTop));
     program->setUniformValue("u_gradientBottom", displayColor(settings.gradientBottom));
     program->setUniformValue("u_checker", checker);
+    program->setUniformValue("u_tile", QVector4D(tile.x(), tile.y(), tile.width(), tile.height()));
     program->setUniformValue("u_Exposure", float(std::pow(2.0, settings.exposure)));
     gl->glActiveTexture(GL_TEXTURE0);
     gl->glBindTexture(GL_TEXTURE_2D, sceneTexture);
@@ -789,9 +799,8 @@ static bool fitShadow(const ViewLight& light, const QVector3D& center, float rad
     return true;
 }
 
-void Renderer::renderShadowMaps(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix,
-                                const QVector3D& center, float radius, bool casterVisible,
-                                const ViewFloor& floor)
+void Renderer::renderShadowMaps(const QList<DrawItem>& items, const QVector3D& center,
+                                float radius, const ViewFloor& floor)
 {
     auto* extra = QOpenGLContext::currentContext()->extraFunctions();
     const int count = countShadowCasters(lights);
@@ -858,24 +867,8 @@ void Renderer::renderShadowMaps(Mesh* mesh, Material* material, const QMatrix4x4
         gl->glDepthMask(GL_TRUE);
         gl->glClearDepthf(1.0f);
         gl->glClear(GL_DEPTH_BUFFER_BIT);
-        if (!casterVisible || !inFront || !mesh)
+        if (!inFront)
             continue;
-
-        const bool displaced = material && material->heightMapId != 0;
-        auto* program = depthProgram(displaced);
-        program->bind();
-        program->setUniformValue("u_ViewProjectionMatrix", proj * view);
-        program->setUniformValue("u_ModelMatrix", worldMatrix);
-        program->setUniformValue("u_NormalMatrix", worldMatrix.inverted().transposed());
-        if (displaced) {
-            program->setUniformValue("u_HeightSampler", 4);
-            program->setUniformValue("u_HeightScale", material->heightScale);
-            gl->glActiveTexture(GL_TEXTURE4);
-            gl->glBindTexture(GL_TEXTURE_2D, material->heightMapId);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            gl->glActiveTexture(GL_TEXTURE0);
-        }
 
         // Both faces cast (planes are open); the offset and the receiver's
         // bias keep surfaces from shadowing themselves.
@@ -885,9 +878,30 @@ void Renderer::renderShadowMaps(Mesh* mesh, Material* material, const QMatrix4x4
         gl->glDisable(GL_BLEND);
         gl->glEnable(GL_POLYGON_OFFSET_FILL);
         gl->glPolygonOffset(1.5f, 2.0f);
-        drawMesh(mesh);
+        for (const DrawItem& item : items) {
+            if (!item.mesh || !item.castShadows)
+                continue;
+            const Material* material = item.material;
+            const bool displaced = material && material->heightMapId != 0;
+            auto* program = depthProgram(displaced);
+            program->bind();
+            program->setUniformValue("u_ViewProjectionMatrix", proj * view);
+            program->setUniformValue("u_ModelMatrix", item.world);
+            program->setUniformValue("u_NormalMatrix", item.world.inverted().transposed());
+            if (displaced) {
+                program->setUniformValue("u_HeightSampler", 4);
+                program->setUniformValue("u_HeightScale", material->heightScale);
+                program->setUniformValue("u_UVTiling", material->tiling);
+                gl->glActiveTexture(GL_TEXTURE4);
+                gl->glBindTexture(GL_TEXTURE_2D, material->heightMapId);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                gl->glActiveTexture(GL_TEXTURE0);
+            }
+            drawMesh(item.mesh);
+            program->release();
+        }
         gl->glDisable(GL_POLYGON_OFFSET_FILL);
-        program->release();
     }
     extra->glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -940,10 +954,9 @@ void Renderer::renderCatcher(Mesh* plane, const ViewFloor& floor, const QMatrix4
     program->release();
 }
 
-Renderer::PickHit Renderer::pick(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix,
-                                 bool meshVisible, Mesh* plane, const ViewFloor& floor,
-                                 const QMatrix4x4& viewProj, const QSize& size,
-                                 const QPoint& pixel)
+Renderer::PickHit Renderer::pick(const QList<DrawItem>& items, Mesh* plane,
+                                 const ViewFloor& floor, const QMatrix4x4& viewProj,
+                                 const QSize& size, const QPoint& pixel)
 {
     PickHit hit;
     if (size.isEmpty())
@@ -986,7 +999,8 @@ Renderer::PickHit Renderer::pick(Mesh* mesh, Material* material, const QMatrix4x
         gl->glClearColor(0, 0, 0, 0);
         gl->glClearDepthf(1.0f);
         gl->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        auto draw = [&](Mesh* m, const QMatrix4x4& world, bool displaced, float id) {
+        auto draw = [&](Mesh* m, const QMatrix4x4& world, const Material* material, float id) {
+            const bool displaced = material && material->heightMapId != 0;
             auto* program = meshProgram(pickPrograms, displaced, "pick.frag");
             program->bind();
             program->setUniformValue("u_ViewProjectionMatrix", pickViewProj);
@@ -997,6 +1011,7 @@ Renderer::PickHit Renderer::pick(Mesh* mesh, Material* material, const QMatrix4x
             if (displaced) {
                 program->setUniformValue("u_HeightSampler", 4);
                 program->setUniformValue("u_HeightScale", material->heightScale);
+                program->setUniformValue("u_UVTiling", material->tiling);
                 gl->glActiveTexture(GL_TEXTURE4);
                 gl->glBindTexture(GL_TEXTURE_2D, material->heightMapId);
                 gl->glActiveTexture(GL_TEXTURE0);
@@ -1004,13 +1019,15 @@ Renderer::PickHit Renderer::pick(Mesh* mesh, Material* material, const QMatrix4x
             drawMesh(m);
             program->release();
         };
-        if (mesh && meshVisible)
-            draw(mesh, worldMatrix, material && material->heightMapId != 0, 1.0f);
+        // Ids: items from 1, the floor after them.
+        for (int i = 0; i < items.size(); ++i)
+            if (items[i].mesh)
+                draw(items[i].mesh, items[i].world, items[i].material, float(i + 1));
         if (plane && floor.enabled) {
             QMatrix4x4 world;
             world.translate(0.0f, floor.height, 0.0f);
             world.scale(floor.size, 1.0f, floor.size);
-            draw(plane, world, false, 2.0f);
+            draw(plane, world, nullptr, float(items.size() + 1));
         }
         gl->glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, values[mode]);
     }
@@ -1020,7 +1037,14 @@ Renderer::PickHit Renderer::pick(Mesh* mesh, Material* material, const QMatrix4x
     gl->glDeleteRenderbuffers(1, &depth);
     gl->glDeleteTextures(1, &color);
 
-    hit.object = qRound(values[0][3]);
+    const int id = qRound(values[0][3]);
+    if (id >= 1 && id <= items.size()) {
+        hit.object = 1;
+        hit.index = id - 1;
+    }
+    else if (id == items.size() + 1) {
+        hit.object = 2;
+    }
     if (hit.object != 0) {
         hit.position = QVector3D(values[0][0], values[0][1], values[0][2]);
         hit.normal = QVector3D(values[1][0], values[1][1], values[1][2]).normalized();

@@ -47,7 +47,12 @@ private:
     void addLight(SceneLight::Type type);
     void deleteSelectedLight();
     void addFloor();
-    // Deletes the selected light or floor.
+    // A built-in mesh ("builtin:…") or a project model ("asset:…").
+    void addObject(const QString& mesh, const QString& name);
+    void duplicateObject(const QString& id);
+    void addCameraBookmark();
+    void lookThrough(const QString& cameraId);
+    // Deletes the selected light, object, camera or floor.
     void deleteSelected();
     void renameScene();
     void showContextMenu(const QPoint& pos);

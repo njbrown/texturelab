@@ -20,7 +20,8 @@ public:
     // supersampling, with alpha when the background is transparent. Both
     // use this, so they give the same pixels.
     QImage captureImage() const;
-    static constexpr int kCaptureSupersampling = 2;
+    // The active scene's (spec §C5.4: "at its own size x supersampling").
+    int captureSupersampling = 2;
 
     void copyToClipboard();
     void saveToFile();

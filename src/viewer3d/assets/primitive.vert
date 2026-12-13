@@ -10,6 +10,14 @@ uniform sampler2D u_HeightSampler;
 uniform float u_HeightScale;
 #endif
 
+// Texture repeats across the surface; unset (0) is no tiling.
+uniform vec2 u_UVTiling;
+
+vec2 tiledTexCoord(vec2 uv)
+{
+    return u_UVTiling == vec2(0.0) ? uv : uv * u_UVTiling;
+}
+
 
 in vec3 a_position;
 out vec3 v_Position;
@@ -111,7 +119,7 @@ void main()
 #ifdef HAS_HEIGHT_MAP
 #ifdef HAS_TEXCOORD_0_VEC2
     // Sample height map and displace along normal
-    float height = texture(u_HeightSampler, a_texcoord_0).r;
+    float height = texture(u_HeightSampler, tiledTexCoord(a_texcoord_0)).r;
     vec3 displacedPos = localPos.xyz + getNormal() * height * u_HeightScale;
     localPos = vec4(displacedPos, 1.0);
 #endif
@@ -136,7 +144,7 @@ void main()
     v_texcoord_1 = vec2(0.0, 0.0);
 
 #ifdef HAS_TEXCOORD_0_VEC2
-    v_texcoord_0 = a_texcoord_0;
+    v_texcoord_0 = tiledTexCoord(a_texcoord_0);
 #endif
 
 #ifdef HAS_TEXCOORD_1_VEC2

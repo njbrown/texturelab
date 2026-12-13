@@ -210,24 +210,68 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
     const PresentationScene& s = *scene;
     switch (item) {
     case SceneItemKind::Camera: {
-        title("Camera");
-        addFloat("Field of View", s.camera.fov, 10, 120, 1, "fov",
-                 [](PresentationScene& x, float v) { x.camera.fov = v; });
-        addFloat("Distance", s.camera.distance, 0.5, 100, 0.1, "distance",
-                 [](PresentationScene& x, float v) { x.camera.distance = v; });
-        addFloat("Yaw", s.camera.yaw, -180, 180, 1, "yaw",
-                 [](PresentationScene& x, float v) { x.camera.yaw = v; });
-        addFloat("Pitch", s.camera.pitch, -89, 89, 1, "pitch",
-                 [](PresentationScene& x, float v) { x.camera.pitch = v; });
+        // A bookmark by id; none is the active one.
+        int index = s.activeCamera;
+        for (int i = 0; i < s.cameras.size(); ++i)
+            if (s.cameras[i].id == itemId)
+                index = i;
+        index = qBound(0, index, int(s.cameras.size()) - 1);
+        const SceneCamera& cam = s.cameras[index];
+        const QString id = cam.id;
+        auto with = [id](PresentationScene& x, const std::function<void(SceneCamera&)>& f) {
+            for (auto& c : x.cameras)
+                if (c.id == id)
+                    f(c);
+        };
+        title(index == s.activeCamera ? "Camera (looking through)" : "Camera");
+        addString("Name", cam.name, [=](PresentationScene& x, const QString& v) {
+            with(x, [&](SceneCamera& c) { c.name = v; });
+        });
+        if (index != s.activeCamera)
+            addButton("Look Through", [=]() {
+                edit("Switch Camera", QString(), [=](PresentationScene& x) {
+                    for (int i = 0; i < x.cameras.size(); ++i)
+                        if (x.cameras[i].id == id)
+                            x.activeCamera = i;
+                });
+                rebuildSoon();
+            });
+        addBool("Lock", cam.locked, [=](PresentationScene& x, bool v) {
+            with(x, [&](SceneCamera& c) { c.locked = v; });
+        });
+        addFloat("Field of View", cam.fov, 10, 120, 1, "fov." + id,
+                 [=](PresentationScene& x, float v) { with(x, [&](SceneCamera& c) { c.fov = v; }); });
+        addFloat("Distance", cam.distance, 0.5, 100, 0.1, "distance." + id,
+                 [=](PresentationScene& x, float v) {
+                     with(x, [&](SceneCamera& c) { c.distance = v; });
+                 });
+        addFloat("Yaw", cam.yaw, -180, 180, 1, "yaw." + id,
+                 [=](PresentationScene& x, float v) { with(x, [&](SceneCamera& c) { c.yaw = v; }); });
+        addFloat("Pitch", cam.pitch, -89, 89, 1, "pitch." + id,
+                 [=](PresentationScene& x, float v) {
+                     with(x, [&](SceneCamera& c) { c.pitch = v; });
+                 });
         addButton("Reset Camera", [=]() {
-            edit("Reset Camera", QString(), [](PresentationScene& x) {
-                const SceneCamera fresh;
-                const float fov = x.camera.fov;
-                x.camera = fresh;
-                x.camera.fov = fov;
+            edit("Reset Camera", QString(), [=](PresentationScene& x) {
+                with(x, [](SceneCamera& c) {
+                    SceneCamera fresh;
+                    fresh.id = c.id;
+                    fresh.name = c.name;
+                    fresh.fov = c.fov;
+                    fresh.locked = c.locked;
+                    c = fresh;
+                });
             });
             rebuildSoon();
         });
+
+        title("Render");
+        addFloat("Width", s.render.width, 16, SceneRender::MaxSize, 1, "render.width",
+                 [](PresentationScene& x, float v) { x.render.width = qRound(v); });
+        addFloat("Height", s.render.height, 16, SceneRender::MaxSize, 1, "render.height",
+                 [](PresentationScene& x, float v) { x.render.height = qRound(v); });
+        addBool("Frame Guide", s.render.frameGuide,
+                [](PresentationScene& x, bool v) { x.render.frameGuide = v; });
         break;
     }
     case SceneItemKind::Environment: {
@@ -436,43 +480,127 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
         break;
     }
     case SceneItemKind::Object: {
+        const SceneObject* object = s.object(itemId);
+        if (!object && !s.objects.isEmpty())
+            object = &s.objects.first();
+        if (!object)
+            break;
+        const QString id = object->id;
+        auto with = [id](PresentationScene& x, const std::function<void(SceneObject&)>& f) {
+            if (SceneObject* o = x.object(id))
+                f(*o);
+        };
         title("Object");
-        addString("Name", s.objectName,
-                  [](PresentationScene& x, const QString& v) { x.objectName = v; });
+        addString("Name", object->name, [=](PresentationScene& x, const QString& v) {
+            with(x, [&](SceneObject& o) { o.name = v; });
+        });
         QStringList meshNames;
         int meshIndex = -1;
         const auto& meshes = PresentationScene::builtinMeshes();
         for (int i = 0; i < meshes.size(); ++i) {
             meshNames << meshes[i].displayName;
-            if (meshes[i].id == s.mesh)
+            if (meshes[i].id == object->mesh)
                 meshIndex = i;
         }
         // The file's own models (Project panel › Models).
         const QStringList models = assetsOfKind(*document, QStringLiteral("model"));
-        for (const auto& id : models) {
-            if (AssetStore::refForId(id) == s.mesh)
+        for (const auto& modelId : models) {
+            if (AssetStore::refForId(modelId) == object->mesh)
                 meshIndex = int(meshNames.size());
-            meshNames << document->assetName(id);
+            meshNames << document->assetName(modelId);
         }
         const int builtinCount = int(meshes.size());
-        addEnum("Mesh", meshNames, meshIndex, [models, builtinCount](PresentationScene& x, int i) {
-            x.mesh = i >= builtinCount ? AssetStore::refForId(models.value(i - builtinCount))
-                                       : PresentationScene::builtinMeshes().value(i).id;
+        addEnum("Mesh", meshNames, meshIndex, [=](PresentationScene& x, int i) {
+            with(x, [&](SceneObject& o) {
+                o.mesh = i >= builtinCount ? AssetStore::refForId(models.value(i - builtinCount))
+                                           : PresentationScene::builtinMeshes().value(i).id;
+            });
+        });
+        addBool("Visible", object->visible, [=](PresentationScene& x, bool v) {
+            with(x, [&](SceneObject& o) { o.visible = v; });
+        });
+        addBool("Cast Shadows", object->castShadows, [=](PresentationScene& x, bool v) {
+            with(x, [&](SceneObject& o) { o.castShadows = v; });
+        });
+        addBool("Receive Shadows", object->receiveShadows, [=](PresentationScene& x, bool v) {
+            with(x, [&](SceneObject& o) { o.receiveShadows = v; });
         });
 
+        title("Transform");
+        const char* axes[] = {"X", "Y", "Z"};
+        for (int axis = 0; axis < 3; ++axis)
+            addFloat(QString("Position %1").arg(axes[axis]), object->position[axis], -50, 50, 0.05,
+                     QString("object.t%1.").arg(axis) + id, [=](PresentationScene& x, float v) {
+                         with(x, [&](SceneObject& o) { o.position[axis] = v; });
+                     });
+        for (int axis = 0; axis < 3; ++axis)
+            addFloat(QString("Rotation %1").arg(axes[axis]), object->rotation[axis], -180, 180, 1,
+                     QString("object.r%1.").arg(axis) + id, [=](PresentationScene& x, float v) {
+                         with(x, [&](SceneObject& o) { o.rotation[axis] = v; });
+                     });
+        const bool uniform = object->scale.x() == object->scale.y() &&
+                             object->scale.y() == object->scale.z();
+        if (uniform)
+            addFloat("Scale", object->scale.x(), 0.01, 20, 0.01, "object.s." + id,
+                     [=](PresentationScene& x, float v) {
+                         with(x, [&](SceneObject& o) { o.scale = QVector3D(v, v, v); });
+                     });
+        else
+            for (int axis = 0; axis < 3; ++axis)
+                addFloat(QString("Scale %1").arg(axes[axis]), object->scale[axis], 0.01, 20, 0.01,
+                         QString("object.s%1.").arg(axis) + id, [=](PresentationScene& x, float v) {
+                             with(x, [&](SceneObject& o) { o.scale[axis] = v; });
+                         });
+
         // Which texture it shows: the one being edited, or a fixed one.
+        title("Material");
         QStringList textureNames{"The Texture Being Edited"};
         QStringList textureIds{QString()};
         for (const auto& t : document->textures) {
+            if (t->isShader())
+                continue; // used through graphs, not shown on its own
             textureNames << t->name;
             textureIds << t->textureId;
         }
-        addEnum("Texture", textureNames, qMax(0, textureIds.indexOf(s.texture)),
-                [textureIds](PresentationScene& x, int i) { x.texture = textureIds.value(i); });
-        addFloat("Height Scale", s.heightScale, 0, 1, 0.01, "heightScale",
-                 [](PresentationScene& x, float v) { x.heightScale = v; });
-        addBool("Visible", s.objectVisible,
-                [](PresentationScene& x, bool v) { x.objectVisible = v; });
+        addEnum("Texture", textureNames, qMax(0, textureIds.indexOf(object->texture)),
+                [=](PresentationScene& x, int i) {
+                    with(x, [&](SceneObject& o) { o.texture = textureIds.value(i); });
+                });
+        addFloat("Tiling U", object->tiling.x(), 0.1, 20, 0.1, "object.tilingU." + id,
+                 [=](PresentationScene& x, float v) {
+                     with(x, [&](SceneObject& o) { o.tiling.setX(v); });
+                 });
+        addFloat("Tiling V", object->tiling.y(), 0.1, 20, 0.1, "object.tilingV." + id,
+                 [=](PresentationScene& x, float v) {
+                     with(x, [&](SceneObject& o) { o.tiling.setY(v); });
+                 });
+        addFloat("Height Scale", object->heightScale, 0, 1, 0.01, "heightScale." + id,
+                 [=](PresentationScene& x, float v) {
+                     with(x, [&](SceneObject& o) { o.heightScale = v; });
+                 });
+
+        // Material slot -> the texture's channel feeding it (spec §C3
+        // "channels"): a channel can feed another slot, or none.
+        title("Channels");
+        const QStringList slotNames{"Albedo", "Normal", "Metalness", "Roughness",
+                                    "Height", "AO",     "Alpha"};
+        QStringList choices{"None"};
+        choices << slotNames;
+        const QStringList& slotKeys = SceneObject::materialSlots();
+        for (int i = 0; i < slotKeys.size(); ++i) {
+            const QString slot = slotKeys[i];
+            const QString channel = object->channelFor(slot);
+            const int current = channel.isEmpty() ? 0 : int(slotKeys.indexOf(channel)) + 1;
+            addEnum(slotNames[i], choices, current, [=](PresentationScene& x, int choice) {
+                with(x, [&](SceneObject& o) {
+                    const QString picked = choice == 0 ? QString() : slotKeys.value(choice - 1);
+                    if (picked == slot)
+                        o.channels.remove(slot);
+                    else
+                        o.channels.insert(slot, picked);
+                });
+            });
+        }
         break;
     }
     case SceneItemKind::Floor: {
@@ -486,7 +614,7 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
         layout->addWidget(note);
         addString("Name", s.floor.name,
                   [](PresentationScene& x, const QString& v) { x.floor.name = v; });
-        addBool("Snap Under Object", s.floor.snapToObject, [](PresentationScene& x, bool v) {
+        addBool("Snap Under Objects", s.floor.snapToObject, [](PresentationScene& x, bool v) {
             // Unsnapping keeps it where it is.
             x.floor.height = x.floorHeight();
             x.floor.snapToObject = v;

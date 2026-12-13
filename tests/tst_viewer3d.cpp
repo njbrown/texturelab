@@ -4,6 +4,8 @@
 #include <glformat.h>
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QSet>
 #include <QOpenGLTexture>
 #include <QSurfaceFormat>
 #include <QtTest>
@@ -378,6 +380,159 @@ private slots:
         height.destroy();
         viewer->doneCurrent();
         compareWithReference(image, "displaced-plane");
+    }
+
+    // Spec §C3 (C-3): several objects, each drawn, shadowed and picked.
+    void severalObjectsDrawAndPick()
+    {
+        ViewObject left;
+        left.transform.translate(-2.2f, 0, 0);
+        left.transform.scale(0.5f);
+        ViewObject right = left;
+        right.transform.setToIdentity();
+        right.transform.translate(2.2f, 0, 0);
+        right.transform.scale(0.5f);
+        right.modelType = "cube";
+        viewer->setObjects({left, right});
+        QCOMPARE(viewer->objectCount(), 2);
+
+        ViewSettings s;
+        s.background = ViewSettings::Background::Transparent;
+        const QSize big(320, 240);
+        viewer->setViewSettings(s);
+        const QImage image = viewer->renderImage(big, 1);
+        auto at = [&](const QVector3D& world) {
+            // The default camera looks along +Z from -Z; +X is on the left.
+            QMatrix4x4 view;
+            view.lookAt(QVector3D(0, 0, -7), QVector3D(), QVector3D(0, 1, 0));
+            QMatrix4x4 proj;
+            proj.perspective(45, big.width() / float(big.height()), 0.1f, 100);
+            const QVector3D ndc = (proj * view).map(world);
+            return QPoint(int((ndc.x() * 0.5f + 0.5f) * big.width()),
+                          int((0.5f - ndc.y() * 0.5f) * big.height()));
+        };
+        const QPoint leftPx = at({-2.2f, 0, 0});
+        const QPoint rightPx = at({2.2f, 0, 0});
+        QCOMPARE(image.pixelColor(leftPx).alpha(), 255);
+        QCOMPARE(image.pixelColor(rightPx).alpha(), 255);
+        QCOMPARE(image.pixelColor(big.width() / 2, big.height() / 2).alpha(), 0); // between
+
+        // Picking says which (in widget pixels: the view is 320 x 240).
+        viewer->resize(big);
+        QCOMPARE(viewer->pickAt(leftPx).index, 0);
+        QCOMPARE(viewer->pickAt(rightPx).index, 1);
+        QCOMPARE(viewer->pickAt(QPoint(big.width() / 2, big.height() / 2)).object, 0);
+
+        // Hidden, it isn't drawn or picked, and the other keeps its index.
+        left.visible = false;
+        viewer->setObjects({left, right});
+        QCOMPARE(viewer->pickAt(leftPx).object, 0);
+        QCOMPARE(viewer->pickAt(rightPx).index, 1);
+        QCOMPARE(viewer->renderImage(big, 1).pixelColor(leftPx).alpha(), 0);
+
+        viewer->setObjects({ViewObject()});
+        resetScene();
+    }
+
+    // Drawn in tiles (a GPU with small limits), a render is the same image.
+    void tiledRenderMatchesOneTile()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Gradient;
+        viewer->setViewSettings(s);
+        viewer->setLights({sun()});
+        viewer->setFloor(floorUnder(-2.1f));
+        const QSize out(200, 150);
+        const QImage whole = viewer->renderImage(out, 2);
+        QCOMPARE(viewer->lastRenderTiles(), 1);
+
+        viewer->setMaxRenderTile(96); // 400 x 300 internal: 5 x 4 tiles of 96
+        int calls = 0;
+        const QImage tiled = viewer->renderImage(out, 2, false, false, [&](int done, int total) {
+            ++calls;
+            return done <= total;
+        });
+        viewer->setMaxRenderTile(0);
+        QCOMPARE(viewer->lastRenderTiles(), 20);
+        QCOMPARE(calls, 20);
+        QCOMPARE(tiled.size(), out);
+
+        int off = 0;
+        for (int y = 0; y < out.height(); ++y)
+            for (int x = 0; x < out.width(); ++x) {
+                const QColor a = whole.pixelColor(x, y);
+                const QColor b = tiled.pixelColor(x, y);
+                const int d = qMax(qMax(qAbs(a.red() - b.red()), qAbs(a.green() - b.green())),
+                                   qMax(qAbs(a.blue() - b.blue()), qAbs(a.alpha() - b.alpha())));
+                off += d > 3;
+            }
+        QVERIFY2(off < out.width() * out.height() / 500, qPrintable(QString::number(off)));
+        resetScene();
+    }
+
+    void sixteenBitRenders()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Gradient;
+        viewer->setViewSettings(s);
+        const QImage eight = viewer->renderImage(size, 2);
+        const QImage deep = viewer->renderImage(size, 2, false, true);
+        QCOMPARE(deep.format(), QImage::Format_RGBA64);
+        QCOMPARE(deep.size(), size);
+        // The same picture, with more steps: a gradient has values between
+        // the 8-bit ones.
+        const QImage down = deep.convertToFormat(QImage::Format_RGBA8888);
+        int maxDiff = 0;
+        QSet<quint16> levels;
+        for (int y = 0; y < size.height(); ++y) {
+            levels.insert(reinterpret_cast<const quint16*>(deep.constScanLine(y))[0]);
+            for (int x = 0; x < size.width(); ++x) {
+                const QColor a = eight.pixelColor(x, y);
+                const QColor b = down.pixelColor(x, y);
+                maxDiff = qMax(maxDiff, qMax(qAbs(a.red() - b.red()), qAbs(a.alpha() - b.alpha())));
+            }
+        }
+        QVERIFY(maxDiff <= 1);
+        bool between = false;
+        for (quint16 v : levels)
+            between |= v % 257 != 0;
+        QVERIFY(between);
+    }
+
+    // Spec M7 gate: a 4K render with 4x supersampling works on a GPU whose
+    // largest texture is small (here 2048: 15360 x 8640 drawn in 40 tiles).
+    void fourKWithFourTimesSupersamplingThroughTiles()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Blurred;
+        viewer->setViewSettings(s);
+        viewer->setLights({sun()});
+        viewer->setFloor(floorUnder(-2.1f));
+        viewer->setMaxRenderTile(2048);
+        const QSize uhd(3840, 2160);
+        QElapsedTimer timer;
+        timer.start();
+        const QImage image = viewer->renderImage(uhd, 4);
+        const qint64 ms = timer.elapsed();
+        viewer->setMaxRenderTile(0);
+        QVERIFY(!image.isNull());
+        QCOMPARE(image.size(), uhd);
+        QCOMPARE(viewer->lastRenderTiles(), 8 * 5);
+        qInfo() << "4K x4 in" << viewer->lastRenderTiles() << "tiles:" << ms << "ms";
+        // The sphere in the middle, lit; the background around it.
+        const QColor centre = image.pixelColor(uhd.width() / 2, uhd.height() / 2);
+        QVERIFY(centre.red() + centre.green() + centre.blue() > 60);
+        QCOMPARE(image.pixelColor(10, 10).alpha(), 255);
+
+        // Cancelled part-way: nothing.
+        int calls = 0;
+        viewer->setMaxRenderTile(64);
+        const QImage cancelled = viewer->renderImage(QSize(256, 256), 2, false, false,
+                                                     [&](int, int) { return ++calls < 3; });
+        viewer->setMaxRenderTile(0);
+        QVERIFY(cancelled.isNull());
+        QCOMPARE(calls, 3);
+        resetScene();
     }
 };
 

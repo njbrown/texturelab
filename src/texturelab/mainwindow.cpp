@@ -23,6 +23,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QRegularExpression>
 #include <QMimeData>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -59,6 +60,7 @@
 #include "widgets/graphwidget.h"
 #include "widgets/projectpanel.h"
 #include "widgets/scenepanel.h"
+#include "widgets/renderpanel.h"
 #include "undo/documentcommands.h"
 #include "widgets/librarywidget.h"
 #include "widgets/properties/propertieswidget.h"
@@ -465,60 +467,99 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
 TextureProjectPtr MainWindow::sceneTexture() const
 {
-    if (document && document->activeScene && !document->activeScene->texture.isEmpty())
-        if (auto t = document->textureById(document->activeScene->texture))
-            return t;
+    if (document && document->activeScene && !document->activeScene->objects.isEmpty())
+        return objectTexture(document->activeScene->objects.first());
     return project;
+}
+
+TextureProjectPtr MainWindow::objectTexture(const SceneObject& object) const
+{
+    if (document && !object.texture.isEmpty())
+        if (auto t = document->textureById(object.texture))
+            if (!t->isShader())
+                return t;
+    return project;
+}
+
+namespace {
+TextureChannel channelForSlot(const QString& slot)
+{
+    static const QHash<QString, TextureChannel> map = {
+        {"albedo", TextureChannel::Albedo},       {"normal", TextureChannel::Normal},
+        {"metalness", TextureChannel::Metalness}, {"roughness", TextureChannel::Roughness},
+        {"height", TextureChannel::Height},       {"ao", TextureChannel::AO},
+        {"alpha", TextureChannel::Alpha}};
+    return map.value(slot, TextureChannel::None);
+}
+} // namespace
+
+ViewMaps MainWindow::mapsFor(const SceneObject& object) const
+{
+    ViewMaps maps;
+    const auto texture = objectTexture(object);
+    if (!texture || !renderer)
+        return maps;
+    GLuint* targets[] = {&maps.albedo, &maps.normal, &maps.metalness, &maps.roughness,
+                       &maps.height, &maps.ao,     &maps.alpha};
+    const QStringList& names = SceneObject::materialSlots();
+    for (int i = 0; i < names.size(); ++i) {
+        const TextureChannel channel = channelForSlot(object.channelFor(names[i]));
+        if (channel == TextureChannel::None || !texture->textureChannels.contains(channel))
+            continue;
+        const ChannelRef ref = texture->textureChannels.value(channel);
+        // Nodes the renderer has no texture for yet show nothing; they're
+        // picked up when their render arrives.
+        if (auto node = texture->getNodeById(ref.node))
+            *targets[i] = renderer->nodeTexture(node, ref.port);
+    }
+    return maps;
+}
+
+bool MainWindow::feedsSceneObject(const TextureProjectPtr& texture, const QString& nodeId,
+                                  bool* height) const
+{
+    if (height)
+        *height = false;
+    if (!document || !document->activeScene || !texture)
+        return false;
+    bool feeds = false;
+    for (const auto& object : document->activeScene->objects) {
+        if (objectTexture(object) != texture)
+            continue;
+        for (const auto& slot : SceneObject::materialSlots()) {
+            const TextureChannel channel = channelForSlot(object.channelFor(slot));
+            if (channel == TextureChannel::None ||
+                texture->textureChannels.value(channel).node != nodeId)
+                continue;
+            feeds = true;
+            if (height && slot == QLatin1String("height") && object.visible)
+                *height = true;
+        }
+    }
+    return feeds;
 }
 
 void MainWindow::passTextureChannelsToViewer3D()
 {
     auto viewer = this->view3DWidget->viewer;
-    viewer->clearTextures();
-    const auto texture = sceneTexture();
-    boundSceneTexture = texture;
-    if (!texture)
+    boundSceneTexture = sceneTexture();
+    if (!document || !document->activeScene) {
+        viewer->clearTextures();
         return;
-
-    for (auto channel : texture->textureChannels.keys()) {
-        const ChannelRef ref = texture->textureChannels[channel];
-
-        auto node = texture->getNodeById(ref.node);
-        if (!node)
-            continue;
-
-        // Skip nodes the renderer has no texture for yet. They'll be picked
-        // up on the next sync once the render worker has produced it.
-        const GLuint textureId = renderer ? renderer->nodeTexture(node, ref.port) : 0;
-        if (!textureId)
-            continue;
-
-        switch (channel) {
-        case TextureChannel::Albedo:
-            viewer->setAlbedoTexture(textureId);
-            break;
-        case TextureChannel::Normal:
-            viewer->setNormalTexture(textureId);
-            break;
-        case TextureChannel::Metalness:
-            viewer->setMetalnessTexture(textureId);
-            break;
-        case TextureChannel::Roughness:
-            viewer->setRoughnessTexture(textureId);
-            break;
-        case TextureChannel::Height:
-            viewer->setHeightTexture(textureId);
-            break;
-        case TextureChannel::AO:
-            viewer->setAoTexture(textureId);
-            break;
-        case TextureChannel::Alpha:
-            viewer->setAlphaTexture(textureId);
-            break;
-        default:
-            break;
-        }
     }
+    const auto& objects = document->activeScene->objects;
+    QList<TextureProjectPtr> background;
+    for (int i = 0; i < objects.size(); ++i) {
+        viewer->setObjectMaps(i, mapsFor(objects[i]));
+        // Textures other than the one being edited render after it.
+        const auto t = objectTexture(objects[i]);
+        if (t && t != project && !background.contains(t))
+            background.append(t);
+    }
+    if (objects.isEmpty())
+        viewer->clearTextures();
+    if (renderer)
+        renderer->setBackgroundTextures(background);
 }
 
 static QString channelName(TextureChannel ch)
@@ -652,51 +693,25 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
     // Update view3D textures when a node's texture is updated
     connect(renderer, &TextureRenderer::thumbnailGenerated,
-            [this](const QString& nodeId, GLuint texId, const QPixmap&) {
+            [this](const QString& nodeId, GLuint, const QPixmap&) {
                 // Renders are of the texture being edited; node ids repeat
-                // across textures (a duplicate), so only follow them when
-                // the 3D view shows that texture.
-                if (!this->project || sceneTexture() != this->project)
+                // across textures (a duplicate), so only follow the objects
+                // showing that texture.
+                bool height = false;
+                if (!this->project || !feedsSceneObject(this->project, nodeId, &height))
                     return;
-
-                auto viewer = this->view3DWidget->viewer;
-                for (auto channel : this->project->textureChannels.keys()) {
-                    const ChannelRef ref = this->project->textureChannels[channel];
-                    if (ref.node == nodeId) {
-                        // texId is the node's first output; another port's
-                        // texture comes from the renderer.
-                        auto node = this->project->nodes.value(nodeId);
-                        if (node && renderer && node->outputs.value(0) != ref.port)
-                            texId = renderer->nodeTexture(node, ref.port);
-                        switch (channel) {
-                        case TextureChannel::Albedo:
-                            viewer->setAlbedoTexture(texId);
-                            break;
-                        case TextureChannel::Normal:
-                            viewer->setNormalTexture(texId);
-                            break;
-                        case TextureChannel::Metalness:
-                            viewer->setMetalnessTexture(texId);
-                            break;
-                        case TextureChannel::Roughness:
-                            viewer->setRoughnessTexture(texId);
-                            break;
-                        case TextureChannel::Height:
-                            viewer->setHeightTexture(texId);
-                            break;
-                        case TextureChannel::AO:
-                            viewer->setAoTexture(texId);
-                            break;
-                        case TextureChannel::Alpha:
-                            viewer->setAlphaTexture(texId);
-                            break;
-                        default:
-                            break;
-                        }
-                        this->view3DWidget->reRender();
-                        break;
-                    }
-                }
+                passTextureChannelsToViewer3D();
+                // Same texture, new pixels: a displaced silhouette moved.
+                if (height)
+                    this->view3DWidget->viewer->invalidateShadows();
+                this->view3DWidget->reRender();
+            });
+    // Textures scene objects show besides the one being edited.
+    connect(renderer, &TextureRenderer::backgroundTextureRendered, this,
+            [this](const TextureProjectPtr&) {
+                passTextureChannelsToViewer3D();
+                this->view3DWidget->viewer->invalidateShadows();
+                this->view3DWidget->reRender();
             });
 
     // The document changes under the Project panel's commands, and their
@@ -792,6 +807,7 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
     projectPanel->setDocument(doc);
     scenePanel->setDocument(doc, documentStack);
+    renderPanel->setDocument(doc, documentStack);
     boundSceneTexture.reset();
     setActiveTexture(doc->entryTexture());
     applySceneToViewer();
@@ -1119,6 +1135,32 @@ void MainWindow::setupDocks()
     libraryArea->setCurrentDockWidget(libraryDock);
     connectProjectPanel();
 
+    // Final renders (spec §C5.4), tabbed with them too; the Presentation
+    // layout puts it under the 3D view.
+    renderPanel = new RenderPanel(view3DWidget->viewer);
+    renderPanel->suggestedFileName = [this]() {
+        // ${project}_${scene}_${camera}
+        if (!document || !document->activeScene)
+            return QString("render");
+        const QString doc = document->name.isEmpty() ? QString("untitled") : document->name;
+        QString name = doc + "_" + document->activeScene->name + "_" +
+                       document->activeScene->camera().name;
+        name.replace(QRegularExpression(R"([\\/:*?"<>|])"), "_");
+        return name;
+    };
+    renderDock = dockManager->createDockWidget("Render");
+    renderDock->setWidget(renderPanel);
+    dockManager->addDockWidgetTabToArea(renderDock, libraryArea);
+    auto* renderShortcut = new QAction("Render", this);
+    renderShortcut->setShortcut(QKeySequence(Qt::Key_F12));
+    renderShortcut->setShortcutContext(Qt::ApplicationShortcut);
+    connect(renderShortcut, &QAction::triggered, this, [this]() {
+        renderDock->toggleView(true);
+        renderDock->raise();
+        renderPanel->render();
+    });
+    addAction(renderShortcut);
+
     // The active presentation scene (spec §C5.2), tabbed with them too.
     scenePanel = new ScenePanel();
     sceneDock = dockManager->createDockWidget("Scene");
@@ -1161,7 +1203,7 @@ void MainWindow::setupDocks()
         if (!document || !document->activeScene)
             return;
         const auto c = viewer->camera();
-        auto& camera = document->activeScene->camera;
+        auto& camera = document->activeScene->camera();
         camera.yaw = c.yaw;
         camera.pitch = c.pitch;
         camera.distance = c.distance;
@@ -1173,9 +1215,11 @@ void MainWindow::setupDocks()
         if (index >= 0 && index < viewLightIds.size())
             scenePanel->select(SceneItemKind::Light, viewLightIds[index]);
     });
-    connect(viewer, &Viewer3D::objectClicked, this, [this](int object) {
-        if (object == 1)
-            scenePanel->select(SceneItemKind::Object);
+    connect(viewer, &Viewer3D::objectClicked, this, [this](int object, int index) {
+        if (object == 1 && document && document->activeScene &&
+            index < document->activeScene->objects.size())
+            scenePanel->select(SceneItemKind::Object,
+                               document->activeScene->objects.value(index).id);
         else if (object == 2)
             scenePanel->select(SceneItemKind::Floor);
     });
@@ -2294,8 +2338,10 @@ void MainWindow::connectProjectPanel()
         const auto scene = document->activeScene;
         PresentationScene after = *scene;
         const bool model = AssetStore::instance().info(id).kind == QLatin1String("model");
-        if (model)
-            after.mesh = AssetStore::refForId(id);
+        if (model && !after.objects.isEmpty())
+            after.objects.first().mesh = AssetStore::refForId(id);
+        else if (model)
+            return;
         else
             after.environment = AssetStore::refForId(id);
         if (after != *scene)
@@ -2588,13 +2634,25 @@ void MainWindow::applySceneToViewer()
         if (env)
             viewer->loadEnvironment(env->resourcePath, scene.environmentRotation);
     }
-    if (const auto* mesh = PresentationScene::findMesh(scene.mesh))
-        viewer->setModel(mesh->modelType);
-    else // an embedded model (spec §A10 phase 5)
-        viewer->setModel(scene.mesh,
-                         AssetStore::instance().model(AssetStore::idFromRef(scene.mesh)));
-    viewer->setModelVisible(scene.objectVisible);
-    viewer->setHeightScale(scene.heightScale);
+    QList<ViewObject> objects;
+    for (const auto& o : scene.objects) {
+        ViewObject v;
+        if (const auto* mesh = PresentationScene::findMesh(o.mesh)) {
+            v.modelType = mesh->modelType;
+        }
+        else { // an embedded model (spec §A10 phase 5)
+            v.modelType = o.mesh;
+            v.data = AssetStore::instance().model(AssetStore::idFromRef(o.mesh));
+        }
+        v.transform = o.matrix();
+        v.tiling = o.tiling;
+        v.heightScale = o.heightScale;
+        v.visible = o.visible;
+        v.castShadows = o.castShadows;
+        v.receiveShadows = o.receiveShadows;
+        objects.append(v);
+    }
+    viewer->setObjects(objects);
 
     QList<ViewLight> lights;
     viewLightIds.clear();
@@ -2640,12 +2698,16 @@ void MainWindow::applySceneToViewer()
     // Set quietly: the camera signal is for the user moving it.
     {
         QSignalBlocker block(viewer);
-        viewer->setCamera({scene.camera.yaw, scene.camera.pitch, scene.camera.distance,
-                           scene.camera.target, scene.camera.fov});
+        const SceneCamera& camera = scene.camera();
+        viewer->setCamera({camera.yaw, camera.pitch, camera.distance, camera.target, camera.fov});
     }
+    viewer->setCameraLocked(scene.camera().locked);
+    view3DWidget->captureSupersampling = scene.supersampling;
+    viewer->setFrameGuide(scene.render.frameGuide && scene.render.height > 0
+                              ? float(scene.render.width) / scene.render.height
+                              : 0.0f);
 
-    if (boundSceneTexture != sceneTexture())
-        passTextureChannelsToViewer3D();
+    passTextureChannelsToViewer3D();
     view3DWidget->reRender();
 }
 
@@ -2713,7 +2775,7 @@ void MainWindow::arrangeShaderLayout()
     // Centre: the Shader Editor (code, problems, interface) over the graph.
     // Left: the 2D view over the 3D view (already there). Right: Properties.
     auto dock = [this](const QString& title) { return dockManager->findDockWidget(title); };
-    for (const QString& title : {"Library", "Variables", "Project", "Scene"})
+    for (const QString& title : {"Library", "Variables", "Project", "Scene", "Render"})
         if (auto* d = dock(title))
             d->toggleView(false);
 
@@ -2900,7 +2962,8 @@ void MainWindow::arrangePresentationLayout()
     auto* left = dockManager->addDockWidget(ads::LeftDockWidgetArea, sceneDock, centre);
     dockManager->addDockWidget(ads::BottomDockWidgetArea, projectDock, left);
     auto* right = dockManager->addDockWidget(ads::RightDockWidgetArea, propertiesDock, centre);
-    for (auto* d : {view3d, sceneDock, projectDock, propertiesDock})
+    dockManager->addDockWidget(ads::BottomDockWidgetArea, renderDock, right);
+    for (auto* d : {view3d, sceneDock, projectDock, propertiesDock, renderDock})
         d->toggleView(true);
     setWidgetRatiosInArea(centre, {1.0f / 5, 3.0f / 5, 1.0f / 5});
     Q_UNUSED(right);

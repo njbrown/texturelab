@@ -5,7 +5,9 @@
 
 #include <QQuaternion>
 #include <QtMath>
+#include <QSet>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -278,10 +280,170 @@ void SceneCamera::lookFrom(const QVector3D& eye)
     yaw = qRadiansToDegrees(std::atan2(-n.x(), -n.z()));
 }
 
-bool SceneCamera::operator==(const SceneCamera& o) const
+bool SceneCamera::sameView(const SceneCamera& o) const
 {
     return yaw == o.yaw && pitch == o.pitch && distance == o.distance &&
            target == o.target && fov == o.fov;
+}
+
+bool SceneCamera::operator==(const SceneCamera& o) const
+{
+    return sameView(o) && id == o.id && name == o.name && locked == o.locked &&
+           extra == o.extra;
+}
+
+QJsonObject SceneCamera::toJson() const
+{
+    QJsonObject cam = extra;
+    cam.insert("id", id);
+    cam.insert("name", name);
+    cam.insert("position", roundedVec3(position()));
+    cam.insert("target", vec3(target));
+    cam.insert("fov", double(fov));
+    if (locked)
+        cam.insert("locked", true);
+    else
+        cam.remove("locked");
+    return cam;
+}
+
+SceneCamera SceneCamera::fromJson(const QJsonObject& cam)
+{
+    SceneCamera c;
+    c.extra = cam;
+    for (const char* key : {"id", "name", "position", "target", "fov", "locked"})
+        c.extra.remove(key);
+    c.id = cam.value("id").toString(c.id);
+    c.name = cam.value("name").toString(c.name);
+    c.target = toVec3(cam.value("target"), c.target);
+    c.fov = qBound(5.0f, number(cam, "fov", c.fov), 120.0f);
+    if (cam.contains("position"))
+        c.lookFrom(toVec3(cam.value("position"), c.position()));
+    c.locked = cam.value("locked").toBool(false);
+    return c;
+}
+
+// --- objects ----------------------------------------------------------------
+
+const QStringList& SceneObject::materialSlots()
+{
+    static const QStringList list = {"albedo", "normal", "metalness", "roughness",
+                                     "height", "ao",     "alpha"};
+    return list;
+}
+
+QMatrix4x4 SceneObject::matrix() const
+{
+    QMatrix4x4 m;
+    m.translate(position);
+    m.rotate(rotation.z(), 0, 0, 1);
+    m.rotate(rotation.y(), 0, 1, 0);
+    m.rotate(rotation.x(), 1, 0, 0);
+    m.scale(scale);
+    return m;
+}
+
+bool SceneObject::hasTransform() const
+{
+    return !position.isNull() || !rotation.isNull() || scale != QVector3D(1, 1, 1);
+}
+
+void SceneObject::localBounds(QVector3D& min, QVector3D& max) const
+{
+    if (const BuiltinMesh* m = PresentationScene::findMesh(mesh)) {
+        min = -m->halfExtents;
+        max = m->halfExtents;
+        min.setY(m->bottom);
+        return;
+    }
+    if (auto model = AssetStore::instance().model(AssetStore::idFromRef(mesh))) {
+        min = model->boundsMin;
+        max = model->boundsMax;
+        return;
+    }
+    // Shown as the sphere.
+    min = QVector3D(-2, -2, -2);
+    max = QVector3D(2, 2, 2);
+}
+
+float SceneObject::bottom() const
+{
+    QVector3D min, max;
+    localBounds(min, max);
+    const BuiltinMesh* m = PresentationScene::findMesh(mesh);
+    const bool down = m ? m->displacedDown : true;
+    const float displacement = down ? qMax(0.0f, heightScale) : 0.0f;
+    if (!hasTransform())
+        return min.y() - displacement;
+    const QMatrix4x4 world = matrix();
+    float lowest = std::numeric_limits<float>::max();
+    for (int i = 0; i < 8; ++i) {
+        const QVector3D corner(i & 1 ? max.x() : min.x(), i & 2 ? max.y() : min.y(),
+                               i & 4 ? max.z() : min.z());
+        lowest = qMin(lowest, world.map(corner).y());
+    }
+    const float s = qMax(std::abs(scale.x()), qMax(std::abs(scale.y()), std::abs(scale.z())));
+    return lowest - displacement * s;
+}
+
+QJsonObject SceneObject::toJson() const
+{
+    QJsonObject object = extra;
+    object.insert("id", id);
+    object.insert("name", name);
+    object.insert("mesh", mesh);
+    QJsonObject transform = object.value("transform").toObject();
+    transform.insert("t", vec3(position));
+    transform.insert("r", vec3(rotation));
+    transform.insert("s", vec3(scale));
+    object.insert("transform", transform);
+    QJsonObject material = object.value("material").toObject();
+    material.insert("texture", texture.isEmpty() ? QJsonValue() : QJsonValue(texture));
+    QJsonObject channelJson;
+    for (const auto& slot : materialSlots()) {
+        const QString channel = channelFor(slot);
+        channelJson.insert(slot, channel.isEmpty() ? QJsonValue() : QJsonValue(channel));
+    }
+    material.insert("channels", channelJson);
+    material.insert("tiling", QJsonArray{double(tiling.x()), double(tiling.y())});
+    material.insert("heightScale", double(heightScale));
+    object.insert("material", material);
+    object.insert("castShadows", castShadows);
+    object.insert("receiveShadows", receiveShadows);
+    object.insert("visible", visible);
+    return object;
+}
+
+SceneObject SceneObject::fromJson(const QJsonObject& object)
+{
+    SceneObject o;
+    o.extra = object;
+    o.id = object.value("id").toString(o.id);
+    o.name = object.value("name").toString(o.name);
+    o.mesh = object.value("mesh").toString(o.mesh);
+    const QJsonObject transform = object.value("transform").toObject();
+    o.position = toVec3(transform.value("t"), o.position);
+    o.rotation = toVec3(transform.value("r"), o.rotation);
+    o.scale = toVec3(transform.value("s"), o.scale);
+    const QJsonObject material = object.value("material").toObject();
+    o.texture = material.value("texture").toString();
+    const QJsonObject channelJson = material.value("channels").toObject();
+    for (const auto& slot : materialSlots()) {
+        if (!channelJson.contains(slot))
+            continue;
+        const QString channel = channelJson.value(slot).toString();
+        if (channel != slot)
+            o.channels.insert(slot, channel);
+    }
+    const QJsonArray tiling = material.value("tiling").toArray();
+    if (tiling.size() == 2)
+        o.tiling = QVector2D(qBound(0.01f, float(tiling[0].toDouble(1)), 100.0f),
+                             qBound(0.01f, float(tiling[1].toDouble(1)), 100.0f));
+    o.heightScale = number(material, "heightScale", o.heightScale);
+    o.castShadows = object.value("castShadows").toBool(true);
+    o.receiveShadows = object.value("receiveShadows").toBool(true);
+    o.visible = object.value("visible").toBool(true);
+    return o;
 }
 
 // --- scene ------------------------------------------------------------------
@@ -292,26 +454,18 @@ QJsonObject PresentationScene::toJson() const
     o.insert("version", 1);
     o.insert("name", name);
 
-    // The object, as the first of "objects".
-    QJsonObject object = objectExtra;
-    object.insert("id", objectId);
-    object.insert("name", objectName);
-    object.insert("mesh", mesh);
-    QJsonObject material = object.value("material").toObject();
-    material.insert("texture", texture.isEmpty() ? QJsonValue() : QJsonValue(texture));
-    material.insert("heightScale", double(heightScale));
-    object.insert("material", material);
-    object.insert("visible", objectVisible);
-    QJsonArray objects{object};
+    QJsonArray objectArray;
+    for (const auto& object : objects)
+        objectArray.append(object.toJson());
     if (hasFloor) {
         SceneFloor written = floor;
         // Saved where it's drawn, so other readers needn't snap.
         written.height = floorHeight();
-        objects.append(written.toJson());
+        objectArray.append(written.toJson());
     }
-    for (const auto& more : moreObjects)
-        objects.append(more);
-    o.insert("objects", objects);
+    for (const auto& more : moreCatchers)
+        objectArray.append(more);
+    o.insert("objects", objectArray);
 
     QJsonArray lightArray;
     for (const auto& l : lights)
@@ -332,21 +486,11 @@ QJsonObject PresentationScene::toJson() const
     o.insert("environment", env);
 
     QJsonObject cameraJson = o.value("camera").toObject();
-    QJsonArray cameras = cameraJson.value("cameras").toArray();
-    QJsonObject cam = cameras.isEmpty() ? QJsonObject() : cameras.first().toObject();
-    if (!cam.contains("id"))
-        cam.insert("id", QStringLiteral("c1"));
-    if (!cam.contains("name"))
-        cam.insert("name", QStringLiteral("Default"));
-    cam.insert("position", roundedVec3(camera.position()));
-    cam.insert("target", vec3(camera.target));
-    cam.insert("fov", double(camera.fov));
-    if (cameras.isEmpty())
-        cameras.append(cam);
-    else
-        cameras[0] = cam;
-    cameraJson.insert("active", cam.value("id"));
-    cameraJson.insert("cameras", cameras);
+    QJsonArray cameraArray;
+    for (const auto& c : cameras)
+        cameraArray.append(c.toJson());
+    cameraJson.insert("active", camera().id);
+    cameraJson.insert("cameras", cameraArray);
     o.insert("camera", cameraJson);
 
     QJsonObject post = o.value("post").toObject();
@@ -354,10 +498,16 @@ QJsonObject PresentationScene::toJson() const
     post.insert("exposure", double(view.exposure));
     o.insert("post", post);
 
-    QJsonObject render = o.value("render").toObject();
-    render.insert("supersampling", supersampling);
-    render.insert("msaa", view.msaaSamples);
-    o.insert("render", render);
+    QJsonObject renderJson = o.value("render").toObject();
+    renderJson.insert("width", render.width);
+    renderJson.insert("height", render.height);
+    renderJson.insert("supersampling", supersampling);
+    renderJson.insert("transparentBackground", render.transparentBackground);
+    renderJson.insert("format", render.format);
+    renderJson.insert("bitDepth", render.bitDepth);
+    renderJson.insert("frameGuide", render.frameGuide);
+    renderJson.insert("msaa", view.msaaSamples);
+    o.insert("render", renderJson);
     return o;
 }
 
@@ -367,26 +517,23 @@ PresentationScene PresentationScene::fromJson(const QJsonObject& json)
     s.extra = json;
     s.name = json.value("name").toString(QStringLiteral("Scene"));
 
-    const QJsonArray objects = json.value("objects").toArray();
-    if (!objects.isEmpty()) {
-        const QJsonObject object = objects.first().toObject();
-        s.objectExtra = object;
-        s.objectId = object.value("id").toString(s.objectId);
-        s.objectName = object.value("name").toString(s.objectName);
-        s.mesh = object.value("mesh").toString(s.mesh);
-        const QJsonObject material = object.value("material").toObject();
-        s.texture = material.value("texture").toString();
-        s.heightScale = number(material, "heightScale", s.heightScale);
-        s.objectVisible = object.value("visible").toBool(true);
-        for (int i = 1; i < objects.size(); ++i) {
-            const QJsonObject more = objects[i].toObject();
-            // The first shadow catcher is the floor.
-            if (!s.hasFloor && SceneFloor::isFloor(more)) {
-                s.hasFloor = true;
-                s.floor = SceneFloor::fromJson(more);
+    if (json.contains("objects")) {
+        s.objects.clear();
+        for (const auto& value : json.value("objects").toArray()) {
+            const QJsonObject object = value.toObject();
+            if (SceneFloor::isFloor(object)) {
+                // The first shadow catcher is the floor.
+                if (!s.hasFloor) {
+                    s.hasFloor = true;
+                    s.floor = SceneFloor::fromJson(object);
+                }
+                else {
+                    s.moreCatchers.append(object);
+                }
                 continue;
             }
-            s.moreObjects.append(objects[i]);
+            if (s.objects.size() < MaxObjects)
+                s.objects.append(SceneObject::fromJson(object));
         }
     }
 
@@ -410,13 +557,16 @@ PresentationScene PresentationScene::fromJson(const QJsonObject& json)
     }
 
     const QJsonObject cameraJson = json.value("camera").toObject();
-    const QJsonArray cameras = cameraJson.value("cameras").toArray();
-    if (!cameras.isEmpty()) {
-        const QJsonObject cam = cameras.first().toObject();
-        s.camera.target = toVec3(cam.value("target"), s.camera.target);
-        s.camera.fov = qBound(5.0f, number(cam, "fov", s.camera.fov), 120.0f);
-        if (cam.contains("position"))
-            s.camera.lookFrom(toVec3(cam.value("position"), s.camera.position()));
+    const QJsonArray cameraArray = cameraJson.value("cameras").toArray();
+    if (!cameraArray.isEmpty()) {
+        s.cameras.clear();
+        for (const auto& value : cameraArray)
+            s.cameras.append(SceneCamera::fromJson(value.toObject()));
+        const QString active = cameraJson.value("active").toString();
+        s.activeCamera = 0;
+        for (int i = 0; i < s.cameras.size(); ++i)
+            if (s.cameras[i].id == active)
+                s.activeCamera = i;
     }
 
     const QJsonObject post = json.value("post").toObject();
@@ -426,6 +576,15 @@ PresentationScene PresentationScene::fromJson(const QJsonObject& json)
     const QJsonObject render = json.value("render").toObject();
     s.supersampling = qBound(1, render.value("supersampling").toInt(s.supersampling), 4);
     s.view.msaaSamples = qBound(0, render.value("msaa").toInt(s.view.msaaSamples), 16);
+    s.render.width = qBound(16, render.value("width").toInt(s.render.width), SceneRender::MaxSize);
+    s.render.height =
+        qBound(16, render.value("height").toInt(s.render.height), SceneRender::MaxSize);
+    s.render.transparentBackground = render.value("transparentBackground").toBool(false);
+    s.render.format =
+        render.value("format").toString() == QLatin1String("jpg") ? QStringLiteral("jpg")
+                                                                   : QStringLiteral("png");
+    s.render.bitDepth = render.value("bitDepth").toInt(8) == 16 ? 16 : 8;
+    s.render.frameGuide = render.value("frameGuide").toBool(false);
     return s;
 }
 
@@ -438,15 +597,60 @@ float PresentationScene::floorHeight() const
 {
     if (!floor.snapToObject)
         return floor.height;
-    const BuiltinMesh* m = findMesh(mesh);
-    float bottom = m ? m->bottom : -2.0f;
-    const bool down = m ? m->displacedDown : true;
-    // An embedded model: its bounds, as fitted to the built-in size.
-    if (!m)
-        if (auto model = AssetStore::instance().model(AssetStore::idFromRef(mesh)))
-            bottom = model->boundsMin.y();
+    float bottom = std::numeric_limits<float>::max();
+    for (const auto& object : objects)
+        if (object.visible)
+            bottom = qMin(bottom, object.bottom());
+    if (bottom == std::numeric_limits<float>::max())
+        return floor.height;
     // A hair under the bounds, so it doesn't fight a flat bottom for depth.
-    return bottom - (down ? qMax(0.0f, heightScale) : 0.0f) - 0.005f;
+    return bottom - 0.005f;
+}
+
+int PresentationScene::objectIndex(const QString& id) const
+{
+    for (int i = 0; i < objects.size(); ++i)
+        if (objects[i].id == id)
+            return i;
+    return -1;
+}
+
+const SceneObject* PresentationScene::object(const QString& id) const
+{
+    const int i = objectIndex(id);
+    return i >= 0 ? &objects[i] : nullptr;
+}
+
+SceneObject* PresentationScene::object(const QString& id)
+{
+    const int i = objectIndex(id);
+    return i >= 0 ? &objects[i] : nullptr;
+}
+
+QString PresentationScene::uniqueId(const QString& prefix) const
+{
+    QSet<QString> used;
+    for (const auto& o : objects)
+        used.insert(o.id);
+    for (const auto& l : lights)
+        used.insert(l.id);
+    for (const auto& c : cameras)
+        used.insert(c.id);
+    used.insert(floor.id);
+    for (int n = 1;; ++n) {
+        const QString id = prefix + QString::number(n);
+        if (!used.contains(id))
+            return id;
+    }
+}
+
+QStringList PresentationScene::textureIds() const
+{
+    QStringList ids;
+    for (const auto& o : objects)
+        if (!ids.contains(o.texture))
+            ids.append(o.texture);
+    return ids;
 }
 
 int PresentationScene::shadowCasterCount() const
@@ -472,10 +676,10 @@ PresentationScene PresentationScene::defaultStudio()
     s.view.background = ViewSettings::Background::Blurred;
     s.view.backgroundBlur = 0.4f;
     s.view.environmentIntensity = 0.6f;
-    s.camera.fov = 35.0f;
-    s.camera.distance = 11.0f;
-    s.camera.pitch = 12.0f;
-    s.camera.yaw = -20.0f;
+    s.camera().fov = 35.0f;
+    s.camera().distance = 11.0f;
+    s.camera().pitch = 12.0f;
+    s.camera().yaw = -20.0f;
 
     SceneLight key;
     key.id = QStringLiteral("l1");
@@ -543,14 +747,14 @@ const BuiltinEnvironment* PresentationScene::findEnvironment(const QString& id)
 const QList<BuiltinMesh>& PresentationScene::builtinMeshes()
 {
     static const QList<BuiltinMesh> list = {
-        {"builtin:sphere", "Sphere", "sphere", -2.0f, true},
-        {"builtin:cube", "Cube", "cube", -1.0f, true},
-        {"builtin:cylinder", "Cylinder", "cylinder", -1.0f, true},
-        {"builtin:cubesphere", "CubeSphere", "cubesphere", -2.0f, true},
-        {"builtin:plane_xy", "Plane (XY)", "plane_xy", -2.0f, false},
-        {"builtin:plane_yz", "Plane (YZ)", "plane_yz", -2.0f, false},
+        {"builtin:sphere", "Sphere", "sphere", -2.0f, true, {2, 2, 2}},
+        {"builtin:cube", "Cube", "cube", -1.0f, true, {1, 1, 1}},
+        {"builtin:cylinder", "Cylinder", "cylinder", -1.0f, true, {1, 1, 1}},
+        {"builtin:cubesphere", "CubeSphere", "cubesphere", -2.0f, true, {2, 2, 2}},
+        {"builtin:plane_xy", "Plane (XY)", "plane_xy", -2.0f, false, {2, 2, 0}},
+        {"builtin:plane_yz", "Plane (YZ)", "plane_yz", -2.0f, false, {0, 2, 2}},
         // Displacement lifts it; the floor sits just under the flat plane.
-        {"builtin:plane_xz", "Plane (XZ)", "plane_xz", -0.015f, false}};
+        {"builtin:plane_xz", "Plane (XZ)", "plane_xz", -0.015f, false, {2, 0, 2}}};
     return list;
 }
 

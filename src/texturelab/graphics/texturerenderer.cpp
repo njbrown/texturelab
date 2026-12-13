@@ -361,7 +361,7 @@ void TextureRenderer::update()
             continue;
 
         if (!rn.output()) {
-            if (!initializeNodeGraphicsResources(rn, node)) {
+            if (!initializeNodeGraphicsResources(rn, node, project)) {
                 allocationFailed = true;
                 break;
             }
@@ -424,8 +424,64 @@ void TextureRenderer::update()
         Telemetry::setTag("texture.resolution", std::to_string(requested));
     }
 
+    for (const auto& t : backgroundTextures)
+        if (t && t != project && textures.contains(t))
+            prepareBackground(t);
+
     if (!renderInFlight)
         queueNextBatch();
+}
+
+bool TextureRenderer::prepareBackground(const TextureProjectPtr& texture)
+{
+    if (backgroundFailedAt.value(texture.data(), 0) == texture->textureWidth)
+        return false;
+    backgroundFailedAt.remove(texture.data());
+    RenderGraph& graph = graphFor(texture);
+    for (const auto& node : texture->nodes) {
+        if (!node)
+            continue;
+        RenderNode& rn = graph.nodes[node->id];
+        if (rn.bound != node.data())
+            bind(rn, node);
+        bool ok = true;
+        if (!rn.output())
+            ok = initializeNodeGraphicsResources(rn, node, texture);
+        else if (!renderInFlight &&
+                 (texture->textureWidth != rn.width || texture->textureHeight != rn.height ||
+                  rn.ports != portsOf(*node)))
+            ok = createNodeTexture(rn, node, texture);
+        else if (!node->isShaderInstance() && rn.programSource != node->shaderSource) {
+            ContextScope scope(ctx, surface);
+            acquireProgram(rn, node, texture);
+        }
+        if (!ok) {
+            // Doesn't fit next to the active texture: it shows what it has.
+            backgroundFailedAt.insert(texture.data(), texture->textureWidth);
+            return false;
+        }
+        if (node->isShaderInstance() && rn.output())
+            rn.program = instanceProgram(node);
+    }
+    return true;
+}
+
+void TextureRenderer::setBackgroundTextures(const QList<TextureProjectPtr>& list)
+{
+    if (backgroundTextures == list)
+        return;
+    backgroundTextures = list;
+    update();
+}
+
+bool TextureRenderer::isTextureRenderComplete(const TextureProjectPtr& texture) const
+{
+    if (!texture)
+        return false;
+    for (const auto& f : inFlight)
+        if (f.owner == texture)
+            return false;
+    return graphs.contains(texture.data()) && staleNodes(texture).isEmpty();
 }
 
 void TextureRenderer::retire(QOpenGLShaderProgram* program)
@@ -720,9 +776,10 @@ void TextureRenderer::freeUnusedImages()
 static constexpr int kMinResolution = 32;
 
 bool TextureRenderer::initializeNodeGraphicsResources(RenderNode& rn,
-                                                      const TextureNodePtr& node)
+                                                      const TextureNodePtr& node,
+                                                      const TextureProjectPtr& owner)
 {
-    if (!createNodeTexture(rn, node))
+    if (!createNodeTexture(rn, node, owner))
         return false;
 
     if (node->isShaderInstance()) {
@@ -734,7 +791,7 @@ bool TextureRenderer::initializeNodeGraphicsResources(RenderNode& rn,
     // program.
     if (!rn.program) {
         ContextScope scope(ctx, surface);
-        acquireProgram(rn, node, project);
+        acquireProgram(rn, node, owner ? owner : project);
     }
     return true;
 }
@@ -863,7 +920,7 @@ bool TextureRenderer::isNodeClean(const TextureNodePtr& node) const
     if (!node)
         return false;
     for (const auto& f : inFlight)
-        if (f.id == node->id && project && project->nodes.value(node->id) == node)
+        if (f.node == node.data())
             return false;
     // Ask about it as if its texture were the active one.
     for (const auto& graph : graphs) {
@@ -882,7 +939,8 @@ int TextureRenderer::batchLimit(int width, int height)
     return int(qBound(qint64(1), qint64(16) * 1024 * 1024 / pixels, qint64(16)));
 }
 
-QList<TextureNodePtr> TextureRenderer::nextBatch(int limit) const
+QList<TextureNodePtr> TextureRenderer::nextBatch(const TextureProjectPtr& project,
+                                                int limit) const
 {
     QList<TextureNodePtr> batch;
     if (!project)
@@ -1025,8 +1083,17 @@ void TextureRenderer::batchRendered(quintptr fence)
         drainRetired();
     }
 
-    for (const auto& d : done)
-        emit thumbnailGenerated(d.id, d.texture, QPixmap());
+    // Thumbnails and the views follow the active texture; a background
+    // texture's batch is announced once.
+    QList<TextureProjectPtr> backgroundDone;
+    for (const auto& d : done) {
+        if (d.owner == project)
+            emit thumbnailGenerated(d.id, d.texture, QPixmap());
+        else if (d.owner && !backgroundDone.contains(d.owner))
+            backgroundDone.append(d.owner);
+    }
+    for (const auto& t : backgroundDone)
+        emit backgroundTextureRendered(t);
     // update() re-checks pending resizes deferred while a render was in
     // flight, then queues the next batch.
     update();
@@ -1039,7 +1106,8 @@ void TextureRenderer::batchRendered(quintptr fence)
         const QSet<QString> stale = staleNodes(project);
         QSet<QString> pending;
         for (const auto& f : inFlight)
-            pending.insert(f.id);
+            if (f.owner == project)
+                pending.insert(f.id);
         const int total = int(project->nodes.size());
         int clean = 0;
         for (const auto& n : project->nodes)
@@ -1053,12 +1121,21 @@ void TextureRenderer::queueNextBatch()
 {
     if (!project)
         return;
-    const QList<TextureNodePtr> batch =
-        nextBatch(batchLimit(project->textureWidth, project->textureHeight));
+    // The active texture first; the textures scenes show once it's done.
+    TextureProjectPtr owner = project;
+    QList<TextureNodePtr> batch =
+        nextBatch(owner, batchLimit(owner->textureWidth, owner->textureHeight));
+    for (int i = 0; batch.isEmpty() && i < backgroundTextures.size(); ++i) {
+        const auto& t = backgroundTextures[i];
+        if (!t || t == project || !textures.contains(t) || !graphs.contains(t.data()))
+            continue;
+        owner = t;
+        batch = nextBatch(owner, batchLimit(owner->textureWidth, owner->textureHeight));
+    }
     if (batch.isEmpty())
         return;
 
-    RenderGraph& graph = graphFor(project);
+    RenderGraph& graph = graphFor(owner);
     QList<RenderCommand> commands;
     bool uploaded = false;
     std::optional<ContextScope> scope;
@@ -1077,7 +1154,7 @@ void TextureRenderer::queueNextBatch()
         cmd.nodeId = node->id;
         cmd.shaderId = rn.program->programId();
         cmd.shaderLinked = rn.program->isLinked();
-        cmd.randomSeed = project->randomSeed + node->randomSeed;
+        cmd.randomSeed = owner->randomSeed + node->randomSeed;
 
         // Custom renderer support
         cmd.renderer = node->createRenderer();
@@ -1092,7 +1169,7 @@ void TextureRenderer::queueNextBatch()
         // Inputs, by the connections into this node. Upstream nodes earlier
         // in the batch are already claimed, so their generation is the one
         // this render will see.
-        for (const auto& con : project->connections) {
+        for (const auto& con : owner->connections) {
             if (con->rightNode != node || !con->leftNode)
                 continue;
             if (node->isInputMissing(con->rightNodeInputName))
@@ -1136,7 +1213,7 @@ void TextureRenderer::queueNextBatch()
         rn.renderedWidth = rn.width;
         rn.renderedHeight = rn.height;
         rn.generation = ++generationCounter;
-        inFlight.append({node->id, cmd.textureId});
+        inFlight.append({node->id, cmd.textureId, node.data(), owner});
     }
 
     // Image textures are shared into the render worker's context on another
@@ -1155,8 +1232,10 @@ void TextureRenderer::queueNextBatch()
 #endif
 }
 
-bool TextureRenderer::createNodeTexture(RenderNode& rn, const TextureNodePtr& node)
+bool TextureRenderer::createNodeTexture(RenderNode& rn, const TextureNodePtr& node,
+                                        const TextureProjectPtr& ownerOrNull)
 {
+    const TextureProjectPtr owner = ownerOrNull ? ownerOrNull : project;
     ContextScope scope(ctx, surface);
 
     // Callers only reach here when !renderInFlight, so this frees at once;
@@ -1169,8 +1248,8 @@ bool TextureRenderer::createNodeTexture(RenderNode& rn, const TextureNodePtr& no
     // What the old textures held is gone with them.
     rn.renderedRevision = 0;
 
-    const int width = project->textureWidth;
-    const int height = project->textureHeight;
+    const int width = owner->textureWidth;
+    const int height = owner->textureHeight;
     // A node always renders somewhere, even one that (briefly, while a
     // shader's interface is edited) has no outputs.
     const QStringList ports = portsOf(*node);
@@ -1212,10 +1291,9 @@ bool TextureRenderer::createNodeTexture(RenderNode& rn, const TextureNodePtr& no
             {{"width", (int64_t)width},
              {"height", (int64_t)height},
              {"bytes_per_node", estimatedNodeTextureBytes(width)},
-             {"node_count", (int64_t)(project ? project->nodes.size() : 0)},
+             {"node_count", (int64_t)owner->nodes.size()},
              {"estimated_total_bytes",
-              estimatedNodeTextureBytes(width) *
-                  (int64_t)(project ? project->nodes.size() : 0)},
+              estimatedNodeTextureBytes(width) * (int64_t)owner->nodes.size()},
              {"gl_error", (int64_t)err},
              {"vram_known", mem.known},
              {"vram_total_mb", mem.known ? mem.totalKb / 1024 : (int64_t)-1},

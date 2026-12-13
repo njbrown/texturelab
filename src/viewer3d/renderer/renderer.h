@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QList>
+#include <QRectF>
 #include <QMatrix3x3>
 #include <QMatrix4x4>
 #include <QStringList>
+#include <QVector2D>
 #include <QVector3D>
 #include <QVector4D>
 #include <map>
@@ -94,9 +96,20 @@ struct Material {
     float heightScale = 0.1; // Three.js displacementScale
     float alpha = 1.0;
     QVector3D emission = QVector3D(1, 1, 1);
+    // Repeats of the maps across the surface.
+    QVector2D tiling = QVector2D(1, 1);
+    bool receiveShadows = true;
 
     QStringList flags;
     bool needsUpdate = true;
+};
+
+// One object of the scene, as the passes draw it.
+struct DrawItem {
+    Mesh* mesh = nullptr;
+    Material* material = nullptr;
+    QMatrix4x4 world;
+    bool castShadows = true;
 };
 
 class Renderer {
@@ -134,6 +147,9 @@ public:
     std::map<bool, QOpenGLShaderProgram*> pickPrograms;
     // Shadow catcher programs, keyed by their flags.
     std::map<QString, QOpenGLShaderProgram*> catcherPrograms;
+    // PBR programs, keyed by their flags: objects with the same maps share
+    // one.
+    std::map<QString, QOpenGLShaderProgram*> pbrPrograms;
 
     // Yaw applied to the environment about the up axis, in degrees. Several
     // HDRIs face their darkest quarter at the default camera, so each sky
@@ -155,12 +171,11 @@ public:
     // How many of these lights get a shadow map.
     static int countShadowCasters(const QList<ViewLight>& lights);
 
-    // Renders the shadow maps of the casting lights: the mesh (displaced like
-    // the visible one) seen from each light. Bounds are the caster's sphere;
-    // the floor is a receiver, so the depth range includes it. Nothing casts
-    // when the mesh is hidden. Leaves the framebuffer unbound.
-    void renderShadowMaps(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix,
-                          const QVector3D& center, float radius, bool casterVisible,
+    // Renders the shadow maps of the casting lights: the casting items
+    // (displaced like the visible ones) seen from each light. Bounds are the
+    // casters' sphere; the floor is a receiver, so the depth range includes
+    // it. Leaves the framebuffer unbound.
+    void renderShadowMaps(const QList<DrawItem>& items, const QVector3D& center, float radius,
                           const ViewFloor& floor);
     void releaseShadowMaps();
 
@@ -169,17 +184,17 @@ public:
     void renderCatcher(Mesh* plane, const ViewFloor& floor, const QMatrix4x4& viewMatrix,
                        const QMatrix4x4& projMatrix);
 
-    // What's under a pixel of a view: 1 the mesh, 2 the floor, 0 nothing;
-    // with the world position and normal there. pixel is in device pixels,
-    // from the top left of a view of `size`.
+    // What's under a pixel of a view: 1 an item (`index`), 2 the floor, 0
+    // nothing; with the world position and normal there. pixel is in device
+    // pixels, from the top left of a view of `size`.
     struct PickHit {
         int object = 0;
+        int index = -1;
         QVector3D position;
         QVector3D normal;
     };
-    PickHit pick(Mesh* mesh, Material* material, const QMatrix4x4& worldMatrix, bool meshVisible,
-                 Mesh* plane, const ViewFloor& floor, const QMatrix4x4& viewProj,
-                 const QSize& size, const QPoint& pixel);
+    PickHit pick(const QList<DrawItem>& items, Mesh* plane, const ViewFloor& floor,
+                 const QMatrix4x4& viewProj, const QSize& size, const QPoint& pixel);
 
     void renderMesh(Mesh* mesh, Material* material);
     void updateMaterial(Material* material);
@@ -198,8 +213,10 @@ public:
     // Tonemaps the resolved HDR texture into the bound target, compositing a
     // flat background. checker: a transparent background shows a
     // checkerboard (on screen) instead of writing alpha (captures).
-    void renderPost(const ViewSettings& settings, GLuint sceneTexture,
-                    bool checker);
+    // tile: the part of the whole image being drawn (render tiles), in 0..1
+    // with y up.
+    void renderPost(const ViewSettings& settings, GLuint sceneTexture, bool checker,
+                    const QRectF& tile = QRectF(0, 0, 1, 1));
 
 private:
     QOpenGLShaderProgram* postShader(ViewSettings::Tonemapper tonemapper);

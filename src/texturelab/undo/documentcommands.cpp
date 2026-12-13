@@ -207,8 +207,10 @@ static PresentationScene keepCamera(PresentationScene data, const PresentationSc
                                     const PresentationScene& after,
                                     const PresentationScene& current)
 {
-    if (before.camera == after.camera)
-        data.camera = current.camera;
+    if (before.cameras == after.cameras && before.activeCamera == after.activeCamera) {
+        data.cameras = current.cameras;
+        data.activeCamera = current.activeCamera;
+    }
     return data;
 }
 

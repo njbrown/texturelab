@@ -18,7 +18,9 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUndoStack>
+#include <QtMath>
 #include <QtTest>
+#include <cmath>
 
 namespace {
 
@@ -99,6 +101,11 @@ private slots:
     void sceneEditsUndoAndMerge();
     void addAndRemoveScenes();
     void cameraAndLightAnglesRoundTrip();
+    void objectsCamerasAndRenderRoundTrip();
+    void olderScenesReadAsOneObject();
+    void floorSnapsUnderTheLowestObject();
+    void sceneMeshRefsArePerObject();
+    void orbitingIsKeptAcrossEdits();
     void lightsShadowsAndFloorRoundTrip();
 };
 
@@ -456,8 +463,8 @@ void TestDocument::editedScenesRoundTrip()
     PresentationScene edited = *preview;
     edited.view.background = ViewSettings::Background::Transparent;
     edited.view.exposure = 0.5f;
-    edited.mesh = "builtin:cube";
-    edited.texture = doc->textures[1]->textureId;
+    edited.objects[0].mesh = "builtin:cube";
+    edited.objects[0].texture = doc->textures[1]->textureId;
     stack.push(new SceneEditCommand(doc, preview, *preview, edited, "Edit"));
     QVERIFY(!preview->implicit);
 
@@ -480,8 +487,8 @@ void TestDocument::editedScenesRoundTrip()
     QVERIFY(a);
     QCOMPARE(a->view.background, ViewSettings::Background::Transparent);
     QCOMPARE(a->view.exposure, 0.5f);
-    QCOMPARE(a->mesh, QString("builtin:cube"));
-    QCOMPARE(a->texture, doc->textures[1]->textureId);
+    QCOMPARE(a->objects[0].mesh, QString("builtin:cube"));
+    QCOMPARE(a->objects[0].texture, doc->textures[1]->textureId);
     QCOMPARE(a->toJson(), preview->toJson());
     QCOMPARE(again->activeScene->lights.size(), 3);
     QCOMPARE(again->activeScene->toJson(), studio->toJson());
@@ -506,7 +513,7 @@ void TestDocument::sceneKeepsUnknownKeys()
     lights[0] = light;
     json.insert("lights", lights);
     QJsonArray objects = json.value("objects").toArray();
-    objects.append(QJsonObject{{"id", "o2"}, {"mesh", "builtin:plane_xz"}});
+    objects.append(QJsonObject{{"id", "o2"}, {"mesh", "builtin:plane_xz"}, {"lod", 2}});
     json.insert("objects", objects);
 
     auto scene = PresentationScene::fromJson(json);
@@ -515,9 +522,13 @@ void TestDocument::sceneKeepsUnknownKeys()
     QCOMPARE(out.value("timeline").toObject().value("frames").toInt(), 120);
     QVERIFY(out.value("environment").toObject().value("future").toBool());
     QVERIFY(out.value("lights").toArray()[0].toObject().contains("shadow"));
-    // The object, Default Studio's floor and the unknown one.
+    // Both objects (the second keeping its unknown key), then the floor.
+    QCOMPARE(scene.objects.size(), 2);
     QCOMPARE(out.value("objects").toArray().size(), 3);
-    QCOMPARE(out.value("objects").toArray()[2].toObject().value("id").toString(), QString("o2"));
+    const QJsonObject second = out.value("objects").toArray()[1].toObject();
+    QCOMPARE(second.value("id").toString(), QString("o2"));
+    QCOMPARE(second.value("lod").toInt(), 2);
+    QVERIFY(SceneFloor::isFloor(out.value("objects").toArray()[2].toObject()));
     QCOMPARE(out.value("post").toObject().value("exposure").toDouble(), 1.0);
 }
 
@@ -646,7 +657,8 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
 
     // The catcher is the floor, not one of the extra objects.
     QVERIFY(scene.hasFloor);
-    QVERIFY(scene.moreObjects.isEmpty());
+    QVERIFY(scene.moreCatchers.isEmpty());
+    QCOMPARE(scene.objects.size(), 1);
     QCOMPARE(scene.floor.id, QString("o2"));
     QVERIFY(!scene.floor.snapToObject); // placed by hand in the file
     QCOMPARE(scene.floorHeight(), -1.0f);
@@ -662,11 +674,11 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
     // Snapped, the floor follows the mesh and its displacement.
     PresentationScene snapped = scene;
     snapped.floor.snapToObject = true;
-    snapped.heightScale = 0.2f;
+    snapped.objects[0].heightScale = 0.2f;
     QVERIFY(qAbs(snapped.floorHeight() - (-2.0f - 0.2f)) < 0.01f);
-    snapped.mesh = "builtin:cube";
+    snapped.objects[0].mesh = "builtin:cube";
     QVERIFY(qAbs(snapped.floorHeight() - (-1.0f - 0.2f)) < 0.01f);
-    snapped.mesh = "builtin:plane_xz"; // displaced upwards
+    snapped.objects[0].mesh = "builtin:plane_xz"; // displaced upwards
     QVERIFY(snapped.floorHeight() < 0.0f && snapped.floorHeight() > -0.05f);
     // Saved where it's drawn.
     const auto savedFloor = snapped.toJson().value("objects").toArray()[1].toObject();
@@ -691,6 +703,224 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
     QVERIFY(studio.hasFloor && studio.floor.snapToObject);
     QCOMPARE(studio.shadowCasterCount(), 1);
     QVERIFY(studio.lights[0].castsShadow());
+}
+
+// Spec §C3 (C-3): several objects with transforms and channel bindings,
+// camera bookmarks and the render settings survive a round trip.
+void TestDocument::objectsCamerasAndRenderRoundTrip()
+{
+    PresentationScene scene = PresentationScene::defaultStudio();
+    SceneObject rock;
+    rock.id = scene.uniqueId("o");
+    QCOMPARE(rock.id, QString("o2"));
+    rock.name = "Rock";
+    rock.mesh = "builtin:cube";
+    rock.texture = "tex_rock";
+    rock.position = {3, -1, 0.5f};
+    rock.rotation = {0, 35, 0};
+    rock.scale = {2, 1, 2};
+    rock.tiling = {2, 3};
+    rock.heightScale = 0.05f;
+    rock.castShadows = false;
+    rock.receiveShadows = false;
+    rock.channels.insert("roughness", "height"); // height drives roughness
+    rock.channels.insert("ao", "");              // no AO
+    scene.objects.append(rock);
+
+    SceneCamera side = scene.camera();
+    side.id = scene.uniqueId("c");
+    side.name = "Side";
+    side.yaw = 80;
+    side.locked = true;
+    scene.cameras.append(side);
+    scene.activeCamera = 1;
+
+    scene.render.width = 3840;
+    scene.render.height = 2160;
+    scene.render.transparentBackground = true;
+    scene.render.bitDepth = 16;
+    scene.render.frameGuide = true;
+    scene.supersampling = 4;
+
+    const QJsonObject json = scene.toJson();
+    const QJsonObject rockJson = json["objects"].toArray()[1].toObject();
+    QCOMPARE(rockJson["transform"].toObject()["r"].toArray()[1].toDouble(), 35.0);
+    const QJsonObject channels = rockJson["material"].toObject()["channels"].toObject();
+    QCOMPARE(channels["albedo"].toString(), QString("albedo"));
+    QCOMPARE(channels["roughness"].toString(), QString("height"));
+    QVERIFY(channels["ao"].isNull());
+    QCOMPARE(json["camera"].toObject()["active"].toString(), side.id);
+    QCOMPARE(json["render"].toObject()["width"].toInt(), 3840);
+
+    const PresentationScene back = PresentationScene::fromJson(json);
+    QCOMPARE(back.objects.size(), 2);
+    const SceneObject* r = back.object("o2");
+    QVERIFY(r);
+    QVERIFY(*r == rock);
+    QCOMPARE(r->channelFor("roughness"), QString("height"));
+    QCOMPARE(r->channelFor("ao"), QString());
+    QCOMPARE(r->channelFor("normal"), QString("normal"));
+    QCOMPARE(back.cameras.size(), 2);
+    QCOMPARE(back.activeCamera, 1);
+    QVERIFY(back.camera().locked);
+    QCOMPARE(back.camera().name, QString("Side"));
+    QVERIFY(back.render == scene.render);
+    QCOMPARE(back.supersampling, 4);
+    QCOMPARE(back.toJson(), json);
+
+    // The transform: scaled, turned about Y, then moved.
+    const QVector3D corner = r->matrix().map(QVector3D(1, 0, 0));
+    const float a = qDegreesToRadians(35.0f);
+    QVERIFY((corner - (QVector3D(3, -1, 0.5f) + QVector3D(2 * std::cos(a), 0, -2 * std::sin(a))))
+                .length() < 1e-4f);
+}
+
+// A C-1/C-2 scene (one object, no transform or channels) reads as one
+// object with the defaults.
+void TestDocument::olderScenesReadAsOneObject()
+{
+    const QJsonObject json{
+        {"version", 1},
+        {"name", "Old"},
+        {"objects",
+         QJsonArray{QJsonObject{{"id", "o1"},
+                                {"name", "Ball"},
+                                {"mesh", "builtin:cylinder"},
+                                {"material",
+                                 QJsonObject{{"texture", "tex_1"}, {"heightScale", 0.3}}},
+                                {"visible", false}}}},
+        {"camera",
+         QJsonObject{{"active", "c1"},
+                     {"cameras", QJsonArray{QJsonObject{{"id", "c1"},
+                                                        {"position", QJsonArray{0, 0, 9}},
+                                                        {"target", QJsonArray{0, 0, 0}},
+                                                        {"fov", 30}}}}}}};
+    const PresentationScene s = PresentationScene::fromJson(json);
+    QCOMPARE(s.objects.size(), 1);
+    const SceneObject& o = s.objects.first();
+    QCOMPARE(o.name, QString("Ball"));
+    QCOMPARE(o.mesh, QString("builtin:cylinder"));
+    QCOMPARE(o.texture, QString("tex_1"));
+    QCOMPARE(o.heightScale, 0.3f);
+    QVERIFY(!o.visible);
+    QVERIFY(!o.hasTransform());
+    QCOMPARE(o.tiling, QVector2D(1, 1));
+    QVERIFY(o.castShadows && o.receiveShadows);
+    QCOMPARE(s.cameras.size(), 1);
+    QCOMPARE(s.camera().fov, 30.0f);
+    QVERIFY(qAbs(s.camera().distance - 9.0f) < 1e-4f);
+    QVERIFY(s.render == SceneRender());
+
+    // A scene with no objects at all stays empty.
+    QJsonObject none = json;
+    none.insert("objects", QJsonArray());
+    QVERIFY(PresentationScene::fromJson(none).objects.isEmpty());
+
+    // More than the limit: the first 64.
+    QJsonArray many;
+    for (int i = 0; i < 70; ++i)
+        many.append(QJsonObject{{"id", QString("o%1").arg(i)}});
+    none.insert("objects", many);
+    QCOMPARE(PresentationScene::fromJson(none).objects.size(), PresentationScene::MaxObjects);
+}
+
+void TestDocument::floorSnapsUnderTheLowestObject()
+{
+    PresentationScene s = PresentationScene::defaultStudio();
+    const float alone = s.floorHeight();
+    QVERIFY(qAbs(alone - (-2.0f - 0.1f - 0.005f)) < 1e-4f);
+
+    // A cube moved down: the floor follows it.
+    SceneObject cube;
+    cube.id = "o2";
+    cube.mesh = "builtin:cube";
+    cube.position = {4, -3, 0};
+    cube.heightScale = 0.0f;
+    s.objects.append(cube);
+    QVERIFY(qAbs(s.floorHeight() - (-4.0f - 0.005f)) < 1e-4f);
+
+    // Turned 45 degrees about Z, its edge reaches lower.
+    s.objects[1].rotation = {0, 0, 45};
+    QVERIFY(qAbs(s.floorHeight() - (-3.0f - std::sqrt(2.0f) - 0.005f)) < 1e-3f);
+
+    // Scaled up, lower still.
+    s.objects[1].rotation = {};
+    s.objects[1].scale = {1, 2, 1};
+    QVERIFY(qAbs(s.floorHeight() - (-5.0f - 0.005f)) < 1e-4f);
+
+    // Hidden objects don't count.
+    s.objects[1].visible = false;
+    QCOMPARE(s.floorHeight(), alone);
+}
+
+void TestDocument::sceneMeshRefsArePerObject()
+{
+    auto& store = AssetStore::instance();
+    QFile f(QStringLiteral(TEXTURELAB_FIXTURES_DIR "/models/two-quads.glb"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QString modelId = store.addModelBytes(f.readAll());
+    QVERIFY(!modelId.isEmpty());
+
+    auto doc = TextureDocument::wrap(TextureProject::createEmpty());
+    auto scene = doc->activeScene;
+    PresentationScene data = *scene;
+    data.implicit = false;
+    SceneObject a;
+    a.id = "o2";
+    a.mesh = AssetStore::refForId(modelId);
+    SceneObject b = a;
+    b.id = "o3";
+    data.objects << a << b;
+    doc->setSceneData(scene, data);
+
+    const auto sites = doc->findAssetRefs(modelId);
+    QCOMPARE(sites.size(), 2);
+    QCOMPARE(sites[0].key, QString("o2"));
+    QCOMPARE(sites[1].key, QString("o3"));
+    QCOMPARE(doc->refAt(sites[1]), a.mesh);
+
+    // Deleting the model puts both back to the sphere; o1 is untouched.
+    QUndoStack stack;
+    stack.push(new RemoveAssetsCommand(doc, {modelId}, "Delete Model"));
+    QCOMPARE(scene->object("o2")->mesh, SceneObject().mesh);
+    QCOMPARE(scene->object("o3")->mesh, SceneObject().mesh);
+    QCOMPARE(scene->objects.size(), 3);
+    stack.undo();
+    QCOMPARE(scene->object("o2")->mesh, a.mesh);
+    QCOMPARE(scene->object("o3")->mesh, a.mesh);
+}
+
+// Orbiting moves the active camera without an undo step; edits of other
+// things, and their undos, leave it where it was orbited to.
+void TestDocument::orbitingIsKeptAcrossEdits()
+{
+    auto doc = TextureDocument::wrap(TextureProject::createEmpty());
+    QUndoStack stack;
+    auto scene = doc->activeScene;
+
+    PresentationScene edited = *scene;
+    edited.view.exposure = 1.0f;
+    stack.push(new SceneEditCommand(doc, scene, *scene, edited, "Exposure"));
+
+    scene->camera().yaw = 42.0f; // an orbit
+    stack.undo();
+    QCOMPARE(scene->view.exposure, 0.0f);
+    QCOMPARE(scene->camera().yaw, 42.0f);
+    stack.redo();
+    QCOMPARE(scene->camera().yaw, 42.0f);
+
+    // Adding a bookmark and looking through it is a step of its own.
+    PresentationScene bookmarked = *scene;
+    SceneCamera c2 = bookmarked.camera();
+    c2.id = "c2";
+    c2.yaw = -60.0f;
+    bookmarked.cameras.append(c2);
+    bookmarked.activeCamera = 1;
+    stack.push(new SceneEditCommand(doc, scene, *scene, bookmarked, "Bookmark"));
+    QCOMPARE(scene->camera().yaw, -60.0f);
+    stack.undo();
+    QCOMPARE(scene->cameras.size(), 1);
+    QCOMPARE(scene->camera().yaw, 42.0f);
 }
 
 QTEST_MAIN(TestDocument)

@@ -296,6 +296,8 @@ set(PROJECT_SOURCES
         ./widgets/toast.h
         ./widgets/scenepanel.h
         ./widgets/scenepanel.cpp
+        ./widgets/renderpanel.h
+        ./widgets/renderpanel.cpp
         ./widgets/toast.cpp
         ./widgets/view3dwidget.h
         ./widgets/view3dwidget.cpp

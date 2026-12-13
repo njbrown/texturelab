@@ -105,6 +105,8 @@ target_compile_definitions(tst_meshdata PRIVATE
 # Multi-texture documents (M2): commands, assets, saving N textures, export names.
 texturelab_add_test(tst_document)
 target_link_libraries(tst_document PRIVATE texturelab_core)
+target_compile_definitions(tst_document PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # Shader textures (spec Part B): interface, diagnostics, @texture nodes.
 texturelab_add_test(tst_shadertexture)

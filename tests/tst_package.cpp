@@ -757,7 +757,7 @@ void TestPackage::modelsAndEnvironmentsRoundTrip()
     auto scene = doc->activeScene;
     PresentationScene data = *scene;
     data.implicit = false;
-    data.mesh = AssetStore::refForId(modelId);
+    data.objects[0].mesh = AssetStore::refForId(modelId);
     data.environment = AssetStore::refForId(envId);
     doc->setSceneData(scene, data);
     QVERIFY(doc->usedAssetIds().contains(modelId));
@@ -792,19 +792,19 @@ void TestPackage::modelsAndEnvironmentsRoundTrip()
     auto r = tlab::readBytes(written.bytes);
     QVERIFY2(r.ok, qPrintable(r.error));
     auto loaded = Project::loadDocument(r);
-    QCOMPARE(loaded->activeScene->mesh, AssetStore::refForId(modelId));
+    QCOMPARE(loaded->activeScene->objects[0].mesh, AssetStore::refForId(modelId));
     QCOMPARE(loaded->activeScene->environment, AssetStore::refForId(envId));
 
     // Deleting the model clears the scene back to the sphere; undo restores.
     QUndoStack stack;
     stack.push(new RemoveAssetsCommand(doc, {modelId}, "Delete Model"));
-    QCOMPARE(scene->mesh, PresentationScene().mesh);
+    QCOMPARE(scene->objects[0].mesh, SceneObject().mesh);
     stack.undo();
-    QCOMPARE(scene->mesh, AssetStore::refForId(modelId));
+    QCOMPARE(scene->objects[0].mesh, AssetStore::refForId(modelId));
 
     // Unused and "auto": dropped on save, and the features with it.
     data = *scene;
-    data.mesh = PresentationScene().mesh;
+    data.objects[0].mesh = SceneObject().mesh;
     data.environment = PresentationScene().environment;
     doc->setSceneData(scene, data);
     written = tlab::write(*doc, QByteArray(), QStringLiteral("test"));

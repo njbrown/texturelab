@@ -30,7 +30,7 @@ struct AssetRefSite {
         Variable,   // variable `owner`'s value
         Preset,     // preset `owner`'s value for variable `key`
         SavedValue, // the saved value of variable `owner`
-        SceneMesh,  // scene `owner`'s object mesh (texture is null)
+        SceneMesh,  // scene `owner`'s object `key`'s mesh (texture is null)
         SceneEnvironment, // scene `owner`'s environment (texture is null)
     };
     TextureProjectPtr texture;
