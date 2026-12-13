@@ -759,6 +759,35 @@ QImage TextureRenderer::readNodeImage(const TextureNodePtr& node)
     return image.mirrored(false, true);
 }
 
+QByteArray TextureRenderer::readNodePixels(const TextureNodePtr& node)
+{
+    if (!node || !node->texture || node->textureWidth <= 0 || node->textureHeight <= 0)
+        return QByteArray();
+    QOpenGLContext* previous = QOpenGLContext::currentContext();
+    QSurface* previousSurface = previous ? previous->surface() : nullptr;
+    ctx->makeCurrent(surface);
+    rendersync::waitOnCurrentContext();
+    QByteArray pixels(qsizetype(node->textureWidth) * node->textureHeight * 16, 0);
+    gl->glBindTexture(GL_TEXTURE_2D, node->textureId());
+    gl->glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+    gl->glBindTexture(GL_TEXTURE_2D, 0);
+    ctx->doneCurrent();
+    if (previous && previousSurface)
+        previous->makeCurrent(previousSurface);
+    return pixels;
+}
+
+QStringList TextureRenderer::unfinishedNodes() const
+{
+    QStringList ids;
+    if (!project)
+        return ids;
+    for (const auto& node : project->nodes)
+        if (node && (node->isDirty || !node->texture))
+            ids << node->id + " (" + node->typeName + ")";
+    return ids;
+}
+
 SystemInfo::GpuMemory TextureRenderer::queryGpuMemory()
 {
     // Same save/restore dance as handleExport(): the caller may be inside a

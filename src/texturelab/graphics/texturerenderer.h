@@ -174,6 +174,11 @@ public:
     // Makes the renderer's context current (restoring the caller's), so it's
     // safe from any GUI-thread code. Null image if the node has no texture.
     QImage readNodeImage(const TextureNodePtr& node);
+    // The node's texture exactly as it is: RGBA32F, bottom row first. Empty
+    // if the node has no texture.
+    QByteArray readNodePixels(const TextureNodePtr& node);
+    // Ids of the active texture's nodes still waiting to render.
+    QStringList unfinishedNodes() const;
 
     // Bytes of VRAM one node's texture needs at the given square resolution.
     // RGBA32F: 4 channels x 4 bytes.
