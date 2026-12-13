@@ -448,7 +448,7 @@ if (shadersMode) {
     check("own files render without asking", s.state === "done" && s.channels.length === 5, s.state);
 
     // Graph inputs (spec A-3b) preview as the desktop's do: black, mid grey,
-    // a flat normal, or the colour set. A channel naming a port the node
+    // a flat normal, the colour set, or what's plugged into their preview. A channel naming a port the node
     // doesn't have is reported, not rendered.
     const graphInputs = JSON.stringify({
         libraryVersion: "v3",
@@ -458,9 +458,11 @@ if (shadersMode) {
             { id: "n", typeName: "@graphinput", properties: { kind: "normal" } },
             { id: "f", typeName: "@graphinput", properties: { kind: "color", useFallback: true, fallback: { r: 0.8, g: 0.2, b: 0.1, a: 1 } } },
             { id: "p", typeName: "@graphinput", properties: {} },
+            { id: "t", typeName: "@graphinput", properties: { kind: "grayscale" } },
+            { id: "content", typeName: "color", properties: { color: { r: 20 / 255, g: 90 / 255, b: 220 / 255, a: 1 } } },
         ],
-        connections: [],
-        editor: { textureChannels: { albedo: "c", height: "g", normal: { node: "n", port: "output" }, roughness: "f", metalness: { node: "p", port: "nope" } } },
+        connections: [{ leftNodeId: "content", rightNodeId: "t", rightNodeInput: "preview" }],
+        editor: { textureChannels: { albedo: "c", height: "g", normal: { node: "n", port: "output" }, roughness: "f", ao: "t", metalness: { node: "p", port: "nope" } } },
     });
     await pg((p, a) => p.render("graph-inputs", a), graphInputs);
     s = await state();
@@ -473,7 +475,7 @@ if (shadersMode) {
             return [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]];
         }, channel);
     const near = (got: number[] | null, want: number[]) => !!got && got.every((v, i) => Math.abs(v - want[i]!) <= 1);
-    for (const [channel, want] of [["albedo", [0, 0, 0, 255]], ["height", [128, 128, 128, 255]], ["normal", [128, 128, 255, 255]], ["roughness", [204, 51, 26, 255]]] as const) {
+    for (const [channel, want] of [["albedo", [0, 0, 0, 255]], ["height", [128, 128, 128, 255]], ["normal", [128, 128, 255, 255]], ["roughness", [204, 51, 26, 255]], ["ao", [20, 90, 220, 255]]] as const) {
         const got = await centre(channel);
         check(`graph input preview: ${channel}`, near(got, [...want]), JSON.stringify(got));
     }

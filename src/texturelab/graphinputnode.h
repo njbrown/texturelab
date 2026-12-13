@@ -3,8 +3,9 @@
 // The `@graphinput` node (spec §A5, §A7.3): an input of a graph texture.
 // When the texture is used as a node in another (phase 4) it stands for
 // what the host wires into that port. Viewed on its own, it renders a
-// preview: a default for its kind (black for colour, mid grey for
-// grayscale, a flat normal) or a colour the user picks.
+// preview: whatever is connected to its "preview" input (test content),
+// else a colour the user picks, else a default for its kind (black for
+// colour, mid grey for grayscale, a flat normal).
 
 #include "models.h"
 

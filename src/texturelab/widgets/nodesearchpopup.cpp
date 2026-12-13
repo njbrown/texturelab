@@ -2,6 +2,7 @@
 #include "../utils.h"
 #include "./libraries/library.h"
 #include "themedicon.h"
+#include "../graphinputnode.h"
 
 #include <QIcon>
 #include <QKeyEvent>
@@ -67,6 +68,11 @@ void NodeSearchPopup::setLibrary(Library* lib)
     commentItem->setData(Qt::UserRole, (int)PopupItemType::Comment);
     commentItem->setData((int)Roles::LibraryItemName, "Comment");
     itemList->addItem(commentItem);
+
+    auto graphInput = new QListWidgetItem(themedToolIcon(":/icons/graph-input.svg"), "Graph Input");
+    graphInput->setData(Qt::UserRole, (int)PopupItemType::Node);
+    graphInput->setData((int)Roles::LibraryItemName, GraphInputNode::kTypeName);
+    itemList->addItem(graphInput);
 
     // Shader textures: a new one, then the document's.
     auto newShader = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), "Custom Shader");

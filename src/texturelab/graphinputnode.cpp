@@ -31,12 +31,19 @@ GraphInputNode::GraphInputNode()
     addEnumProp("kind", "Kind", {"Color", "Grayscale", "Normal"});
     addBoolProp("useFallback", "Custom Preview", false);
     addColorProp("fallback", "Preview Color", QColor(0, 0, 0));
+    // Test content for the input: what the texture shows for it when viewed
+    // on its own. Where the texture is used, what's connected to the port
+    // there takes its place and this is never rendered.
+    addInput("preview");
 
-    // What a texture viewed on its own shows for the input. The same
-    // values as the web runtime's (runtime.ts).
+    // What a texture viewed on its own shows for the input: the preview
+    // input, else the colour set, else a neutral value for the kind. The
+    // same as the web runtime's (graphinput.ts).
     setShaderSource(R"(
 vec4 process(vec2 uv)
 {
+    if (preview_connected)
+        return texture(preview, uv);
     if (prop_useFallback)
         return prop_fallback;
     if (prop_kind == 1)

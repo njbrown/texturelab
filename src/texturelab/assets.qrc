@@ -100,6 +100,7 @@
     <file alias="icons/code.svg">../icons/code.svg</file>
     <file alias="icons/play.svg">../icons/play.svg</file>
     <file alias="icons/arrow-left.svg">../icons/arrow-left.svg</file>
+    <file alias="icons/graph-input.svg">../icons/graph-input.svg</file>
     <file alias="icons/image.svg">../icons/image.svg</file>
     <file alias="icons/layers.svg">../icons/layers.svg</file>
     <file alias="icons/trash.svg">../icons/trash.svg</file>

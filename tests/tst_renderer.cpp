@@ -841,7 +841,8 @@ void TestRenderer::rendersEveryOutputOfANode()
 }
 
 // Viewed on its own, a texture shows each graph input's preview: black for a
-// colour, mid grey for a grayscale, a flat normal, or the colour set.
+// colour, mid grey for a grayscale, a flat normal, the colour set, or what's
+// connected to its preview input.
 void TestRenderer::graphInputPreviewsByKind()
 {
     auto project = TextureProject::createEmpty();
@@ -858,6 +859,13 @@ void TestRenderer::graphInputPreviewsByKind()
         project->addNode(n);
         inputs << n;
     }
+    // Test content plugged into the preview input wins over the kind and
+    // the colour set.
+    auto content = project->library->createNode("color");
+    content->props["color"]->setValue(QColor(20, 90, 220));
+    project->addNode(content);
+    project->addConnection(content, inputs[3], "preview");
+
     TextureRenderer renderer;
     renderer.setProject(project);
     QVERIFY(renderToCompletion(renderer));
@@ -866,7 +874,7 @@ void TestRenderer::graphInputPreviewsByKind()
                qAbs(a.blue() - b.blue()) <= 1 && a.alpha() == b.alpha();
     };
     const QList<QColor> expected{QColor(0, 0, 0), QColor(128, 128, 128),
-                                 QColor(128, 128, 255), QColor(200, 40, 10)};
+                                 QColor(128, 128, 255), QColor(20, 90, 220)};
     for (int i = 0; i < 4; ++i) {
         const QColor got = renderer.readNodeImage(inputs[i]).pixelColor(8, 8);
         QVERIFY2(near(got, expected[i]), qPrintable(QString("kind %1: %2").arg(i).arg(got.name(QColor::HexArgb))));

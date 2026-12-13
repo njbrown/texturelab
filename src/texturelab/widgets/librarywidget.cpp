@@ -1,6 +1,8 @@
 #include "librarywidget.h"
 #include "../utils.h"
 #include "./libraries/library.h"
+#include "../graphinputnode.h"
+#include "themedicon.h"
 
 #include <QFont>
 #include <QHBoxLayout>
@@ -119,6 +121,20 @@ void LibraryWidget::setLibrary(Library* lib)
 
     addSpecialItem("Frame", ":nodes/frame.png", PopupItemType::Frame);
     addSpecialItem("Comment", ":nodes/comment.png", PopupItemType::Comment);
+    // A texture's input port: a node of the graph, but in every library.
+    {
+        QListWidgetItem* item = new QListWidgetItem;
+        item->setData(Qt::DisplayRole, "Graph Input");
+        item->setData((int)Roles::ItemType, "LibraryItem");
+        item->setData((int)Roles::LibraryItemName, GraphInputNode::kTypeName);
+        item->setData(Qt::UserRole, (int)PopupItemType::Node);
+        item->setSizeHint(QSize(kItemWidth, kItemHeight));
+        item->setTextAlignment(Qt::AlignCenter);
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        item->setIcon(themedToolIcon(":/icons/graph-input.svg"));
+        item->setToolTip("An input of this texture. Connect test content to its preview port.");
+        this->listWidget->addItem(item);
+    }
 
     if (!lib)
         return;

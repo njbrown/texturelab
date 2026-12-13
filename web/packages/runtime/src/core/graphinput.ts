@@ -1,7 +1,7 @@
 // Mirrors GraphInputNode (src/texturelab/graphinputnode.h): a texture's input
 // port (spec A-3b). A texture rendered on its own shows the input's preview:
-// black for a colour, mid grey for a grayscale, a flat normal, or the colour
-// the author set.
+// what's connected to its preview input, else the colour the author set, else
+// black for a colour, mid grey for a grayscale, a flat normal.
 
 import { QColor } from "./color.js";
 import { TextureNode } from "./node.js";
@@ -20,10 +20,14 @@ export class GraphInputNode extends TextureNode {
         this.addEnumProp("kind", "Kind", ["Color", "Grayscale", "Normal"]);
         this.addBoolProp("useFallback", "Custom Preview", false);
         this.addColorProp("fallback", "Preview Color", QColor(0, 0, 0));
+        // Test content for the input, shown when the texture is viewed on its own.
+        this.addInput("preview");
         // The same source as the desktop node's.
         this.shaderSource = `
 vec4 process(vec2 uv)
 {
+    if (preview_connected)
+        return texture(preview, uv);
     if (prop_useFallback)
         return prop_fallback;
     if (prop_kind == 1)
