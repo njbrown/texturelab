@@ -1,3 +1,4 @@
+#include <atomic>
 #include "document.h"
 #include "models.h"
 #include "libraries/library.h"
@@ -163,7 +164,7 @@ void TextureProject::markNodeAsDirty(const TextureNodePtr& node)
 
     while (!queue.isEmpty()) {
         auto nextNode = queue.dequeue();
-        nextNode->isDirty = true;
+        nextNode->markDirty();
 
         auto list = getNodeRightOfNode(nextNode->id);
         for (auto item : list) {
@@ -212,7 +213,6 @@ void TextureProject::applyVariable(const TextureVariablePtr& var)
         if (!prop)
             continue;
         var->writeTo(prop);
-        node->isDirty = true;
         markNodeAsDirty(node);
     }
 }
@@ -259,7 +259,13 @@ TextureProjectPtr TextureProject::createEmpty(Library* library)
 TextureNode::TextureNode()
 {
     id = createGuid();
-    isDirty = true;
+    markDirty();
+}
+
+void TextureNode::markDirty()
+{
+    static std::atomic<quint64> counter{0};
+    revision = ++counter;
 }
 
 void TextureNode::addInput(const QString& inputName)
@@ -271,7 +277,7 @@ void TextureNode::setProp(QString propName, QVariant value)
 {
     if (props.contains(propName)) {
         props[propName]->setValue(value);
-        this->isDirty = true;
+        markDirty();
     }
 }
 
@@ -285,13 +291,6 @@ Prop* TextureNode::getProp(QString propName)
 }
 
 bool TextureNode::hasProp(QString propName) { return props.contains(propName); }
-
-unsigned int TextureNode::textureId()
-{
-    // texture is null until the node's graphics resources are initialized;
-    // return 0 (the GL "no texture" name) rather than dereferencing null.
-    return this->texture ? this->texture->texture() : 0;
-}
 
 PropertyGroup* TextureNode::createGroup(const QString& name)
 {

@@ -459,10 +459,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
     // GPU details go to Sentry from TextureRenderer::setup(), where a
     // context is guaranteed current (see SystemInfo::reportGpuContext()).
-
-    // test texture rendering
-    //     auto renderer = new TextureRenderer();
-    //     renderer->testRendering();
 }
 
 TextureProjectPtr MainWindow::sceneTexture() const
@@ -489,33 +485,33 @@ void MainWindow::passTextureChannelsToViewer3D()
         if (!node)
             continue;
 
-        // Skip nodes whose FBO/shader aren't ready yet: textureId() would
-        // otherwise dereference a null texture. They'll be picked up on the
-        // next sync once the render worker has produced their texture.
-        if (!node->isGraphicsResourcesInitialized())
+        // Skip nodes the renderer has no texture for yet. They'll be picked
+        // up on the next sync once the render worker has produced it.
+        const GLuint textureId = renderer ? renderer->nodeTexture(node) : 0;
+        if (!textureId)
             continue;
 
         switch (channel) {
         case TextureChannel::Albedo:
-            viewer->setAlbedoTexture(node->textureId());
+            viewer->setAlbedoTexture(textureId);
             break;
         case TextureChannel::Normal:
-            viewer->setNormalTexture(node->textureId());
+            viewer->setNormalTexture(textureId);
             break;
         case TextureChannel::Metalness:
-            viewer->setMetalnessTexture(node->textureId());
+            viewer->setMetalnessTexture(textureId);
             break;
         case TextureChannel::Roughness:
-            viewer->setRoughnessTexture(node->textureId());
+            viewer->setRoughnessTexture(textureId);
             break;
         case TextureChannel::Height:
-            viewer->setHeightTexture(node->textureId());
+            viewer->setHeightTexture(textureId);
             break;
         case TextureChannel::AO:
-            viewer->setAoTexture(node->textureId());
+            viewer->setAoTexture(textureId);
             break;
         case TextureChannel::Alpha:
-            viewer->setAlphaTexture(node->textureId());
+            viewer->setAlphaTexture(textureId);
             break;
         default:
             break;
@@ -1956,11 +1952,12 @@ void MainWindow::handleExport(const QString& destination,
             const QString filename = namer.claim(baseName) + ".png";
             const QString fullPath = destination + "/" + filename;
 
-            if (!node->texture) {
+            QOpenGLFramebufferObject* rendered = r->nodeFramebuffer(node);
+            if (!rendered) {
                 failures << QString("%1: not rendered").arg(filename);
                 continue;
             }
-            ExportResult result = exporter.exportTexture(node->texture, fullPath,
+            ExportResult result = exporter.exportTexture(rendered, fullPath,
                                                          precision, components);
             if (result.success)
                 successCount++;
@@ -2257,7 +2254,7 @@ void MainWindow::updateTextureThumbnail()
     if (nodeId.isEmpty() && !project->textureChannels.isEmpty())
         nodeId = project->textureChannels.first();
     auto node = project->nodes.value(nodeId);
-    if (!node || !node->texture)
+    if (!node || !renderer->nodeTexture(node))
         return;
     const QImage image = renderer->readNodeImage(node);
     if (!image.isNull())

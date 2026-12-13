@@ -428,12 +428,13 @@ void TestShaderTexture::onlyOverridesAreSaved()
     QCOMPARE(ov["p_scale"].toObject()["value"].toDouble(), 4.0);
 
     // A new default reaches the nodes that didn't override it.
+    const quint64 revision = f.instance->revision;
     auto def = f.shader->shader->definition;
     def.params[1].defaultValue = QJsonObject{{"r", 0.0}, {"g", 1.0}, {"b", 0.0}, {"a", 1.0}};
     f.doc->setShaderDefinition(f.shader, def);
     QCOMPARE(static_cast<ColorProp*>(f.instance->props["p_tint"])->value, QColor(0, 255, 0));
     QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 4.0);
-    QVERIFY(f.instance->isDirty);
+    QVERIFY(f.instance->revision != revision);
 }
 
 void TestShaderTexture::renamesKeepConnectionsAndOverrides()

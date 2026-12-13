@@ -308,8 +308,8 @@ void TestDocument::replaceImageUpdatesEveryUse()
     doc->setAssetEntry(red, QJsonObject{{"name", "red.png"}, {"origin", "auto"}});
     QSignalSpy refsChanged(doc.data(), &TextureDocument::assetRefsChanged);
     QUndoStack stack;
-    // Nodes are clean before, so we can see them marked for re-render.
-    wall->nodes["img"]->isDirty = false;
+    // The revision before, so we can see the node marked for re-render.
+    const quint64 revision = wall->nodes["img"]->revision;
     stack.push(new ReplaceAssetCommand(doc, red, green, "green.png"));
 
     QCOMPARE(imageProp(wall, "img")->assetId, green);
@@ -319,7 +319,7 @@ void TestDocument::replaceImageUpdatesEveryUse()
     QCOMPARE(static_cast<ImageProp*>(var->prop)->assetId, green);
     QCOMPARE(wall->variablePresets[0].values.value(var->id).toString(),
              AssetStore::refForId(green));
-    QVERIFY(wall->nodes["img"]->isDirty);
+    QVERIFY(wall->nodes["img"]->revision != revision);
     QCOMPARE(refsChanged.count(), 1);
     QVERIFY(doc->findAssetRefs(red).isEmpty());
     QCOMPARE(doc->assetName(green), QString("green.png"));

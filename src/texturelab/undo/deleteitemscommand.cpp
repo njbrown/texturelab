@@ -162,7 +162,7 @@ void DeleteItemsCommand::undo()
         node->exportName = sn.exportName;
         node->randomSeed = sn.randomSeed;
         node->pos        = sn.pos;
-        node->isDirty    = true;
+        node->markDirty();
         for (auto key : sn.props.keys()) {
             auto prop = node->getProp(key);
             if (prop)

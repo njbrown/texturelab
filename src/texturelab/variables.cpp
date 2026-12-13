@@ -138,16 +138,10 @@ static Prop* createPropForType(VariableType type)
     }
 }
 
-// A copy of a prop for a variable to own. An ImageProp copy would share the
-// node's GL texture pointer; the variable never renders, so drop it.
+// A copy of a prop for a variable to own.
 static Prop* cloneForVariable(const Prop* source)
 {
-    Prop* copy = source->clone();
-    if (auto image = dynamic_cast<ImageProp*>(copy)) {
-        image->texture = nullptr;
-        image->_textureDirty = true;
-    }
-    return copy;
+    return source->clone();
 }
 
 TextureVariablePtr TextureVariable::createFromProp(const Prop* source,

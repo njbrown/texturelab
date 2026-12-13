@@ -72,7 +72,7 @@ void AddNodeCommand::undo()
         auto con = _project->connections.value(key);
         if (con->leftNode->id == _nodeId || con->rightNode->id == _nodeId) {
             if (con->leftNode->id == _nodeId)
-                con->rightNode->isDirty = true;
+                con->rightNode->markDirty();
             _project->connections.remove(key);
         }
     }
@@ -180,7 +180,7 @@ void DeleteItemsCommand::redo()
     for (const auto& sc : _connections) {
         auto con = _project->removeConnection(sc.leftNodeId, sc.rightNodeId, sc.rightInput);
         if (con && con->rightNode)
-            con->rightNode->isDirty = true;
+            con->rightNode->markDirty();
     }
 
     // Remove nodes (scene::removeNode also removes scene-level connections)
@@ -218,7 +218,7 @@ void DeleteItemsCommand::undo()
         node->exportName = sn.exportName;
         node->randomSeed = sn.randomSeed;
         node->pos        = sn.pos;
-        node->isDirty    = true;
+        node->markDirty();
 
         for (auto key : sn.props.keys()) {
             auto prop = node->getProp(key);
@@ -238,7 +238,7 @@ void DeleteItemsCommand::undo()
             continue;
 
         _project->addConnection(leftNode, rightNode, sc.rightInput);
-        rightNode->isDirty = true;
+        rightNode->markDirty();
 
         auto leftGNode  = _scene->getNodeById(sc.leftNodeId);
         auto rightGNode = _scene->getNodeById(sc.rightNodeId);
@@ -314,7 +314,7 @@ void AddConnectionCommand::redo()
         auto right = _project->getNodeById(_rightNodeId);
         if (left && right) {
             _project->addConnection(left, right, _rightInput);
-            right->isDirty = true;
+            right->markDirty();
         }
         _firstRedo = false;
     } else {
@@ -328,7 +328,7 @@ void AddConnectionCommand::redo()
         auto right = _project->getNodeById(_rightNodeId);
         if (left && right) {
             _project->addConnection(left, right, _rightInput);
-            right->isDirty = true;
+            right->markDirty();
         }
     }
     if (_renderer)
@@ -347,7 +347,7 @@ void AddConnectionCommand::undo()
     // Remove from project
     auto right = _project->getNodeById(_rightNodeId);
     if (right)
-        right->isDirty = true;
+        right->markDirty();
     _project->removeConnection(_leftNodeId, _rightNodeId, _rightInput);
     if (_renderer)
         _renderer->update();
@@ -380,7 +380,7 @@ void RemoveConnectionCommand::redo()
         // Scene already removed it — just remove from project model
         auto con = _project->removeConnection(_leftNodeId, _rightNodeId, _rightInput);
         if (con && con->rightNode)
-            con->rightNode->isDirty = true;
+            con->rightNode->markDirty();
         _firstRedo = false;
     } else {
         // Remove from scene
@@ -393,7 +393,7 @@ void RemoveConnectionCommand::redo()
         // Remove from project
         auto con = _project->removeConnection(_leftNodeId, _rightNodeId, _rightInput);
         if (con && con->rightNode)
-            con->rightNode->isDirty = true;
+            con->rightNode->markDirty();
     }
     if (_renderer)
         _renderer->update();
@@ -412,7 +412,7 @@ void RemoveConnectionCommand::undo()
     auto right = _project->getNodeById(_rightNodeId);
     if (left && right) {
         _project->addConnection(left, right, _rightInput);
-        right->isDirty = true;
+        right->markDirty();
     }
     if (_renderer)
         _renderer->update();
@@ -767,7 +767,7 @@ void PasteCommand::redo()
 
     for (auto& con : _connections) {
         _project->connections[con->id] = con;
-        con->rightNode->isDirty = true;
+        con->rightNode->markDirty();
         auto leftG  = _scene->getNodeById(con->leftNode->id);
         auto rightG = _scene->getNodeById(con->rightNode->id);
         if (leftG && rightG)

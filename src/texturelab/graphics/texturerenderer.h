@@ -6,8 +6,10 @@
 #include <QThread>
 #include <QHash>
 #include <QList>
+#include <QSet>
 
 #include "../systeminfo.h"
+#include "rendergraph.h"
 
 #include <cstdint>
 
@@ -19,6 +21,8 @@ class QOpenGLBuffer;
 class QOpenGLShader;
 class QOpenGLShaderProgram;
 class QOpenGLFramebufferObject;
+class QOpenGLTexture;
+class ImageProp;
 
 class RenderWorker;
 class TextureProject;
@@ -27,65 +31,98 @@ class TextureNode;
 typedef QSharedPointer<TextureNode> TextureNodePtr;
 struct ShaderProblem;
 
-struct NodeInput {
-    TextureNodePtr node;
-    QString name;
-};
-
 // https://stackoverflow.com/questions/31323749/easiest-way-for-offscreen-rendering-with-qopenglwidget
 class TextureRenderer : public QObject {
     Q_OBJECT
 
     QOpenGLFunctions_3_2_Core* gl;
-    QOpenGLVertexArrayObject* vao;
-    QOpenGLBuffer* vbo;
-    QOpenGLShader* vshader;
-    QOpenGLShader* fshader;
-    QOpenGLFramebufferObject* fbo;
 
     QThread* renderThread;
     RenderWorker* renderWorker;
 
-    // True from the moment a RenderCommand is handed to the worker until its
-    // nodeRendered() callback fires. GUI-thread only. While true, node
+    // True from the moment a batch is handed to the worker until its
+    // batchRendered() callback fires. GUI-thread only. While true, node
     // textures/FBOs must not be resized/recreated: their GLuints may be
-    // captured as inputs in the in-flight command.
+    // captured as inputs in the in-flight batch.
     bool renderInFlight = false;
 
-    // The node that in-flight command renders. It's marked clean when queued
-    // (to avoid double-queuing), so progress must not count it as done yet.
-    QString inFlightNodeId;
+    // The nodes of the in-flight batch, in render order. They count as
+    // rendered from the moment they're queued (to avoid double-queuing), so
+    // progress must not count them as done yet.
+    struct InFlightNode {
+        QString id;
+        GLuint texture = 0;
+    };
+    QList<InFlightNode> inFlight;
 
     // The last resolution every node was successfully allocated at. A failed
     // resize (4K on a small-VRAM GPU is the case that prompted this) rolls the
     // project back to it instead of aborting the process.
     int lastGoodResolution = 0;
 
-    // Every node this renderer has allocated a texture or shader for. Nodes
-    // removed from the project are freed by update(); the rest when the
-    // renderer is destroyed (project switch). Without this, each open leaked
-    // every node's FBO — RGBA32F at 2K is 64 MB a node.
-    QList<TextureNodePtr> allocatedNodes;
+    // Render state of every texture this renderer has rendered, by project.
+    // A texture's graph goes when it leaves the document (setTextures); a
+    // node's entry when the node leaves its texture.
+    QHash<const TextureProject*, RenderGraph> graphs;
+    RenderGraph& graphFor(const TextureProjectPtr& project);
+    // The render node of `node`, if it's bound to that object (a node
+    // recreated by undo isn't until the next update()).
+    RenderNode* renderNodeFor(const TextureNodePtr& node);
+    const RenderNode* renderNodeFor(const TextureNodePtr& node) const;
+    // Points `rn` at `node` (same id): a new object renders again.
+    static void bind(RenderNode& rn, const TextureNodePtr& node);
 
-    // Frees `node`'s texture and shader (through the retire list). Context
-    // must be current.
-    void freeNodeResources(const TextureNodePtr& node);
+    // Frees a render node's textures and its program reference (through
+    // the retire lists). Context must be current.
+    void freeRenderNode(RenderNode& rn);
 
     // GL objects replaced or freed while a render was in flight. The queued
-    // command holds them by GLuint (shader program, input textures, the
-    // output FBO), so deleting them then would let the worker use a dead or
-    // recycled name. They're deleted once the command completes.
+    // batch holds them by GLuint (shader program, input textures, the output
+    // FBO, image textures), so deleting them then would let the worker use a
+    // dead or recycled name. They're deleted once the batch completes.
     QList<QOpenGLShaderProgram*> retiredPrograms;
     QList<QOpenGLFramebufferObject*> retiredTextures;
+    QList<QOpenGLTexture*> retiredImages;
     // Deletes now if nothing is in flight, else defers. Context must be
     // current.
     void retire(QOpenGLShaderProgram* program);
     void retire(QOpenGLFramebufferObject* texture);
+    void retire(QOpenGLTexture* image);
     // Deletes everything deferred. Context current, nothing in flight.
     void drainRetired();
-    // Frees nodes that have left the project. Only safe with nothing in
-    // flight: the in-flight command may hold their textures as inputs.
+    // Frees render state of nodes and textures that have left the document,
+    // and rebinds nodes recreated with the same id. Only safe with nothing in
+    // flight: the in-flight batch may hold their textures as inputs.
     void freeRemovedNodes();
+
+    // Built-in node programs, shared by every node with the same generated
+    // source (spec §A6.2): keyed by library version, type name and a hash of
+    // the full fragment source. Freed when the last node using one goes.
+    struct CachedProgram {
+        QOpenGLShaderProgram* program = nullptr;
+        int refs = 0;
+    };
+    QHash<QByteArray, CachedProgram> programCache;
+    // Points `rn` at the cached program for `node`'s current source,
+    // building it on first use. Context must be current.
+    void acquireProgram(RenderNode& rn, const TextureNodePtr& node,
+                        const TextureProjectPtr& project);
+    void releaseProgram(RenderNode& rn);
+    QString fragmentSourceFor(const TextureNodePtr& node) const;
+    // Compiles and links a node program. Context must be current.
+    QOpenGLShaderProgram* buildProgram(const QString& fragmentSource);
+    // Every render bumps this; a node's generation is the value at its
+    // last render, so downstream nodes see a re-rendered input.
+    quint64 generationCounter = 0;
+
+    // Image prop textures, by asset id (the GPU side of the AssetStore, spec
+    // §A7.6): an image used by many nodes is uploaded once. Freed when no
+    // node of the document uses it anymore.
+    QHash<QString, QOpenGLTexture*> imageTextures;
+    // The texture for an image prop, uploaded on first use. 0 for none.
+    // `uploaded` is set when this call uploaded it. Context must be current.
+    GLuint imageTexture(ImageProp* prop, bool* uploaded);
+    void freeUnusedImages();
 
     // One program per shader texture, shared by every node using it (spec
     // §B3.3). `program` is the last one that compiled: a failed compile
@@ -126,7 +163,6 @@ public:
     // the active project) are freed on the next update().
     void setTextures(const QList<TextureProjectPtr>& textures);
     void update();
-    void updateOld();
 
     // Every node rendered with its current inputs and props, and nothing in
     // flight: what's in the textures is what the graph describes.
@@ -134,14 +170,23 @@ public:
     // The GPU was reset (graphicsReset() was emitted): nothing renders
     // anymore, but nothing crashes either.
     bool isGraphicsLost() const { return graphicsLost; }
-    void testRendering();
 
-    // False when the node's texture could not be allocated.
-    bool initializeNodeGraphicsResources(const TextureNodePtr& node);
-    // False when the FBO could not be allocated — almost always the GPU being
-    // out of memory for a w*h*16-byte RGBA32F target per node.
-    bool createNodeTexture(const TextureNodePtr& node);
-    void renderNode(const TextureNodePtr& node);
+    // --- render state of a node (spec §A7.1) ---
+    // The node's output texture, 0 until it has one.
+    GLuint nodeTexture(const TextureNodePtr& node,
+                       const QString& port = QStringLiteral("output")) const;
+    QOpenGLFramebufferObject* nodeFramebuffer(
+        const TextureNodePtr& node, const QString& port = QStringLiteral("output")) const;
+    // The program the node renders with (shared between nodes).
+    QOpenGLShaderProgram* nodeProgram(const TextureNodePtr& node) const;
+    // Rendered with its current revision and inputs (and so is everything
+    // upstream). A node of a texture that isn't the active one is clean if
+    // it was when that texture was last rendered and nothing changed since.
+    bool isNodeClean(const TextureNodePtr& node) const;
+    // How many programs the built-in nodes share (tests).
+    int cachedProgramCount() const { return int(programCache.size()); }
+    // Image textures held (tests).
+    int imageTextureCount() const { return int(imageTextures.size()); }
 
     // Free/total VRAM as the driver reports it, queried on this renderer's own
     // context. Callers on the GUI thread generally have no context current, and
@@ -149,9 +194,9 @@ public:
     // relying on whichever context a widget happened to leave bound.
     SystemInfo::GpuMemory queryGpuMemory();
 
-    // Replaces the node's shader program with a fresh build of its current
-    // source (shader textures recompile through this, spec M4). The old
-    // program is retired, not deleted, if a render may still be using it.
+    // Replaces the node's program (and so every node sharing it) with a
+    // fresh build of its current source. The old program is retired, not
+    // deleted, if a render may still be using it.
     void rebuildNodeShader(const TextureNodePtr& node);
 
     // Compiles a shader texture if its code or interface changed since the
@@ -166,7 +211,8 @@ public:
     // How many GL objects are waiting on the in-flight render (tests).
     int retiredCount() const
     {
-        return int(retiredPrograms.size() + retiredTextures.size());
+        return int(retiredPrograms.size() + retiredTextures.size() +
+                   retiredImages.size());
     }
     bool isRenderInFlight() const { return renderInFlight; }
 
@@ -197,18 +243,34 @@ public:
     bool checkGraphicsReset(const QString& nodeId);
 
 private:
+    // False when the node's texture could not be allocated.
+    bool initializeNodeGraphicsResources(RenderNode& rn, const TextureNodePtr& node);
+    // False when the FBO could not be allocated — almost always the GPU being
+    // out of memory for a w*h*16-byte RGBA32F target per node.
+    bool createNodeTexture(RenderNode& rn);
+
+    // The inputs `node` would render with now.
+    QList<RenderInputState> currentInputs(const RenderGraph& graph,
+                                          const TextureNodePtr& node) const;
+    // Every node of the active texture that needs rendering: stale itself
+    // (new revision, inputs or size, never rendered) or downstream of one.
+    QSet<QString> staleNodes(const TextureProjectPtr& project) const;
+    // The next nodes to render, in order: each one's inputs are clean or
+    // earlier in the list. At most `limit`.
+    QList<TextureNodePtr> nextBatch(int limit) const;
+    // How many nodes one batch may hold at this resolution: 16 at 1K and
+    // below, fewer above, so a batch stays well under a frame's worth of GPU
+    // time at any size.
+    static int batchLimit(int width, int height);
+
     // Retreat to lastGoodResolution after a failed allocation batch — or, when
     // nothing has fitted yet (a large file just opened), halve until it fits —
     // re-allocate there, and emit resolutionChangeFailed().
     void rollBackResolution(int requested);
 
     void initRenderWorker();
-    void nodeRendered(const QString& nodeId, GLuint texId, quintptr fence);
-    void queueNextNodeToRender();
-
-    QVector<NodeInput> getNodeInputs(const TextureNodePtr& node);
-    TextureNodePtr getNextUpdatableNode() const;
-    QOpenGLShaderProgram* buildShaderForNode(const TextureNodePtr& node);
+    void batchRendered(quintptr fence);
+    void queueNextBatch();
 
 signals:
     // A shader texture was compiled. On failure the nodes using it keep
@@ -228,15 +290,4 @@ signals:
     // to tell the user and put the resolution picker back. `onLoad` is true
     // when no size had fitted yet, i.e. the project was opened too large.
     void resolutionChangeFailed(int requested, int fallback, bool onLoad);
-};
-
-// note: there's no specified fbo limit
-// https://stackoverflow.com/a/41164761
-class NodeTexture {
-public:
-    // texture id
-    int width;
-    int height;
-
-    QPixmap thumbnail;
 };

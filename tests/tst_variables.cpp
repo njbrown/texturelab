@@ -160,8 +160,6 @@ void TestVariables::roundTripsRichTypes()
     auto li = static_cast<ImageProp*>(loaded[2]->prop)->value;
     QCOMPARE(li.size(), QSize(4, 2));
     QCOMPARE(QColor(li.pixel(1, 1)).green(), 20);
-    // The variable's copy never shares the node prop's GL texture.
-    QVERIFY(static_cast<ImageProp*>(vars[2]->prop)->texture == nullptr);
 
     QCOMPARE(loaded[3]->type, VariableType::String);
     QCOMPARE(loaded[3]->value().toString(), QString("hello"));

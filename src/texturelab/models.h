@@ -15,11 +15,6 @@
 #include <QtOpenGL>
 #include <memory>
 
-class QOpenGLFramebufferObject;
-class QOpenGLShaderProgram;
-
-struct RenderCommand;
-
 class TextureProject;
 class TextureNode;
 class Comment;
@@ -200,16 +195,19 @@ public:
     // this build doesn't drop them.
     QJsonObject unknownProps;
 
-    // texture needs updating
-    bool isDirty = true;
+    // Bumped by every edit that changes what the node renders. The renderer
+    // re-renders a node whose revision differs from the one it last rendered
+    // (spec §A7.1: render state lives in the renderer's RenderGraph, not
+    // here). Revisions come from one global counter, so a node recreated
+    // with the same id (undo) never matches an old render.
+    quint64 revision = 0;
+    void markDirty();
 
-    // flag to indicate this node processes on CPU instead of GPU shader
+    // Metadata: the node's output is computed on the CPU (flood fill,
+    // bevel). They render through a NodeTextureRenderer like any custom
+    // node; this only says the GLSL converter can't use them.
     bool usesCpuProcessing = false;
 
-    int textureWidth = 0;
-    int textureHeight = 0;
-    QOpenGLFramebufferObject* texture = nullptr;
-    QOpenGLShaderProgram* shader = nullptr;
     QString shaderSource;
 
     TextureNode();
@@ -229,9 +227,6 @@ public:
     virtual bool isInputMissing(const QString&) const { return false; }
     // A @texture node using a shader texture.
     virtual bool isShaderInstance() const { return false; }
-
-    // Virtual method for CPU processing
-    virtual void cpuProcess(void* gl, const struct RenderCommand& command) {};
 
     void addInput(const QString& inputName);
 
@@ -257,13 +252,6 @@ public:
     {
         return nullptr;
     }
-
-    bool isGraphicsResourcesInitialized()
-    {
-        return texture != nullptr && shader != nullptr;
-    }
-
-    unsigned int textureId();
 
     PropertyGroup* createGroup(const QString& name);
 

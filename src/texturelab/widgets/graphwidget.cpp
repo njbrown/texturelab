@@ -339,7 +339,7 @@ void GraphWidget::applyResolution(int res)
             resolutionPicker->setCurrentIndex(index);
     }
     for (auto& node : project->nodes)
-        node->isDirty = true;
+        node->markDirty();
     if (renderer)
         renderer->update();
 }
@@ -354,7 +354,7 @@ void GraphWidget::applySeed(int seed)
         seedInput->setValue(seed);
     }
     for (auto& node : project->nodes)
-        node->isDirty = true;
+        node->markDirty();
     if (renderer)
         renderer->update();
 }
@@ -407,9 +407,9 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
         }
         // Renders that finished while another texture was shown.
         for (const auto& node : project->nodes)
-            if (auto gnode = scene->getNodeById(node->id);
-                gnode && node->isGraphicsResourcesInitialized())
-                gnode->setTextureId(node->textureId());
+            if (auto gnode = scene->getNodeById(node->id); gnode && renderer)
+                if (const GLuint texture = renderer->nodeTexture(node))
+                    gnode->setTextureId(texture);
         scene->update();
         return;
     }

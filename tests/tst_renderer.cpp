@@ -111,6 +111,10 @@ private slots:
     void convertedNodesMatchPixelForPixel();
     void standalonePreviewUsesPreviewSources();
     void contextsAskForResetNotification();
+    void nodesOfOneTypeShareAProgram();
+    void rendersInBatches();
+    void recreatedNodeKeepsItsTexture();
+    void anImageIsUploadedOnce();
     void gpuResetStopsRenderingAndNamesTheNode();
 };
 
@@ -163,7 +167,7 @@ void TestRenderer::retiresProgramsUntilTheRenderCompletes()
     // Dirty one node and start rendering it: now a command is in flight that
     // holds node's program by id.
     auto node = project->nodes.first();
-    node->isDirty = true;
+    node->markDirty();
     renderer.update();
     QVERIFY(renderer.isRenderInFlight());
 
@@ -171,13 +175,13 @@ void TestRenderer::retiresProgramsUntilTheRenderCompletes()
     // using: it waits on the retire list...
     renderer.rebuildNodeShader(node);
     QCOMPARE(renderer.retiredCount(), 1);
-    QVERIFY(node->shader && node->shader->isLinked());
+    QVERIFY(renderer.nodeProgram(node) && renderer.nodeProgram(node)->isLinked());
 
     // ...until that render completes, and then the node renders again with
     // the new program.
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(renderer.retiredCount(), 0);
-    QVERIFY(!node->isDirty);
+    QVERIFY(renderer.isNodeClean(node));
 
     // With nothing in flight, it's freed at once.
     renderer.rebuildNodeShader(node);
@@ -208,7 +212,7 @@ void TestRenderer::publishesAFenceAfterEachRender()
         view.doneCurrent();
 
         // A newer render replaces (and frees) it.
-        project->nodes.first()->isDirty = true;
+        project->nodes.first()->markDirty();
         QVERIFY(renderToCompletion(renderer));
         QVERIFY(rendersync::latest());
         QVERIFY(rendersync::latest() != fence);
@@ -236,7 +240,7 @@ void TestRenderer::switchingTexturesKeepsRenders()
     const QImage before = renderer.readNodeImage(albedo);
     QHash<QString, QOpenGLFramebufferObject*> textures;
     for (const auto& n : copper->nodes)
-        textures.insert(n->id, n->texture);
+        textures.insert(n->id, renderer.nodeFramebuffer(n));
 
     renderer.setProject(sand);
     QVERIFY(renderToCompletion(renderer));
@@ -249,11 +253,11 @@ void TestRenderer::switchingTexturesKeepsRenders()
     QVERIFY(!renderer.isRenderInFlight());
     QCOMPARE(progress.count(), 0);
     for (const auto& n : copper->nodes)
-        QCOMPARE(n->texture, textures.value(n->id));
+        QCOMPARE(renderer.nodeFramebuffer(n), textures.value(n->id));
     QCOMPARE(renderer.readNodeImage(albedo), before);
 
     // An edit there renders again.
-    albedo->isDirty = true;
+    albedo->markDirty();
     QVERIFY(renderToCompletion(renderer));
 }
 
@@ -276,9 +280,9 @@ void TestRenderer::removedTextureIsFreed()
     renderer.setTextures({copper});
     QVERIFY(renderToCompletion(renderer));
     for (const auto& n : sand->nodes)
-        QVERIFY(!n->texture);
+        QVERIFY(!renderer.nodeTexture(n));
     for (const auto& n : copper->nodes)
-        QVERIFY(n->texture);
+        QVERIFY(renderer.nodeTexture(n));
 }
 
 // An image node showing an asset, its image set after the node was first
@@ -359,7 +363,7 @@ void TestRenderer::rendersAShaderInstance()
     s.graph->addNode(node2);
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(compiled.size(), 1);
-    QCOMPARE(node2->shader, s.node->shader);
+    QCOMPARE(renderer.nodeProgram(node2), renderer.nodeProgram(s.node));
     QCOMPARE(renderer.readNodeImage(node2).pixelColor(32, 32), QColor(255, 0, 0));
 }
 
@@ -374,7 +378,7 @@ void TestRenderer::failedCompileKeepsTheLastGoodResult()
 
     QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
     s.doc->setShaderCode(s.shader, "vec4 process(vec2 uv)\n{\n    return prop_tnit;\n}\n");
-    QVERIFY(s.node->isDirty);
+    QVERIFY(!renderer.isNodeClean(s.node));
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(compiled.size(), 1);
     QVERIFY(!compiled[0][1].toBool());
@@ -616,12 +620,136 @@ void TestRenderer::gpuResetStopsRenderingAndNamesTheNode()
     // Nothing renders after it, and asking again doesn't restart it.
     const int after = rendered.count();
     for (const auto& node : project->nodes)
-        node->isDirty = true;
+        node->markDirty();
     renderer.update();
     QTest::qWait(200);
     QCOMPARE(rendered.count(), after);
     QVERIFY(!renderer.isRenderComplete());
     QCOMPARE(reset.count(), 1);
+}
+
+// Spec §A6.2: one program per generated source, not per node.
+void TestRenderer::nodesOfOneTypeShareAProgram()
+{
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 64;
+    auto a = project->library->createNode("blend");
+    auto b = project->library->createNode("blend");
+    auto c = project->library->createNode("perlinnoise");
+    for (const auto& n : {a, b, c})
+        project->addNode(n);
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.nodeProgram(a));
+    QCOMPARE(renderer.nodeProgram(a), renderer.nodeProgram(b));
+    QVERIFY(renderer.nodeProgram(c) != renderer.nodeProgram(a));
+    QCOMPARE(renderer.cachedProgramCount(), 2);
+
+    // The last node using a program takes it with it.
+    project->removeNode(c->id);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.cachedProgramCount(), 1);
+}
+
+// Spec M6: the worker renders several nodes per command, so a graph takes
+// far fewer round trips than it has nodes.
+void TestRenderer::rendersInBatches()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 128;
+    TextureRenderer renderer;
+    QSignalSpy progress(&renderer, &TextureRenderer::renderProgress);
+    QSignalSpy rendered(&renderer, &TextureRenderer::thumbnailGenerated);
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    // Every node reports its render...
+    QCOMPARE(rendered.count(), int(project->nodes.size()));
+    // ...in fewer batches than nodes, and the last report is complete.
+    QVERIFY2(progress.count() < project->nodes.size(),
+             qPrintable(QString::number(progress.count())));
+    QCOMPARE(progress.last()[0].toInt(), int(project->nodes.size()));
+
+    // An edit re-renders the node and what's downstream of it, nothing else.
+    rendered.clear();
+    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo]);
+    project->markNodeAsDirty(albedo);
+    QVERIFY(renderToCompletion(renderer));
+    QStringList ids;
+    for (const auto& args : rendered)
+        ids << args[0].toString();
+    QVERIFY(ids.contains(albedo->id));
+    QVERIFY(ids.size() < project->nodes.size());
+}
+
+// Spec §A6.2: render state is by id. Undoing a delete recreates the node
+// as a new object with the same id; it keeps its texture and renders again.
+void TestRenderer::recreatedNodeKeepsItsTexture()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 64;
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    auto old = project->getNodeById(project->textureChannels[TextureChannel::Albedo]);
+    auto* fbo = renderer.nodeFramebuffer(old);
+    QVERIFY(fbo);
+    const QImage before = renderer.readNodeImage(old);
+
+    // The same node, as a new object (what undo does).
+    auto copy = project->library->createNode(old->typeName);
+    copy->id = old->id;
+    copy->randomSeed = old->randomSeed;
+    for (auto it = old->props.begin(); it != old->props.end(); ++it)
+        copy->props[it.key()]->setValue(it.value()->getValue());
+    project->nodes[old->id] = copy;
+    for (const auto& con : project->connections)
+        if (con->rightNode == old)
+            con->rightNode = copy;
+
+    QVERIFY(!renderer.nodeFramebuffer(copy)); // not bound until update()
+    QSignalSpy rendered(&renderer, &TextureRenderer::thumbnailGenerated);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.nodeFramebuffer(copy), fbo);
+    QVERIFY(!renderer.nodeFramebuffer(old));
+    bool renderedAgain = false;
+    for (const auto& args : rendered)
+        renderedAgain |= args[0].toString() == copy->id;
+    QVERIFY(renderedAgain);
+    QCOMPARE(renderer.readNodeImage(copy), before);
+}
+
+// Spec §A7.6: image textures belong to the renderer, by asset: one upload
+// however many nodes use the image, freed with the last of them.
+void TestRenderer::anImageIsUploadedOnce()
+{
+    QImage source(8, 8, QImage::Format_RGBA8888);
+    source.fill(QColor(10, 200, 30));
+    const QString id = AssetStore::instance().addImage(source);
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 32;
+    auto a = project->library->createNode("image");
+    auto b = project->library->createNode("image");
+    for (const auto& n : {a, b}) {
+        n->props["image"]->setValue(AssetStore::refForId(id));
+        project->addNode(n);
+    }
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.imageTextureCount(), 1);
+    QCOMPARE(renderer.readNodeImage(a).pixelColor(4, 4), QColor(10, 200, 30));
+    QCOMPARE(renderer.readNodeImage(b).pixelColor(4, 4), QColor(10, 200, 30));
+
+    project->removeNode(a->id);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.imageTextureCount(), 1);
+    b->props["image"]->setValue(QString());
+    project->markNodeAsDirty(b);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.imageTextureCount(), 0);
 }
 
 int main(int argc, char** argv)

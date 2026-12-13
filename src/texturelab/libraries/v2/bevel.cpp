@@ -1,4 +1,4 @@
-#include "../../graphics/renderworker.h"
+#include "../../graphics/noderenderer.h"
 #include "../../models.h"
 #include "../../props.h"
 #include "../libv2.h"
@@ -43,22 +43,44 @@ void BevelNode::init()
     this->setShaderSource(source);
 }
 
-void BevelNode::cpuProcess(void* glPtr, const RenderCommand& command)
+namespace {
+
+struct BevelRenderData : NodeRenderData {
+    float distance = 50.0f;
+};
+
+class BevelRenderer : public NodeTextureRenderer {
+public:
+    void render(NodeRenderContext& ctx, const NodeRenderData& data) override;
+};
+
+} // namespace
+
+std::shared_ptr<NodeTextureRenderer> BevelNode::createRenderer()
 {
-    // Cast to QOpenGLFunctions_3_2_Core
-    auto gl = static_cast<QOpenGLFunctions_3_2_Core*>(glPtr);
+    return std::make_shared<BevelRenderer>();
+}
 
-    // Get the first input texture if available
-    GLuint inputTextureId = 0;
-    if (!command.inputs.isEmpty()) {
-        inputTextureId = command.inputs[0].textureId;
-    }
+std::shared_ptr<NodeRenderData> BevelNode::createRenderData()
+{
+    auto data = std::make_shared<BevelRenderData>();
+    if (auto* prop = getProp("distance"))
+        data->distance = prop->getValue().toFloat();
+    return data;
+}
 
+void BevelRenderer::render(NodeRenderContext& ctx, const NodeRenderData& baseData)
+{
+    const auto& data = static_cast<const BevelRenderData&>(baseData);
+    auto gl = ctx.gl;
+
+    // Not connected: the output keeps what it held.
+    const GLuint inputTextureId = ctx.inputTexture("image");
     if (inputTextureId == 0)
         return;
 
-    int width = command.textureWidth;
-    int height = command.textureHeight;
+    int width = ctx.textureWidth;
+    int height = ctx.textureHeight;
 
     // Guard against zero/negative dimensions before any allocation or indexing.
     if (width <= 0 || height <= 0)
@@ -111,14 +133,7 @@ void BevelNode::cpuProcess(void* glPtr, const RenderCommand& command)
     edt(gridOuter, width, height, f, v, z);
     edt(gridInner, width, height, f, v, z);
 
-    // Get distance property from RenderCommand props
-    float radius = 50.0f;
-    for (const auto& prop : command.props) {
-        if (prop.propName == "distance" && prop.propType == PropType::Float) {
-            radius = prop.value.toFloat();
-            break;
-        }
-    }
+    float radius = data.distance;
     float offset = 0.25f;
 
     // Calculate bevel
@@ -149,7 +164,7 @@ void BevelNode::cpuProcess(void* glPtr, const RenderCommand& command)
     }
 
     // Upload result to texture
-    gl->glBindTexture(GL_TEXTURE_2D, command.textureId);
+    gl->glBindTexture(GL_TEXTURE_2D, ctx.outputTextureId);
     gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA,
                      GL_FLOAT, resultPixels.data());
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

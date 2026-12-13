@@ -621,7 +621,6 @@ QWidget* VariablesWidget::createValueEditor(const TextureVariablePtr& var)
     case VariableType::Image: {
         editorProp = var->prop->clone();
         editorProp->displayName = var->displayName();
-        static_cast<ImageProp*>(editorProp)->texture = nullptr;
         auto w = new ImagePropWidget();
         w->setProp(static_cast<ImageProp*>(editorProp));
         connect(w, &ImagePropWidget::valueChanged, this, [this, id](const QString& ref) {

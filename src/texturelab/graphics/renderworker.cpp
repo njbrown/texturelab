@@ -73,10 +73,10 @@ RenderWorker::~RenderWorker()
     }
 }
 
-void RenderWorker::setRenderQueue(QQueue<RenderCommand> renderQueue)
+void RenderWorker::submitBatch(const QList<RenderCommand>& batch)
 {
     QMutexLocker locker(&mutex);
-    this->renderQueue = renderQueue;
+    renderQueue.enqueue(batch);
     queueChanged.wakeOne();
 }
 
@@ -92,9 +92,9 @@ void RenderWorker::run()
             mutex.unlock();
             break;
         }
-        RenderCommand command = renderQueue.dequeue();
+        const QList<RenderCommand> batch = renderQueue.dequeue();
         mutex.unlock();
-        this->processRenderCommand(command);
+        processBatch(batch);
     }
 
     // Free GPU resources on this thread, where the context lives.
@@ -141,9 +141,9 @@ void RenderWorker::renderNextInQueue()
 {
     mutex.lock();
     if (!renderQueue.isEmpty()) {
-        RenderCommand command = renderQueue.dequeue();
+        const QList<RenderCommand> batch = renderQueue.dequeue();
         mutex.unlock();
-        this->processRenderCommand(command);
+        processBatch(batch);
     }
     else {
         mutex.unlock();
@@ -343,21 +343,31 @@ void RenderWorker::setup()
     ctx->doneCurrent();
 }
 
-void RenderWorker::processRenderCommand(const RenderCommand& command)
+void RenderWorker::processBatch(const QList<RenderCommand>& batch)
 {
     // Deliberately no breadcrumb here: with the Crashpad backend every crumb
-    // flushes the scope to disk, and this runs once per node per render pass.
-    // The batch-level crumbs in TextureRenderer cover what we actually need.
-
+    // flushes the scope to disk, and this runs for every batch.
     if (rdoc_api)
         rdoc_api->StartFrameCapture(NULL, NULL);
 
     ctx->makeCurrent(surface);
+    for (const auto& command : batch)
+        processRenderCommand(command);
+    const GLsync fence = fenceAndRelease();
 
-    // Custom renderer path — node defines its own multi-pass rendering.
-    // Require renderData too: the renderer immediately downcasts and reads
-    // fields off it, so a null (a node that overrides createRenderer() but not
-    // createRenderData()) would form a null reference and crash here.
+    if (rdoc_api)
+        rdoc_api->EndFrameCapture(NULL, NULL);
+
+    emit batchRendered(reinterpret_cast<quintptr>(fence));
+}
+
+void RenderWorker::processRenderCommand(const RenderCommand& command)
+{
+    // Custom renderer path — node defines its own multi-pass (or CPU)
+    // rendering. Require renderData too: the renderer immediately downcasts
+    // and reads fields off it, so a null (a node that overrides
+    // createRenderer() but not createRenderData()) would form a null
+    // reference and crash here.
     if (command.renderer && command.renderData) {
         NodeRenderContext renderCtx;
         renderCtx.gl = gl;
@@ -378,32 +388,12 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
         command.renderer->render(renderCtx, *command.renderData);
         resourceCache.releaseAllTextures();
 
+        // The renderer may leave any framebuffer bound (the CPU ones bind
+        // 0); detach the output from the shared one.
+        gl->glBindFramebuffer(GL_FRAMEBUFFER, fboId);
         gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                    GL_TEXTURE_2D, 0, 0);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
-
-        const GLsync fence = fenceAndRelease();
-
-        if (rdoc_api)
-            rdoc_api->EndFrameCapture(NULL, NULL);
-
-        emit nodeRendered(command.nodeId, command.textureId,
-                          reinterpret_cast<quintptr>(fence));
-        return;
-    }
-
-    // CPU processing path
-    if (command.usesCpuProcessing && command.nodePtr) {
-        TextureNode* node = command.nodePtr.data();
-        node->cpuProcess(gl, command);
-
-        const GLsync fence = fenceAndRelease();
-
-        if (rdoc_api)
-            rdoc_api->EndFrameCapture(NULL, NULL);
-
-        emit nodeRendered(command.nodeId, command.textureId,
-                          reinterpret_cast<quintptr>(fence));
         return;
     }
 
@@ -413,19 +403,11 @@ void RenderWorker::processRenderCommand(const RenderCommand& command)
     gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, 0, 0);
     gl->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
-
-    const GLsync fence = fenceAndRelease();
-
-    if (rdoc_api)
-        rdoc_api->EndFrameCapture(NULL, NULL);
-
-    emit nodeRendered(command.nodeId, command.textureId,
-                      reinterpret_cast<quintptr>(fence));
 }
 
 GLsync RenderWorker::fenceAndRelease()
 {
-    // Marks the end of this node's commands. Views on other contexts wait on
+    // Marks the end of the batch's commands. Views on other contexts wait on
     // it (rendersync::waitOnCurrentContext) before sampling the texture; the
     // flush is what makes the fence, and everything before it, visible to
     // them.
