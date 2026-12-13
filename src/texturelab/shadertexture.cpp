@@ -600,7 +600,33 @@ static QList<ShaderProblem> toProblems(const glsl::Result& r, int codeLine,
     return problems;
 }
 
+static QList<ShaderProblem> validateUnsuggested(const ShaderDefinition& def,
+                                                const QString& code);
+
+// "'prop_scal' : undeclared identifier" gets "did you mean prop_scale?".
+static QList<ShaderProblem> withSuggestions(const ShaderDefinition& def,
+                                            QList<ShaderProblem> problems)
+{
+    static const QRegularExpression undeclared(
+        QStringLiteral("^'([A-Za-z_]\\w*)' : (undeclared identifier|no matching overloaded function found)"));
+    for (auto& p : problems) {
+        const auto m = undeclared.match(p.message);
+        if (!m.hasMatch())
+            continue;
+        const QString suggestion = suggestName(def, m.captured(1));
+        if (!suggestion.isEmpty())
+            p.message += QStringLiteral(" — did you mean %1?").arg(suggestion);
+    }
+    return problems;
+}
+
 QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code)
+{
+    return withSuggestions(def, validateUnsuggested(def, code));
+}
+
+static QList<ShaderProblem> validateUnsuggested(const ShaderDefinition& def,
+                                                const QString& code)
 {
     int esLine = 0;
     const QString es = assemble(def, code, true, &esLine);
@@ -657,6 +683,152 @@ QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine)
         problems.append({ShaderProblem::Error, ShaderProblem::Compiler, 0,
                          log.trimmed(), QString()});
     return problems;
+}
+
+QList<QPair<int, int>> findIdentifier(const QString& code, const QString& name)
+{
+    QList<QPair<int, int>> found;
+    if (name.isEmpty())
+        return found;
+    auto isIdent = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_'); };
+    const int n = int(code.size());
+    int i = 0;
+    while (i < n) {
+        const QChar c = code[i];
+        if (c == QLatin1Char('/') && i + 1 < n && code[i + 1] == QLatin1Char('/')) {
+            const int end = int(code.indexOf(QLatin1Char('\n'), i));
+            i = end < 0 ? n : end;
+            continue;
+        }
+        if (c == QLatin1Char('/') && i + 1 < n && code[i + 1] == QLatin1Char('*')) {
+            const int end = int(code.indexOf(QLatin1String("*/"), i + 2));
+            i = end < 0 ? n : end + 2;
+            continue;
+        }
+        if (isIdent(c)) {
+            int end = i;
+            while (end < n && isIdent(code[end]))
+                ++end;
+            if (!c.isDigit() && QStringView(code).mid(i, end - i) == name)
+                found.append({i, end - i});
+            i = end;
+            continue;
+        }
+        ++i;
+    }
+    return found;
+}
+
+QStringList codeNamesFor(const ShaderDefinition& def, const QString& itemId)
+{
+    for (const auto& in : def.inputs)
+        if (in.id == itemId)
+            return {in.name, in.name + QStringLiteral("_connected")};
+    for (const auto& p : def.params)
+        if (p.id == itemId)
+            return p.type == PropType::String ? QStringList()
+                                              : QStringList{QStringLiteral("prop_") + p.name};
+    for (const auto& o : def.outputs)
+        if (o.id == itemId)
+            return {QStringLiteral("out_") + o.name};
+    return {};
+}
+
+QList<ApiEntry> apiReference()
+{
+    static const QList<ApiEntry> entries = []() {
+        // One line each; the signatures come from the code itself.
+        const QHash<QString, QString> docs = {
+            {"process", "Your entry point: return the output color for this uv."},
+            {"randomFloat", "A random number from the node's seed and an index you pick, "
+                            "the same for every pixel; with start and end, in that range."},
+            {"randomVec2", "Same as randomFloat(index) (kept for older nodes)."},
+            {"hash12", "A pseudo-random float in 0-1 from a vec2 (per pixel, unlike randomFloat)."},
+            {"hash22", "A pseudo-random vec2 in 0-1 from a vec2."},
+            {"randomInt", "A random integer in [start, end) from the seed and an index."},
+            {"randomBool", "A random true or false from the seed and an index."},
+            {"sampleGradient", "A gradient parameter's color at t (0-1)."},
+            {"evalCurve", "A curve parameter's value at x (0-1)."},
+            {"_textureSize", "The texture's size in pixels; 1.0 / _textureSize is one texel."},
+            {"_seed", "The random seed (the texture's plus the node's)."},
+        };
+        const QString source = RenderResourceCache::fragmentPreamble() +
+                               RenderResourceCache::randomLib() +
+                               RenderResourceCache::gradientLib() +
+                               RenderResourceCache::curveLib();
+        QList<ApiEntry> list;
+        QSet<QString> seen;
+        static const QRegularExpression function(QStringLiteral(
+            "\\b(void|float|int|bool|vec[234]|ivec[234]|mat[234])\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)"));
+        for (auto it = function.globalMatch(source); it.hasNext();) {
+            const auto m = it.next();
+            const QString name = m.captured(2);
+            QString params = m.captured(3).simplified();
+            // Internal helpers, and the array form of sampleGradient that
+            // the Gradient overload calls.
+            if (name.startsWith(QLatin1Char('_')) || name == QLatin1String("main") ||
+                name == QLatin1String("initRandom") || params.contains(QLatin1Char('[')))
+                continue;
+            const QString signature = m.captured(1) + QLatin1Char(' ') + name +
+                                      QLatin1Char('(') + params + QLatin1Char(')');
+            if (seen.contains(signature))
+                continue;
+            seen.insert(signature);
+            list.append({name, signature, docs.value(name), false});
+        }
+        static const QRegularExpression uniform(
+            QStringLiteral("uniform\\s+(\\w+)\\s+(_\\w+)\\s*;"));
+        for (auto it = uniform.globalMatch(source); it.hasNext();) {
+            const auto m = it.next();
+            list.append({m.captured(2), m.captured(1) + QLatin1Char(' ') + m.captured(2),
+                         docs.value(m.captured(2)), true});
+        }
+        return list;
+    }();
+    return entries;
+}
+
+// Edits (insert, delete, change, or swap two neighbours) from a to b.
+static int editDistance(const QString& a, const QString& b)
+{
+    const int n = int(a.size()), m = int(b.size());
+    QVector<QVector<int>> d(n + 1, QVector<int>(m + 1));
+    for (int i = 0; i <= n; ++i)
+        d[i][0] = i;
+    for (int j = 0; j <= m; ++j)
+        d[0][j] = j;
+    for (int i = 1; i <= n; ++i)
+        for (int j = 1; j <= m; ++j) {
+            d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1,
+                                d[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
+                d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 1);
+        }
+    return d[n][m];
+}
+
+QString suggestName(const ShaderDefinition& def, const QString& word)
+{
+    QStringList candidates;
+    for (const auto& in : def.inputs)
+        candidates << in.name << in.name + QStringLiteral("_connected");
+    for (const auto& p : def.params)
+        if (p.type != PropType::String)
+            candidates << QStringLiteral("prop_") + p.name;
+    for (const auto& e : apiReference())
+        candidates << e.name;
+    QString best;
+    int bestDistance = std::max(1, int(word.size()) / 3) + 1;
+    for (const auto& c : std::as_const(candidates)) {
+        if (c == word)
+            continue;
+        const int d = editDistance(word.toLower(), c.toLower());
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = c;
+        }
+    }
+    return best;
 }
 
 QString renameIdentifier(const QString& code, const QString& from, const QString& to)

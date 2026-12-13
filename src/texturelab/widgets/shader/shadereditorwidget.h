@@ -66,6 +66,8 @@ protected:
 
 private:
     void refreshHeader();
+    // The "?" popup: the API shader code can use (spec §B5 "Help").
+    void showApiHelp(QWidget* anchor);
     void refreshDeclarations();
     void fitProblems(bool expanded);
     void fitInterfacePane();

@@ -1,5 +1,6 @@
 #include "glslhighlighter.h"
 
+#include "shadertexture.h"
 #include "thememanager.h"
 #include "tokens.h"
 
@@ -26,8 +27,10 @@ GlslHighlighter::GlslHighlighter(QTextDocument* document) : QSyntaxHighlighter(d
                      "transpose determinant inverse lessThan lessThanEqual greaterThan "
                      "greaterThanEqual equal notEqual any all not texture textureLod "
                      "textureSize texelFetch dFdx dFdy fwidth isnan isinf");
-    api = words("randomFloat randomVec2 randomVec3 sampleGradient evalCurve _seed "
-                "_textureSize process uv");
+    // The TextureLab API, as the preamble defines it.
+    api = words("uv");
+    for (const auto& e : shadersource::apiReference())
+        api.insert(e.name);
     applyTheme();
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this]() {
         applyTheme();

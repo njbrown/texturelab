@@ -131,6 +131,9 @@ private slots:
     void deletingShaderLeavesNodesMissing();
     void everySinglePassNodeConverts();
     void everyTemplateCompilesEverywhere();
+    void apiReferenceComesFromThePreamble();
+    void typosGetASuggestion();
+    void usagesSkipComments();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -659,6 +662,56 @@ void TestShaderTexture::everyTemplateCompilesEverywhere()
     }
     QCOMPARE(ids.size(), list.size());
     QCOMPARE(shadersource::shaderTemplate("nope").id, QStringLiteral("filter"));
+}
+
+void TestShaderTexture::apiReferenceComesFromThePreamble()
+{
+    const auto api = shadersource::apiReference();
+    QStringList signatures;
+    for (const auto& e : api) {
+        signatures << e.signature;
+        // Every entry is documented, so a new library function gets a line.
+        QVERIFY2(!e.doc.isEmpty(), qPrintable(e.signature));
+    }
+    QVERIFY(signatures.contains("float randomFloat(int index)"));
+    QVERIFY(signatures.contains("float randomFloat(int index, float start, float end)"));
+    QVERIFY(signatures.contains("vec3 sampleGradient(Gradient gradient, float t)"));
+    QVERIFY(signatures.contains("float evalCurve(Curve c, float x)"));
+    QVERIFY(signatures.contains("vec2 _textureSize"));
+    QVERIFY(signatures.contains("float _seed"));
+    QVERIFY(signatures.contains("vec4 process(vec2 uv)"));
+    for (const auto& sig : signatures)
+        QVERIFY2(!sig.contains("_rand(") && !sig.contains("initRandom") && !sig.contains("["),
+                 qPrintable(sig));
+}
+
+void TestShaderTexture::typosGetASuggestion()
+{
+    const auto def = shadersource::filterTemplateDefinition();
+    QCOMPARE(shadersource::suggestName(def, "prop_scal"), QStringLiteral("prop_scale"));
+    QCOMPARE(shadersource::suggestName(def, "imgae"), QStringLiteral("image"));
+    QCOMPARE(shadersource::suggestName(def, "randomFlaot"), QStringLiteral("randomFloat"));
+    QVERIFY(shadersource::suggestName(def, "completelyDifferent").isEmpty());
+
+    const auto problems = shadersource::validate(
+        def, "vec4 process(vec2 uv)\n{\n    return prop_tint * prop_scal;\n}\n");
+    QVERIFY(!problems.isEmpty());
+    QVERIFY2(problems.first().message.endsWith("did you mean prop_scale?"),
+             qPrintable(problems.first().message));
+}
+
+void TestShaderTexture::usagesSkipComments()
+{
+    const QString code = "// prop_scale here is a comment\n"
+                         "float a = prop_scale; /* prop_scale */ float b = prop_scale2 + prop_scale;\n";
+    const auto found = shadersource::findIdentifier(code, "prop_scale");
+    QCOMPARE(found.size(), 2);
+    for (const auto& [start, length] : found)
+        QCOMPARE(code.mid(start, length), QStringLiteral("prop_scale"));
+    const auto def = shadersource::filterTemplateDefinition();
+    QCOMPARE(shadersource::codeNamesFor(def, "i_image"),
+             QStringList({"image", "image_connected"}));
+    QCOMPARE(shadersource::codeNamesFor(def, "p_scale"), QStringList({"prop_scale"}));
 }
 
 QTEST_MAIN(TestShaderTexture)

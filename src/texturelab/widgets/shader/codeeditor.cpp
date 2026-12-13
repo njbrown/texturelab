@@ -3,7 +3,11 @@
 #include "thememanager.h"
 #include "tokens.h"
 
+#include <QAbstractItemView>
+#include <QCompleter>
 #include <QHelpEvent>
+#include <QScrollBar>
+#include <QStandardItemModel>
 #include <QPainter>
 #include <QTextBlock>
 #include <QToolTip>
@@ -51,9 +55,85 @@ CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent)
     });
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
             &CodeEditor::applyTheme);
+    completionModel = new QStandardItemModel(this);
+    completer = new QCompleter(completionModel, this);
+    completer->setWidget(this);
+    completer->setCompletionMode(QCompleter::PopupCompletion);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+    completer->setCompletionRole(Qt::UserRole);
+    completer->setMaxVisibleItems(10);
+    connect(completer, qOverload<const QString&>(&QCompleter::activated), this,
+            &CodeEditor::insertCompletion);
+
     applyTheme();
     updateGutterWidth();
     updateSelections();
+}
+
+void CodeEditor::setCompletions(const QList<Completion>& completions)
+{
+    QList<Completion> sorted = completions;
+    std::sort(sorted.begin(), sorted.end(), [](const Completion& a, const Completion& b) {
+        return a.word.compare(b.word, Qt::CaseInsensitive) < 0;
+    });
+    completionModel->clear();
+    QSet<QString> seen;
+    for (const auto& c : std::as_const(sorted)) {
+        // One row per word: the first detail wins (overloads share a name).
+        if (seen.contains(c.word))
+            continue;
+        seen.insert(c.word);
+        auto* item = new QStandardItem(c.detail.isEmpty() ? c.word
+                                                          : c.word + QStringLiteral("    ") + c.detail);
+        item->setData(c.word, Qt::UserRole);
+        item->setToolTip(c.detail);
+        completionModel->appendRow(item);
+    }
+}
+
+QString CodeEditor::wordBeforeCursor() const
+{
+    QTextCursor c = textCursor();
+    const QString line = c.block().text().left(c.positionInBlock());
+    int start = int(line.size());
+    while (start > 0 && (line[start - 1].isLetterOrNumber() || line[start - 1] == QLatin1Char('_')))
+        --start;
+    return line.mid(start);
+}
+
+void CodeEditor::insertCompletion(const QString& word)
+{
+    QTextCursor c = textCursor();
+    const QString prefix = wordBeforeCursor();
+    c.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, int(prefix.size()));
+    c.insertText(word);
+    setTextCursor(c);
+}
+
+void CodeEditor::updateCompletion(bool force)
+{
+    const QString prefix = wordBeforeCursor();
+    const bool startsWithDigit = !prefix.isEmpty() && prefix[0].isDigit();
+    if (startsWithDigit || (!force && prefix.size() < 2)) {
+        completer->popup()->hide();
+        return;
+    }
+    if (prefix != completer->completionPrefix()) {
+        completer->setCompletionPrefix(prefix);
+        completer->popup()->setCurrentIndex(completer->completionModel()->index(0, 0));
+    }
+    // Nothing to offer, or only the word already typed.
+    const int count = completer->completionCount();
+    if (count == 0 ||
+        (count == 1 && !force && completer->currentCompletion() == prefix)) {
+        completer->popup()->hide();
+        return;
+    }
+    QRect r = cursorRect();
+    r.translate(viewportMargins().left(), 0);
+    r.setWidth(std::max(320, completer->popup()->sizeHintForColumn(0) +
+                                 completer->popup()->verticalScrollBar()->sizeHint().width() + 16));
+    completer->complete(r);
 }
 
 void CodeEditor::applyTheme()
@@ -62,6 +142,8 @@ void CodeEditor::applyTheme()
     mono.setStyleHint(QFont::Monospace);
     mono.setFixedPitch(true);
     setFont(mono);
+    if (completer)
+        completer->popup()->setFont(mono);
     setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * kIndent);
     QPalette p = palette();
     p.setColor(QPalette::Base, themeColor(Tokens::EditorBg));
@@ -292,7 +374,9 @@ bool CodeEditor::event(QEvent* e)
             ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
              (key->modifiers() & Qt::ControlModifier)) ||
             (key->key() == Qt::Key_Slash && (key->modifiers() & Qt::ControlModifier)) ||
-            key == QKeySequence::Find) {
+            key == QKeySequence::Find ||
+            (key->key() == Qt::Key_Space && (key->modifiers() & Qt::ControlModifier)) ||
+            (key->key() == Qt::Key_Escape && completer->popup()->isVisible())) {
             e->accept();
             return true;
         }
@@ -397,6 +481,25 @@ void CodeEditor::toggleComment()
 void CodeEditor::keyPressEvent(QKeyEvent* e)
 {
     const bool ctrl = e->modifiers() & Qt::ControlModifier;
+    // While the completion popup is open the completer takes Enter, Tab and
+    // Esc (it inserts through insertCompletion()).
+    if (completer->popup()->isVisible()) {
+        switch (e->key()) {
+        case Qt::Key_Enter:
+        case Qt::Key_Return:
+        case Qt::Key_Tab:
+        case Qt::Key_Escape:
+        case Qt::Key_Backtab:
+            e->ignore();
+            return;
+        default:
+            break;
+        }
+    }
+    if (e->key() == Qt::Key_Space && ctrl) {
+        updateCompletion(true);
+        return;
+    }
     if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && ctrl) {
         emit compileRequested();
         return;
@@ -447,4 +550,15 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
         }
     }
     QPlainTextEdit::keyPressEvent(e);
+
+    // Typing a word offers completions; anything else closes them.
+    const QString typed = e->text();
+    const bool wordChar = !typed.isEmpty() &&
+                          (typed[0].isLetterOrNumber() || typed[0] == QLatin1Char('_'));
+    if (wordChar && !ctrl)
+        updateCompletion(false);
+    else if (e->key() == Qt::Key_Backspace && completer->popup()->isVisible())
+        updateCompletion(false);
+    else if (!typed.isEmpty() || e->key() == Qt::Key_Left || e->key() == Qt::Key_Right)
+        completer->popup()->hide();
 }

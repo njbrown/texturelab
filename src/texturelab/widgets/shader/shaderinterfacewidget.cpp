@@ -106,7 +106,12 @@ ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
     connect(tree, &QTreeWidget::currentItemChanged, this, [this]() {
         if (!applying)
             rebuildForm();
+        emit itemSelected(selectedId());
     });
+    // Clicking the selected item again shows its uses again (typing since
+    // cleared them).
+    connect(tree, &QTreeWidget::itemClicked, this,
+            [this]() { emit itemSelected(selectedId()); });
 
     form = new QWidget(this);
     formLayout = new QFormLayout(form);

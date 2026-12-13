@@ -177,6 +177,28 @@ QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine);
 // identifiers only; comments are left as they are.
 QString renameIdentifier(const QString& code, const QString& from, const QString& to);
 
+// Where the identifier `name` is used in `code`: {start, length} of every
+// whole-identifier occurrence outside comments.
+QList<QPair<int, int>> findIdentifier(const QString& code, const QString& name);
+
+// The names code uses for an interface item: an input's `name` and
+// `name_connected`, a parameter's `prop_name`, an output's `out_name`.
+QStringList codeNamesFor(const ShaderDefinition& def, const QString& itemId);
+
+// What shader code can call or read besides GLSL itself (spec §B5 "Help"),
+// read from the generated preamble and libraries so it can't drift from
+// them: randomFloat, sampleGradient, evalCurve, _textureSize, _seed, …
+struct ApiEntry {
+    QString name;      // "randomFloat"
+    QString signature; // "float randomFloat(int index, float start, float end)"
+    QString doc;       // one line, may be empty
+    bool isVariable = false;
+};
+QList<ApiEntry> apiReference();
+
+// The declared or API name closest to `word` (a likely typo), or empty.
+QString suggestName(const ShaderDefinition& def, const QString& word);
+
 // `code` following a rename in the interface of `before` to `after`: every
 // input, parameter and output whose name changed is renamed where the code
 // uses it (`name`, `name_connected`, `prop_name`, `out_name`).

@@ -14,6 +14,9 @@
 
 #include <QPlainTextEdit>
 
+class QCompleter;
+class QStandardItemModel;
+
 class CodeEditor : public QPlainTextEdit {
     Q_OBJECT
 
@@ -28,6 +31,14 @@ public:
     // interface item is used, and the find bar's matches. Replaced each call.
     void setUsageRanges(const QList<QPair<int, int>>& ranges);
     void setFindRanges(const QList<QPair<int, int>>& ranges);
+
+    // What the completion popup offers (Ctrl+Space, or after two letters of
+    // a word): the word, and a detail shown beside it (a signature, a type).
+    struct Completion {
+        QString word;
+        QString detail;
+    };
+    void setCompletions(const QList<Completion>& completions);
 
     int gutterWidth() const;
     void paintGutter(QPaintEvent* event);
@@ -59,8 +70,14 @@ private:
     // when there is none.
     int bracketAtCursor() const;
     int matchingBracket() const;
+    // The identifier part left of the cursor.
+    QString wordBeforeCursor() const;
+    void insertCompletion(const QString& word);
+    void updateCompletion(bool force);
 
     QWidget* gutter;
     QMap<int, ShaderProblem> lineProblems; // worst problem per line
     QList<QPair<int, int>> usageRanges, findRanges;
+    QCompleter* completer = nullptr;
+    QStandardItemModel* completionModel;
 };

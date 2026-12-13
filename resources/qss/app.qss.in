@@ -618,3 +618,15 @@ QPushButton[size="small"] {
 }
 #ShaderFindBar QLineEdit[noMatch="true"] { border: 1px solid {{diag.error}}; }
 #ShaderFindCount { color: {{text.secondary}}; }
+
+/* Shader API help popup */
+#ShaderApiHelp {
+    background: {{bg.panel}};
+    border: 1px solid {{border.subtle}};
+}
+#ShaderApiHelpText {
+    background: {{bg.panel}};
+    color: {{text.primary}};
+    border: none;
+    padding: 8px;
+}
