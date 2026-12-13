@@ -4,9 +4,10 @@
 // A document holds a list of them, saved as <id>.scene.json in a .tlab; the
 // 3D view renders the active one in every layout.
 //
-// This is the C-1 subset: one object, directional and point lights (no
-// shadows yet), an environment with a background mode, an orbit camera and
-// post settings. Keys this version doesn't know are kept and written back.
+// One object, an optional shadow-catcher floor, directional, spot and point
+// lights with shadows (C-2), an environment with a background mode, an orbit
+// camera and post settings. Keys this version doesn't know are kept and
+// written back.
 
 #include "viewsettings.h"
 
@@ -18,8 +19,22 @@
 #include <QString>
 #include <QVector3D>
 
+// A light's shadow map settings (spec §C3 "shadow").
+struct SceneShadow {
+    bool enabled = false;
+    int resolution = 2048; // 256..2048, the WebGL2 baseline
+    float softness = 1.5f; // filter radius in texels
+    float bias = 0.0005f;
+
+    bool operator==(const SceneShadow& o) const
+    {
+        return enabled == o.enabled && resolution == o.resolution && softness == o.softness &&
+               bias == o.bias;
+    }
+};
+
 struct SceneLight {
-    enum class Type { Directional, Point };
+    enum class Type { Directional, Point, Spot };
 
     QString id;
     QString name;
@@ -29,10 +44,20 @@ struct SceneLight {
     float intensity = 1.0f;
     // Directional: the way the light travels (from the light into the scene).
     QVector3D direction = {0, -1, 0};
-    // Point.
+    // Point and spot.
     QVector3D position = {0, 2, 0};
     float range = 0.0f; // 0: unlimited
+    // Spot: what it points at, and its cone in degrees from the axis.
+    QVector3D target = {0, 0, 0};
+    float innerAngle = 20.0f;
+    float outerAngle = 35.0f;
+    // Point lights cast none yet (cube maps are C-4).
+    SceneShadow shadow;
     bool visible = true;
+
+    // The way a directional or spot light travels.
+    QVector3D aimDirection() const;
+    bool castsShadow() const { return shadow.enabled && type != Type::Point; }
 
     QJsonObject extra; // keys this version doesn't know
 
@@ -80,6 +105,31 @@ struct BuiltinMesh {
     QString displayName;
     // What Viewer3D::setModel() takes.
     QString modelType;
+    // Its lowest point, and whether displacement pushes that lower (the
+    // normal there points down), for snapping a floor under it.
+    float bottom = -2.0f;
+    bool displacedDown = true;
+};
+
+// A shadow catcher (spec §C3): an invisible plane that only shows the
+// shadows falling on it. Saved as an "objects" entry with
+// material.shadowCatcher.
+struct SceneFloor {
+    QString id = QStringLiteral("floor");
+    QString name = QStringLiteral("Floor");
+    // Snap: stays just under the object's bounds, whatever its mesh and
+    // height scale. Off: at `height`.
+    bool snapToObject = true;
+    float height = -2.0f;
+    float size = 12.0f;
+    // How dark a full shadow is.
+    float opacity = 1.0f;
+    bool visible = true;
+    QJsonObject extra;
+
+    QJsonObject toJson() const;
+    static SceneFloor fromJson(const QJsonObject& json);
+    static bool isFloor(const QJsonObject& object);
 };
 
 struct PresentationScene {
@@ -99,10 +149,21 @@ struct PresentationScene {
     float heightScale = 0.1f;
     bool objectVisible = true;
     QJsonObject objectExtra;
-    // Objects after the first, kept as read (multiple objects are C-3).
+    // Objects after the first and the floor, kept as read (multiple objects
+    // are C-3).
     QJsonArray moreObjects;
 
+    // The shadow catcher, if the scene has one.
+    bool hasFloor = false;
+    SceneFloor floor;
+    // Where the floor is: snapped under the object, or as set.
+    float floorHeight() const;
+
     QList<SceneLight> lights;
+    // Spec §C3 limits.
+    static constexpr int MaxLights = 8;
+    static constexpr int MaxShadowCasters = 4;
+    int shadowCasterCount() const;
 
     // --- environment, background and post --------------------------------
     QString environment = QStringLiteral("builtin:studio_kontrast_03");

@@ -90,6 +90,31 @@ class Viewer3D : public QOpenGLWidget {
     bool meshVisible = true;
     // Lights set before the renderer exists (first paint).
     QList<ViewLight> pendingLights;
+    // The shadow catcher floor, and its 1 x 1 plane (built on first use).
+    ViewFloor floor;
+    Mesh* floorMesh = nullptr;
+    // The shadow maps are cached: only the lights, the mesh, its height map
+    // or the floor change them, not the camera (spec §C4).
+    bool shadowsDirty = true;
+    int shadowRenders = 0;
+
+    // Light helpers and the move gizmo (spec §C5.3), drawn over the view on
+    // screen only: captures never show them.
+    bool helpersVisible = true;
+    int selectedLight = -1;
+    QOpenGLShaderProgram* lineProgram = nullptr;
+    QOpenGLBuffer* lineBuffer = nullptr;
+    QOpenGLVertexArrayObject* lineVao = nullptr;
+    // The view's matrices as last drawn, for hit tests.
+    QMatrix4x4 shownViewProj;
+    // Mouse: a click is a press and release without dragging.
+    QPoint pressPos;
+    bool pressMoved = false;
+    bool altPress = false;
+    // The gizmo axis being dragged (0 x, 1 y, 2 z), -1 for none.
+    int gizmoAxis = -1;
+    QVector3D gizmoStart;
+    QVector3D gizmoPosition;
     QString currentModelType = QStringLiteral("sphere");
     QString loadedEnvPath;
 
@@ -121,6 +146,15 @@ protected:
     void renderScene(Targets& targets, const QMatrix4x4& proj);
 
     void assignMap(GLuint& slot, GLuint texId);
+    void drawOverlay(const QSize& deviceSize);
+    // A world point in widget (logical) pixels; false behind the camera.
+    bool project(const QVector3D& world, QPointF& out) const;
+    // Where a light's helper is grabbed: the light, or for a directional
+    // light its sun, outside the object.
+    QVector3D helperAnchor(const ViewLight& light) const;
+    float gizmoLength() const;
+    // The gizmo axis under a widget point, -1 for none.
+    int gizmoAxisAt(const QPoint& pos) const;
     QOpenGLTexture* loadTexture(const QString& path);
     GLuint loadTextureId(const QString& path);
     // void renderMesh(Mesh* mesh);
@@ -176,6 +210,26 @@ public:
     void frameModel();
 
     void setLights(const QList<ViewLight>& lights);
+    void setFloor(const ViewFloor& floor);
+
+    // The light whose helper is highlighted and gets the move gizmo (point
+    // and spot lights), by index in setLights(); -1 for none.
+    void setSelectedLight(int index);
+    int selectedLightIndex() const { return selectedLight; }
+    void setHelpersVisible(bool visible);
+    // The light helper under a widget point, -1 for none.
+    int lightAt(const QPoint& pos) const;
+    // What's under a widget point: 1 the mesh, 2 the floor, 0 nothing.
+    struct Pick {
+        int object = 0;
+        QVector3D position;
+        QVector3D normal;
+    };
+    Pick pickAt(const QPoint& pos);
+    QVector3D cameraPosition() const { return camPos; }
+    const ViewFloor& floorSettings() const { return floor; }
+    // How many times the shadow maps were rendered, for tests of caching.
+    int shadowRenderCount() const { return shadowRenders; }
     void setModelVisible(bool visible);
     // rotation is a yaw in degrees about the up axis, used to turn the lit
     // side of the HDRI towards the camera.
@@ -187,6 +241,15 @@ public:
     void setDefaultEnvironment(const QString path, float rotation = 0.0f);
 
 signals:
+    // A click on a light's helper.
+    void lightClicked(int index);
+    // A click on the mesh (1), the floor (2) or empty space (0).
+    void objectClicked(int object);
+    // Alt+click (or Shift+click) on a surface: aim the selected light
+    // there. With Ctrl as well (above): move it just above the surface.
+    void placeLightRequested(const QVector3D& point, const QVector3D& normal, bool above);
+    // The move gizmo dragged a light; finished on release.
+    void lightMoved(int index, const QVector3D& position, bool finished);
     // The user orbited, panned, zoomed or framed.
     void cameraChanged();
     // The user turned the environment (Ctrl/Shift + right drag); degrees.

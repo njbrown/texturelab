@@ -1127,6 +1127,8 @@ void MainWindow::setupDocks()
                     return;
                 propWidget->setSceneItem(document, document->activeScene, kind, id,
                                          documentStack);
+                selectedLightId = kind == SceneItemKind::Light ? id : QString();
+                view3DWidget->viewer->setSelectedLight(viewLightIds.indexOf(selectedLightId));
                 propertiesDock->setAsCurrentTab();
                 undoGroup->setActiveStack(documentStack);
             });
@@ -1162,6 +1164,27 @@ void MainWindow::setupDocks()
         camera.target = c.target;
     });
     // Turning the environment is an edit (one step per drag).
+    // Picking and light placement in the viewport (spec §C5.3).
+    connect(viewer, &Viewer3D::lightClicked, this, [this](int index) {
+        if (index >= 0 && index < viewLightIds.size())
+            scenePanel->select(SceneItemKind::Light, viewLightIds[index]);
+    });
+    connect(viewer, &Viewer3D::objectClicked, this, [this](int object) {
+        if (object == 1)
+            scenePanel->select(SceneItemKind::Object);
+        else if (object == 2)
+            scenePanel->select(SceneItemKind::Floor);
+    });
+    connect(viewer, &Viewer3D::lightMoved, this,
+            [this](int index, const QVector3D& position, bool) {
+                if (index < 0 || index >= viewLightIds.size())
+                    return;
+                const QString id = viewLightIds[index];
+                editSceneLight(id, "Move Light", "light.move." + id,
+                               [&](SceneLight& l) { l.position = position; });
+            });
+    connect(viewer, &Viewer3D::placeLightRequested, this, &MainWindow::placeSelectedLight);
+
     connect(viewer, &Viewer3D::environmentRotated, this, [this](float rotation) {
         if (!document || !document->activeScene)
             return;
@@ -2461,20 +2484,45 @@ void MainWindow::applySceneToViewer()
     viewer->setHeightScale(scene.heightScale);
 
     QList<ViewLight> lights;
+    viewLightIds.clear();
     for (const auto& l : scene.lights) {
         if (!l.visible)
             continue;
+        viewLightIds << l.id;
         ViewLight v;
-        v.type = l.type == SceneLight::Type::Point ? ViewLight::Type::Point
-                                                   : ViewLight::Type::Directional;
-        v.direction = l.direction;
+        switch (l.type) {
+        case SceneLight::Type::Point:
+            v.type = ViewLight::Type::Point;
+            break;
+        case SceneLight::Type::Spot:
+            v.type = ViewLight::Type::Spot;
+            break;
+        default:
+            v.type = ViewLight::Type::Directional;
+            break;
+        }
+        v.direction = l.aimDirection();
         v.position = l.position;
         v.color = l.color;
         v.intensity = l.intensity;
         v.range = l.range;
+        v.innerAngle = l.innerAngle;
+        v.outerAngle = l.outerAngle;
+        v.shadow.enabled = l.castsShadow();
+        v.shadow.resolution = l.shadow.resolution;
+        v.shadow.softness = l.shadow.softness;
+        v.shadow.bias = l.shadow.bias;
         lights.append(v);
     }
     viewer->setLights(lights);
+    viewer->setSelectedLight(viewLightIds.indexOf(selectedLightId));
+
+    ViewFloor floor;
+    floor.enabled = scene.hasFloor && scene.floor.visible;
+    floor.height = scene.floorHeight();
+    floor.size = scene.floor.size;
+    floor.opacity = scene.floor.opacity;
+    viewer->setFloor(floor);
 
     // Set quietly: the camera signal is for the user moving it.
     {
@@ -2486,6 +2534,65 @@ void MainWindow::applySceneToViewer()
     if (boundSceneTexture != sceneTexture())
         passTextureChannelsToViewer3D();
     view3DWidget->reRender();
+}
+
+void MainWindow::editSceneLight(const QString& id, const QString& text,
+                                const QString& mergeKey,
+                                const std::function<void(SceneLight&)>& change)
+{
+    if (!document || !document->activeScene)
+        return;
+    const auto scene = document->activeScene;
+    PresentationScene after = *scene;
+    for (auto& l : after.lights)
+        if (l.id == id)
+            change(l);
+    if (after == *scene)
+        return;
+    documentStack->push(new SceneEditCommand(document, scene, *scene, after, text,
+                                             mergeKey.isEmpty() ? QString()
+                                                                : scene->id + mergeKey));
+}
+
+void MainWindow::placeSelectedLight(const QVector3D& point, const QVector3D& normal, bool above)
+{
+    if (!document || !document->activeScene || selectedLightId.isEmpty()) {
+        statusBar()->showMessage("Select a light first, then Shift+click (or Alt+click) where it should go.", 4000);
+        return;
+    }
+    const QVector3D eye = view3DWidget->viewer->cameraPosition();
+    editSceneLight(selectedLightId, above ? "Place Light" : "Aim Light", QString(),
+                   [&](SceneLight& l) {
+                       if (above && l.type != SceneLight::Type::Directional) {
+                           // Just above the surface, a little off it.
+                           const float lift = l.type == SceneLight::Type::Point ? 1.0f : 3.0f;
+                           l.position = point + normal * lift;
+                           if (l.type == SceneLight::Type::Spot)
+                               l.target = point;
+                           return;
+                       }
+                       switch (l.type) {
+                       case SceneLight::Type::Directional: {
+                           // Aimed so its highlight lands on the point, seen
+                           // from here: the view ray mirrored in the surface.
+                           const QVector3D view = (point - eye).normalized();
+                           const QVector3D reflected =
+                               view - 2.0f * QVector3D::dotProduct(view, normal) * normal;
+                           l.direction = -reflected.normalized();
+                           if (l.direction.y() > -0.05f) // never from below the horizon
+                               l.direction.setY(-0.05f);
+                           l.direction.normalize();
+                           break;
+                       }
+                       case SceneLight::Type::Spot:
+                           l.target = point;
+                           break;
+                       case SceneLight::Type::Point:
+                           // A point has no aim: Alt+click moves it above.
+                           l.position = point + normal * 1.0f;
+                           break;
+                       }
+                   });
 }
 
 void MainWindow::arrangeShaderLayout()

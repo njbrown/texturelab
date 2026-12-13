@@ -22,6 +22,7 @@
 #include <functions.glsl>
 #include <brdf.glsl>
 #include <punctual.glsl>
+#include <shadows.glsl>
 #include <ibl.glsl>
 #include <material_info.glsl>
 
@@ -261,7 +262,10 @@ void main()
         vec3 dielectric_fresnel = F_Schlick(materialInfo.f0_dielectric * materialInfo.specularWeight, materialInfo.f90_dielectric, abs(VdotH));
         vec3 metal_fresnel = F_Schlick(baseColor.rgb, vec3(1.0), abs(VdotH));
         
-        vec3 lightIntensity = getLighIntensity(light, pointToLight);
+        // Shadowed with the geometric normal: the normal map shouldn't move
+        // the shadow's edge.
+        float shadowFactor = getShadow(light.shadow, v_Position, normalInfo.ng, l);
+        vec3 lightIntensity = getLighIntensity(light, pointToLight) * shadowFactor;
         
         vec3 l_diffuse = lightIntensity * NdotL * BRDF_lambertian(baseColor.rgb);
         vec3 l_specular_dielectric = vec3(0.0);
@@ -302,7 +306,7 @@ void main()
 
         // Calculation of analytical light
         // https://github.com/KhronosGroup/glTF/tree/master/specification/2.0#acknowledgments AppendixB
-        vec3 intensity = getLighIntensity(light, pointToLight);
+        vec3 intensity = getLighIntensity(light, pointToLight) * shadowFactor;
 
 #ifdef MATERIAL_ANISOTROPY
         l_specular_metal = intensity * NdotL * BRDF_specularGGXAnisotropy(materialInfo.alphaRoughness, materialInfo.anisotropyStrength, n, v, l, h, materialInfo.anisotropicT, materialInfo.anisotropicB);

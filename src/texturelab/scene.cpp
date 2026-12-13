@@ -126,24 +126,55 @@ void SceneLight::setAngles(float azimuthDegrees, float elevationDegrees)
     direction = -from;
 }
 
+QVector3D SceneLight::aimDirection() const
+{
+    if (type == Type::Spot) {
+        const QVector3D d = target - position;
+        return d.lengthSquared() > 1e-8f ? d.normalized() : QVector3D(0, -1, 0);
+    }
+    return direction.lengthSquared() > 1e-8f ? direction.normalized() : QVector3D(0, -1, 0);
+}
+
+static const char* lightTypeName(SceneLight::Type type)
+{
+    switch (type) {
+    case SceneLight::Type::Point:
+        return "point";
+    case SceneLight::Type::Spot:
+        return "spot";
+    default:
+        return "directional";
+    }
+}
+
 QJsonObject SceneLight::toJson() const
 {
     QJsonObject o = extra;
     o.insert("id", id);
     o.insert("name", name);
-    o.insert("type", type == Type::Point ? "point" : "directional");
+    o.insert("type", lightTypeName(type));
     o.insert("color", vec3(color));
     o.insert("intensity", double(intensity));
+    for (const char* key : {"direction", "position", "range", "target", "innerAngle", "outerAngle"})
+        o.remove(key);
     if (type == Type::Directional) {
         o.insert("direction", vec3(direction));
-        o.remove("position");
-        o.remove("range");
     }
     else {
         o.insert("position", vec3(position));
         o.insert("range", double(range));
-        o.remove("direction");
     }
+    if (type == Type::Spot) {
+        o.insert("target", vec3(target));
+        o.insert("innerAngle", double(innerAngle));
+        o.insert("outerAngle", double(outerAngle));
+    }
+    QJsonObject shadowJson = o.value("shadow").toObject();
+    shadowJson.insert("enabled", shadow.enabled);
+    shadowJson.insert("resolution", shadow.resolution);
+    shadowJson.insert("softness", double(shadow.softness));
+    shadowJson.insert("bias", double(shadow.bias));
+    o.insert("shadow", shadowJson);
     o.insert("visible", visible);
     return o;
 }
@@ -154,20 +185,77 @@ SceneLight SceneLight::fromJson(const QJsonObject& json)
     l.extra = json;
     l.id = json.value("id").toString();
     l.name = json.value("name").toString(QStringLiteral("Light"));
-    l.type = json.value("type").toString() == QLatin1String("point") ? Type::Point
-                                                                     : Type::Directional;
+    const QString type = json.value("type").toString();
+    l.type = type == QLatin1String("point")  ? Type::Point
+             : type == QLatin1String("spot") ? Type::Spot
+                                             : Type::Directional;
     l.color = toVec3(json.value("color"), l.color);
     l.intensity = number(json, "intensity", l.intensity);
     l.direction = toVec3(json.value("direction"), l.direction);
     if (l.direction.isNull())
         l.direction = QVector3D(0, -1, 0);
     l.position = toVec3(json.value("position"), l.position);
-    l.range = number(json, "range", l.range);
+    l.range = qMax(0.0f, number(json, "range", l.range));
+    l.target = toVec3(json.value("target"), l.target);
+    l.outerAngle = qBound(1.0f, number(json, "outerAngle", l.outerAngle), 89.0f);
+    l.innerAngle = qBound(0.0f, number(json, "innerAngle", l.innerAngle), l.outerAngle);
+    const QJsonObject shadowJson = json.value("shadow").toObject();
+    l.shadow.enabled = shadowJson.value("enabled").toBool(false);
+    l.shadow.resolution =
+        qBound(256, shadowJson.value("resolution").toInt(l.shadow.resolution), 2048);
+    l.shadow.softness = qBound(0.0f, number(shadowJson, "softness", l.shadow.softness), 16.0f);
+    l.shadow.bias = qBound(0.0f, number(shadowJson, "bias", l.shadow.bias), 0.05f);
     l.visible = json.value("visible").toBool(true);
     return l;
 }
 
 bool SceneLight::operator==(const SceneLight& o) const { return toJson() == o.toJson(); }
+
+// --- floor ------------------------------------------------------------------
+
+bool SceneFloor::isFloor(const QJsonObject& object)
+{
+    return object.value("material").toObject().value("shadowCatcher").toBool(false);
+}
+
+QJsonObject SceneFloor::toJson() const
+{
+    QJsonObject o = extra;
+    o.insert("id", id);
+    o.insert("name", name);
+    o.insert("mesh", QStringLiteral("builtin:plane_xz"));
+    QJsonObject transform = o.value("transform").toObject();
+    transform.insert("t", QJsonArray{0.0, double(height), 0.0});
+    transform.insert("s", QJsonArray{double(size), 1.0, double(size)});
+    o.insert("transform", transform);
+    QJsonObject material = o.value("material").toObject();
+    material.insert("shadowCatcher", true);
+    material.insert("shadowOpacity", double(opacity));
+    o.insert("material", material);
+    o.insert("snapToObject", snapToObject);
+    o.insert("visible", visible);
+    return o;
+}
+
+SceneFloor SceneFloor::fromJson(const QJsonObject& json)
+{
+    SceneFloor f;
+    f.extra = json;
+    f.id = json.value("id").toString(f.id);
+    f.name = json.value("name").toString(f.name);
+    const QJsonObject transform = json.value("transform").toObject();
+    const QJsonArray t = transform.value("t").toArray();
+    if (t.size() == 3)
+        f.height = float(t[1].toDouble(f.height));
+    const QJsonArray scale = transform.value("s").toArray();
+    if (scale.size() == 3)
+        f.size = qBound(0.1f, float(qMax(scale[0].toDouble(), scale[2].toDouble())), 1000.0f);
+    f.opacity = qBound(0.0f, number(json.value("material").toObject(), "shadowOpacity", 1.0f),
+                       1.0f);
+    f.snapToObject = json.value("snapToObject").toBool(false);
+    f.visible = json.value("visible").toBool(true);
+    return f;
+}
 
 // --- camera -----------------------------------------------------------------
 
@@ -212,6 +300,12 @@ QJsonObject PresentationScene::toJson() const
     object.insert("material", material);
     object.insert("visible", objectVisible);
     QJsonArray objects{object};
+    if (hasFloor) {
+        SceneFloor written = floor;
+        // Saved where it's drawn, so other readers needn't snap.
+        written.height = floorHeight();
+        objects.append(written.toJson());
+    }
     for (const auto& more : moreObjects)
         objects.append(more);
     o.insert("objects", objects);
@@ -281,12 +375,21 @@ PresentationScene PresentationScene::fromJson(const QJsonObject& json)
         s.texture = material.value("texture").toString();
         s.heightScale = number(material, "heightScale", s.heightScale);
         s.objectVisible = object.value("visible").toBool(true);
-        for (int i = 1; i < objects.size(); ++i)
+        for (int i = 1; i < objects.size(); ++i) {
+            const QJsonObject more = objects[i].toObject();
+            // The first shadow catcher is the floor.
+            if (!s.hasFloor && SceneFloor::isFloor(more)) {
+                s.hasFloor = true;
+                s.floor = SceneFloor::fromJson(more);
+                continue;
+            }
             s.moreObjects.append(objects[i]);
+        }
     }
 
     for (const auto& l : json.value("lights").toArray())
-        s.lights.append(SceneLight::fromJson(l.toObject()));
+        if (s.lights.size() < MaxLights)
+            s.lights.append(SceneLight::fromJson(l.toObject()));
 
     const QJsonObject env = json.value("environment").toObject();
     s.environment = env.value("source").toString(s.environment);
@@ -328,6 +431,25 @@ bool PresentationScene::operator==(const PresentationScene& o) const
     return id == o.id && implicit == o.implicit && toJson() == o.toJson();
 }
 
+float PresentationScene::floorHeight() const
+{
+    if (!floor.snapToObject)
+        return floor.height;
+    const BuiltinMesh* m = findMesh(mesh);
+    const float bottom = m ? m->bottom : -2.0f;
+    const bool down = m ? m->displacedDown : true;
+    // A hair under the bounds, so it doesn't fight a flat bottom for depth.
+    return bottom - (down ? qMax(0.0f, heightScale) : 0.0f) - 0.005f;
+}
+
+int PresentationScene::shadowCasterCount() const
+{
+    int count = 0;
+    for (const auto& l : lights)
+        count += l.visible && l.castsShadow();
+    return count;
+}
+
 PresentationScene PresentationScene::preview()
 {
     PresentationScene s;
@@ -354,6 +476,9 @@ PresentationScene PresentationScene::defaultStudio()
     key.color = QVector3D(1.0f, 0.95f, 0.88f);
     key.intensity = 2.2f;
     key.setAngles(-40.0f, 40.0f);
+    // A soft key shadow onto the floor (spec §C7).
+    key.shadow.enabled = true;
+    key.shadow.softness = 2.5f;
 
     SceneLight fill;
     fill.id = QStringLiteral("l2");
@@ -369,6 +494,10 @@ PresentationScene PresentationScene::defaultStudio()
     rim.setAngles(160.0f, 30.0f);
 
     s.lights = {key, fill, rim};
+
+    s.hasFloor = true;
+    s.floor.snapToObject = true;
+    s.floor.opacity = 0.85f;
     return s;
 }
 
@@ -407,13 +536,14 @@ const BuiltinEnvironment* PresentationScene::findEnvironment(const QString& id)
 const QList<BuiltinMesh>& PresentationScene::builtinMeshes()
 {
     static const QList<BuiltinMesh> list = {
-        {"builtin:sphere", "Sphere", "sphere"},
-        {"builtin:cube", "Cube", "cube"},
-        {"builtin:cylinder", "Cylinder", "cylinder"},
-        {"builtin:cubesphere", "CubeSphere", "cubesphere"},
-        {"builtin:plane_xy", "Plane (XY)", "plane_xy"},
-        {"builtin:plane_yz", "Plane (YZ)", "plane_yz"},
-        {"builtin:plane_xz", "Plane (XZ)", "plane_xz"}};
+        {"builtin:sphere", "Sphere", "sphere", -2.0f, true},
+        {"builtin:cube", "Cube", "cube", -1.0f, true},
+        {"builtin:cylinder", "Cylinder", "cylinder", -1.0f, true},
+        {"builtin:cubesphere", "CubeSphere", "cubesphere", -2.0f, true},
+        {"builtin:plane_xy", "Plane (XY)", "plane_xy", -2.0f, false},
+        {"builtin:plane_yz", "Plane (YZ)", "plane_yz", -2.0f, false},
+        // Displacement lifts it; the floor sits just under the flat plane.
+        {"builtin:plane_xz", "Plane (XZ)", "plane_xz", -0.015f, false}};
     return list;
 }
 

@@ -107,6 +107,10 @@ protected:
     TextureProjectPtr sceneTexture() const;
     // Pushes the active scene into the 3D view.
     void applySceneToViewer();
+    // Viewport light editing (spec §C5.3).
+    void editSceneLight(const QString& id, const QString& text, const QString& mergeKey,
+                        const std::function<void(SceneLight&)>& change);
+    void placeSelectedLight(const QVector3D& point, const QVector3D& normal, bool above);
     // The Presentation layout's default arrangement (spec §C5.1).
     void arrangePresentationLayout();
     // The Shader layout's default arrangement (spec §B4.2): the Shader
@@ -224,6 +228,10 @@ private:
     void onGraphicsReset(const QString& nodeId);
     // The texture whose channels the 3D view has bound.
     TextureProjectPtr boundSceneTexture;
+    // The scene light behind each light the 3D view has (hidden ones are
+    // left out), and the one selected in the Scene panel.
+    QStringList viewLightIds;
+    QString selectedLightId;
     // After the saved layout was put back at startup.
     bool layoutsRestored = false;
 

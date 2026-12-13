@@ -99,6 +99,7 @@ private slots:
     void sceneEditsUndoAndMerge();
     void addAndRemoveScenes();
     void cameraAndLightAnglesRoundTrip();
+    void lightsShadowsAndFloorRoundTrip();
 };
 
 void TestDocument::wrapGivesOneTexture()
@@ -514,7 +515,9 @@ void TestDocument::sceneKeepsUnknownKeys()
     QCOMPARE(out.value("timeline").toObject().value("frames").toInt(), 120);
     QVERIFY(out.value("environment").toObject().value("future").toBool());
     QVERIFY(out.value("lights").toArray()[0].toObject().contains("shadow"));
-    QCOMPARE(out.value("objects").toArray().size(), 2);
+    // The object, Default Studio's floor and the unknown one.
+    QCOMPARE(out.value("objects").toArray().size(), 3);
+    QCOMPARE(out.value("objects").toArray()[2].toObject().value("id").toString(), QString("o2"));
     QCOMPARE(out.value("post").toObject().value("exposure").toDouble(), 1.0);
 }
 
@@ -599,6 +602,95 @@ void TestDocument::cameraAndLightAnglesRoundTrip()
     // Azimuth 0 comes from the camera's side: it travels towards +Z.
     light.setAngles(0, 0);
     QVERIFY((light.direction - QVector3D(0, 0, 1)).length() < 1e-5f);
+}
+
+void TestDocument::lightsShadowsAndFloorRoundTrip()
+{
+    // The spec's example scene (§C3), trimmed: a key with a shadow, a spot,
+    // a point and a shadow-catcher floor.
+    const QByteArray example = R"({
+      "version": 1, "name": "Hero shot",
+      "objects": [
+        { "id": "o1", "name": "Rock", "mesh": "builtin:sphere",
+          "material": { "texture": "tex_9f2c", "heightScale": 0.05 } },
+        { "id": "o2", "name": "Floor", "mesh": "builtin:plane_xz",
+          "transform": { "t": [0, -1, 0], "s": [10, 1, 10] },
+          "material": { "shadowCatcher": true } }
+      ],
+      "lights": [
+        { "id": "l1", "name": "Key", "type": "directional", "color": [1, 0.96, 0.9],
+          "intensity": 3.0, "direction": [-0.4, -0.8, -0.45],
+          "shadow": { "enabled": true, "resolution": 2048, "softness": 1.5, "bias": 0.0005 } },
+        { "id": "l2", "name": "Rim", "type": "spot", "position": [2, 2, -3], "target": [0, 0, 0],
+          "color": [0.7, 0.8, 1], "intensity": 40, "range": 12, "innerAngle": 20, "outerAngle": 35,
+          "shadow": { "enabled": true, "resolution": 1024, "softness": 1.0 } },
+        { "id": "l3", "name": "Fill", "type": "point", "position": [-3, 1, 2], "intensity": 15,
+          "range": 8, "shadow": { "enabled": false } }
+      ]
+    })";
+    const auto scene = PresentationScene::fromJson(QJsonDocument::fromJson(example).object());
+    QCOMPARE(scene.lights.size(), 3);
+    const SceneLight& key = scene.lights[0];
+    QVERIFY(key.castsShadow());
+    QCOMPARE(key.shadow.resolution, 2048);
+    const SceneLight& rim = scene.lights[1];
+    QCOMPARE(rim.type, SceneLight::Type::Spot);
+    QCOMPARE(rim.innerAngle, 20.0f);
+    QCOMPARE(rim.outerAngle, 35.0f);
+    QCOMPARE(rim.shadow.resolution, 1024);
+    QCOMPARE(rim.shadow.softness, 1.0f);
+    QVERIFY((rim.aimDirection() - QVector3D(-2, -2, 3).normalized()).length() < 1e-5f);
+    QCOMPARE(scene.lights[2].type, SceneLight::Type::Point);
+    QVERIFY(!scene.lights[2].castsShadow());
+    QCOMPARE(scene.shadowCasterCount(), 2);
+
+    // The catcher is the floor, not one of the extra objects.
+    QVERIFY(scene.hasFloor);
+    QVERIFY(scene.moreObjects.isEmpty());
+    QCOMPARE(scene.floor.id, QString("o2"));
+    QVERIFY(!scene.floor.snapToObject); // placed by hand in the file
+    QCOMPARE(scene.floorHeight(), -1.0f);
+    QCOMPARE(scene.floor.size, 10.0f);
+
+    // Written back the same, and read again to the same scene.
+    const QJsonObject out = scene.toJson();
+    const QJsonArray objects = out.value("objects").toArray();
+    QCOMPARE(objects.size(), 2);
+    QVERIFY(objects[1].toObject().value("material").toObject().value("shadowCatcher").toBool());
+    QCOMPARE(PresentationScene::fromJson(out).toJson(), out);
+
+    // Snapped, the floor follows the mesh and its displacement.
+    PresentationScene snapped = scene;
+    snapped.floor.snapToObject = true;
+    snapped.heightScale = 0.2f;
+    QVERIFY(qAbs(snapped.floorHeight() - (-2.0f - 0.2f)) < 0.01f);
+    snapped.mesh = "builtin:cube";
+    QVERIFY(qAbs(snapped.floorHeight() - (-1.0f - 0.2f)) < 0.01f);
+    snapped.mesh = "builtin:plane_xz"; // displaced upwards
+    QVERIFY(snapped.floorHeight() < 0.0f && snapped.floorHeight() > -0.05f);
+    // Saved where it's drawn.
+    const auto savedFloor = snapped.toJson().value("objects").toArray()[1].toObject();
+    QVERIFY(qAbs(savedFloor.value("transform").toObject().value("t").toArray()[1].toDouble() -
+                 snapped.floorHeight()) < 1e-5);
+    QCOMPARE(PresentationScene::fromJson(snapped.toJson()), snapped);
+
+    // Limits (§C3): resolution, light count.
+    QJsonObject big = out;
+    QJsonArray many;
+    for (int i = 0; i < 12; ++i)
+        many.append(QJsonObject{{"id", QString("l%1").arg(i)},
+                                {"type", "spot"},
+                                {"shadow", QJsonObject{{"enabled", true}, {"resolution", 8192}}}});
+    big.insert("lights", many);
+    const auto limited = PresentationScene::fromJson(big);
+    QCOMPARE(limited.lights.size(), PresentationScene::MaxLights);
+    QCOMPARE(limited.lights[0].shadow.resolution, 2048);
+
+    // Default Studio: a soft key shadow on a snapped floor (§C7).
+    const auto studio = PresentationScene::defaultStudio();
+    QVERIFY(studio.hasFloor && studio.floor.snapToObject);
+    QCOMPARE(studio.shadowCasterCount(), 1);
+    QVERIFY(studio.lights[0].castsShadow());
 }
 
 QTEST_MAIN(TestDocument)

@@ -4,15 +4,61 @@
 #include <QString>
 #include <QVector3D>
 
+// A light's shadow map (spec §C4): directional lights get an orthographic
+// map fitted to the scene, spots a perspective one. Point lights cast none
+// yet (cube maps are phase C-4).
+struct ViewShadow {
+    bool enabled = false;
+    int resolution = 2048; // clamped to 2048, the WebGL2 baseline
+    // Filter radius in texels.
+    float softness = 1.5f;
+    // Depth bias, scaled up on surfaces at a grazing angle to the light.
+    float bias = 0.0005f;
+
+    bool operator==(const ViewShadow& o) const
+    {
+        return enabled == o.enabled && resolution == o.resolution && softness == o.softness &&
+               bias == o.bias;
+    }
+};
+
 // A punctual light, as the PBR shader takes it (KHR_lights_punctual).
 struct ViewLight {
-    enum class Type { Directional = 0, Point = 1 };
+    enum class Type { Directional = 0, Point = 1, Spot = 2 };
     Type type = Type::Directional;
-    QVector3D direction = {0, -1, 0}; // directional: the way it travels
-    QVector3D position;               // point
+    QVector3D direction = {0, -1, 0}; // directional, spot: the way it travels
+    QVector3D position;               // point, spot
     QVector3D color = {1, 1, 1};      // linear
     float intensity = 1.0f;
-    float range = 0.0f; // point: 0 is unlimited
+    float range = 0.0f; // point, spot: 0 is unlimited
+    // Spot cone, full intensity inside inner, none outside outer. Degrees
+    // from the axis.
+    float innerAngle = 20.0f;
+    float outerAngle = 35.0f;
+    ViewShadow shadow;
+
+    bool castsShadow() const { return shadow.enabled && type != Type::Point; }
+    bool operator==(const ViewLight& o) const
+    {
+        return type == o.type && direction == o.direction && position == o.position &&
+               color == o.color && intensity == o.intensity && range == o.range &&
+               innerAngle == o.innerAngle && outerAngle == o.outerAngle && shadow == o.shadow;
+    }
+};
+
+// A shadow catcher floor (spec §C3): invisible, but darkened where shadows
+// fall. On a transparent background the shadow becomes alpha.
+struct ViewFloor {
+    bool enabled = false;
+    float height = -2.0f; // world Y
+    float size = 12.0f;   // side, centred under the origin
+    float opacity = 1.0f; // how dark a full shadow is
+
+    bool operator==(const ViewFloor& o) const
+    {
+        return enabled == o.enabled && height == o.height && size == o.size &&
+               opacity == o.opacity;
+    }
 };
 
 // How the 3D view looks: background, environment and post settings (spec
