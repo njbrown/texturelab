@@ -1,3 +1,4 @@
+#include <glformat.h>
 #include <QtWidgets/QGraphicsScene>
 
 #include <QtGui/QBrush>
@@ -42,7 +43,7 @@ NodeGraph::NodeGraph(QWidget* parent) : QGraphicsView(parent)
     auto gl = new QOpenGLWidget();
     QSurfaceFormat format;
     format.setSamples(4);
-    gl->setFormat(format);
+    gl->setFormat(glformat::robust(format));
     this->setViewport(gl);
 
     setDragMode(QGraphicsView::RubberBandDrag);

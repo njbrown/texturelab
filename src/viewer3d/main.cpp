@@ -1,3 +1,4 @@
+#include <glformat.h>
 #include "viewer3d.h"
 #include <QApplication>
 #include <QMainWindow>
@@ -29,7 +30,7 @@ int main(int argc, char* argv[])
     //     fmt.setVersion(3, 0);
     // }
 
-    QSurfaceFormat::setDefaultFormat(fmt);
+    QSurfaceFormat::setDefaultFormat(glformat::robust(fmt));
 
     auto viewer = new Viewer3D();
 

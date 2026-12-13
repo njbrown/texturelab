@@ -1,6 +1,7 @@
 // The 3D view's offscreen pipeline (spec §C4/§C5.4): captures are
 // deterministic, backgrounds composite as picked, and alpha is right on a
 // transparent background.
+#include <glformat.h>
 #include <QApplication>
 #include <QSurfaceFormat>
 #include <QtTest>
@@ -115,10 +116,8 @@ int main(int argc, char** argv)
 {
     // As the app sets up GL (main.cpp).
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
-    QSurfaceFormat format;
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setVersion(3, 2);
-    QSurfaceFormat::setDefaultFormat(format);
+    // Same as the app (main.cpp): 3.2 core with reset notification.
+    QSurfaceFormat::setDefaultFormat(glformat::core32());
     QApplication app(argc, argv);
     TestViewer3D test;
     return QTest::qExec(&test, argc, argv);

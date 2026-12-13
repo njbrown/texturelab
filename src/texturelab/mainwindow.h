@@ -220,6 +220,8 @@ private:
     TextureProjectPtr previewShader;
     void showShaderPreview(const TextureProjectPtr& shader);
     void clearShaderPreview();
+    // A renderer lost its context to a GPU reset after rendering `nodeId`.
+    void onGraphicsReset(const QString& nodeId);
     // The texture whose channels the 3D view has bound.
     TextureProjectPtr boundSceneTexture;
     // After the saved layout was put back at startup.

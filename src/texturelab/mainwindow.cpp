@@ -623,6 +623,7 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
     renderer = new TextureRenderer();
     renderer->setTextures(doc->textures);
+    connect(renderer, &TextureRenderer::graphicsReset, this, &MainWindow::onGraphicsReset);
     this->graphWidget->setTextureRenderer(renderer);
     this->view2DWidget->setTextureRenderer(renderer);
     // undo/redo of a property change has no propertyUpdated signal to kick the
@@ -2557,6 +2558,8 @@ void MainWindow::showShaderPreview(const TextureProjectPtr& shader)
     if (!previewRenderer) {
         previewRenderer = new TextureRenderer();
         view2DWidget->followRenderer(previewRenderer);
+        connect(previewRenderer, &TextureRenderer::graphicsReset, this,
+                &MainWindow::onGraphicsReset);
     }
     previewShader = shader;
     shaderPreview = preview;
@@ -2564,6 +2567,42 @@ void MainWindow::showShaderPreview(const TextureProjectPtr& shader)
     previewRenderer->compileShader(shader);
     previewRenderer->update();
     view2DWidget->setSelectedNode(preview.node);
+}
+
+void MainWindow::onGraphicsReset(const QString& nodeId)
+{
+    // Every renderer shares the context group, so they all report it; one
+    // notice is enough.
+    static bool shown = false;
+    statusLabel->setText(QStringLiteral("Rendering stopped: the graphics driver reset"));
+    if (shown)
+        return;
+    shown = true;
+
+    QString what;
+    if (document) {
+        for (const auto& texture : document->textures) {
+            const auto node = texture->getNodeById(nodeId);
+            if (node) {
+                what = QStringLiteral("\u201c%1\u201d in %2").arg(node->title, texture->name);
+                break;
+            }
+        }
+    }
+    if (what.isEmpty() && shaderPreview.node && shaderPreview.node->id == nodeId && previewShader)
+        what = QStringLiteral("the preview of \u201c%1\u201d").arg(previewShader->name);
+
+    auto* box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Graphics Driver Reset"),
+                                QStringLiteral("The graphics driver reset while TextureLab was rendering."),
+                                QMessageBox::Ok, this);
+    box->setInformativeText(
+        (what.isEmpty() ? QString()
+                        : QStringLiteral("The last node rendered was %1. ").arg(what)) +
+        QStringLiteral("Rendering has stopped so nothing else is lost. Save your work and "
+                       "restart TextureLab. If that node runs custom shader code, look for "
+                       "a loop that never ends."));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
 }
 
 void MainWindow::clearShaderPreview()

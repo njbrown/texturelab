@@ -1,3 +1,4 @@
+#include <glformat.h>
 #include "view2dwidget.h"
 #include "thememanager.h"
 #include "tokens.h"
@@ -210,7 +211,7 @@ View2DGraph::View2DGraph(QWidget* parent) : QGraphicsView(parent)
     auto gl = new QOpenGLWidget();
     QSurfaceFormat format;
     format.setSamples(4);
-    gl->setFormat(format);
+    gl->setFormat(glformat::robust(format));
     this->setViewport(gl);
 
     setDragMode(QGraphicsView::ScrollHandDrag);

@@ -5,6 +5,7 @@
 // Needs an OpenGL 3.2 core context. On a headless CI runner, run it under
 // xvfb with Mesa; it skips if no context can be made.
 
+#include <glformat.h>
 #include "graphics/texturerenderer.h"
 #include "models.h"
 #include "project.h"
@@ -109,6 +110,8 @@ private slots:
     void everyParamTypeRendersOnTheDriver();
     void convertedNodesMatchPixelForPixel();
     void standalonePreviewUsesPreviewSources();
+    void contextsAskForResetNotification();
+    void gpuResetStopsRenderingAndNamesTheNode();
 };
 
 void TestRenderer::initTestCase()
@@ -569,14 +572,64 @@ void TestRenderer::brokenShaderRendersTheErrorChecker()
     QVERIFY(colors.contains(QColor(0, 0, 0).rgb()));
 }
 
+// Spec §B6: contexts are robust where the driver allows. Every context
+// shares one group, so they must all ask for the same reset strategy.
+void TestRenderer::contextsAskForResetNotification()
+{
+    QVERIFY(QSurfaceFormat::defaultFormat().testOption(QSurfaceFormat::ResetNotification));
+    // The renderer's context (robust too) was created and shares with the
+    // global one, which a mismatched strategy would make the driver refuse.
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 64;
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(!renderer.isGraphicsLost());
+}
+
+// A reset (simulated: a GPU can't be reset on demand) stops rendering
+// instead of crashing, and names the node that was rendering.
+void TestRenderer::gpuResetStopsRenderingAndNamesTheNode()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 64;
+    // The albedo node renders in any full pass, and something else
+    // (what it depends on, at least) before it.
+    const QString victim = project->textureChannels[TextureChannel::Albedo];
+    QVERIFY(!victim.isEmpty());
+    qputenv("TEXTURELAB_SIMULATE_GPU_RESET", victim.toUtf8());
+    struct Restore {
+        ~Restore() { qunsetenv("TEXTURELAB_SIMULATE_GPU_RESET"); }
+    } restore;
+
+    TextureRenderer renderer;
+    QSignalSpy reset(&renderer, &TextureRenderer::graphicsReset);
+    QSignalSpy rendered(&renderer, &TextureRenderer::thumbnailGenerated);
+    renderer.setProject(project);
+    renderer.update();
+
+    QTRY_COMPARE_WITH_TIMEOUT(reset.count(), 1, 10000);
+    QCOMPARE(reset.first().first().toString(), victim);
+    QVERIFY(renderer.isGraphicsLost());
+    // Nothing renders after it, and asking again doesn't restart it.
+    const int after = rendered.count();
+    for (const auto& node : project->nodes)
+        node->isDirty = true;
+    renderer.update();
+    QTest::qWait(200);
+    QCOMPARE(rendered.count(), after);
+    QVERIFY(!renderer.isRenderComplete());
+    QCOMPARE(reset.count(), 1);
+}
+
 int main(int argc, char** argv)
 {
     // As the app sets up GL (main.cpp).
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
-    QSurfaceFormat format;
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setVersion(3, 2);
-    QSurfaceFormat::setDefaultFormat(format);
+    // Same as the app (main.cpp): 3.2 core with reset notification.
+    QSurfaceFormat::setDefaultFormat(glformat::core32());
     QGuiApplication app(argc, argv);
     TestRenderer test;
     return QTest::qExec(&test, argc, argv);

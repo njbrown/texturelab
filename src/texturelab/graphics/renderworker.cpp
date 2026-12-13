@@ -1,4 +1,5 @@
 #include "renderworker.h"
+#include <glformat.h>
 #include "../models.h"
 #include "../systeminfo.h"
 #include "../telemetry.h"
@@ -165,6 +166,7 @@ void RenderWorker::initSurface()
     // dev-only too.
     format.setOption(QSurfaceFormat::DebugContext);
 #endif
+    format = glformat::robust(format);
 
     surface = new QOffscreenSurface();
     surface->setFormat(format);

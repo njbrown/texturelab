@@ -1,3 +1,5 @@
+#include <glformat.h>
+#include <QSurfaceFormat>
 #include "graph/comment.h"
 #include "graph/frame.h"
 #include "graph/scene.h"
@@ -10,6 +12,8 @@ using namespace nodegraph;
 
 int main(int argc, char* argv[])
 {
+    // The view's viewport asks for reset notification; its share group must too.
+    QSurfaceFormat::setDefaultFormat(glformat::robust(QSurfaceFormat::defaultFormat()));
     QApplication a(argc, argv);
     QMainWindow w;
 
