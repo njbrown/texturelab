@@ -1,4 +1,5 @@
 #include "graphwidget.h"
+#include "../graphinputnode.h"
 #include "projectpanel.h"
 #include "../package/assetstore.h"
 #include "../undo/propertychangecommand.h"
@@ -100,7 +101,7 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
                 else {
                     // addConnection() marks the right node and everything
                     // downstream of it dirty
-                    project->addConnection(project->getNodeById(leftNodeId),
+                    project->addConnection(project->getNodeById(leftNodeId), leftOutput,
                                            project->getNodeById(rightNodeId),
                                            rightInput);
                     renderer->update();
@@ -339,7 +340,7 @@ void GraphWidget::applyResolution(int res)
             resolutionPicker->setCurrentIndex(index);
     }
     for (auto& node : project->nodes)
-        node->isDirty = true;
+        node->markDirty();
     if (renderer)
         renderer->update();
 }
@@ -354,7 +355,7 @@ void GraphWidget::applySeed(int seed)
         seedInput->setValue(seed);
     }
     for (auto& node : project->nodes)
-        node->isDirty = true;
+        node->markDirty();
     if (renderer)
         renderer->update();
 }
@@ -407,9 +408,9 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
         }
         // Renders that finished while another texture was shown.
         for (const auto& node : project->nodes)
-            if (auto gnode = scene->getNodeById(node->id);
-                gnode && node->isGraphicsResourcesInitialized())
-                gnode->setTextureId(node->textureId());
+            if (auto gnode = scene->getNodeById(node->id); gnode && renderer)
+                if (const GLuint texture = renderer->nodeTexture(node))
+                    gnode->setTextureId(texture);
         scene->update();
         return;
     }
@@ -429,7 +430,7 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
         auto leftNode = scene->getNodeById(con->leftNode->id);
         auto rightNode = scene->getNodeById(con->rightNode->id);
 
-        scene->connectNodes(leftNode, "output", rightNode,
+        scene->connectNodes(leftNode, con->leftNodeOutputName, rightNode,
                             con->rightNodeInputName);
     }
 
@@ -892,7 +893,7 @@ void GraphWidget::executePaste()
             auto l = scene->getNodeById(con->leftNode->id);
             auto r = scene->getNodeById(con->rightNode->id);
             if (l && r)
-                scene->connectNodes(l, "output", r, con->rightNodeInputName);
+                scene->connectNodes(l, con->leftNodeOutputName, r, con->rightNodeInputName);
         }
         for (auto& comment : newComments) {
             project->comments[comment->id] = comment;
@@ -1063,7 +1064,7 @@ void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& gl
     auto* channels = menu.addMenu("Texture Channel");
     TextureChannel current = TextureChannel::None;
     for (auto it = project->textureChannels.cbegin(); it != project->textureChannels.cend(); ++it)
-        if (it.value() == nodeId)
+        if (it.value().node == nodeId)
             current = it.key();
     const QList<QPair<TextureChannel, QString>> channelNames = {
         {TextureChannel::None, "None"},           {TextureChannel::Albedo, "Albedo"},
@@ -1124,6 +1125,23 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
         shaders->addAction(t.name, this, [this, scenePos, id]() { addCustomShader(scenePos, id); })
             ->setToolTip(t.description);
     }
+    // A port of the texture's interface (spec §A5), for when it's used as
+    // a node in another texture.
+    menu.addAction("Add Graph Input", this, [this, scenePos]() {
+        if (!project)
+            return;
+        if (undoStack)
+            undoStack->push(new AddNodeCommand(project, scene, renderer,
+                                               QLatin1String(GraphInputNode::kTypeName),
+                                               QVector2D(scenePos)));
+        else if (auto node = project->library->createNode(GraphInputNode::kTypeName)) {
+            node->pos = QVector2D(scenePos);
+            project->addNode(node);
+            addNode(node);
+            if (renderer)
+                renderer->update();
+        }
+    });
     menu.addAction("Add Frame", this, [this, globalPos]() {
         addItemFromSearch({}, PopupItemType::Frame, globalPos);
     });

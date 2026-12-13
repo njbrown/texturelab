@@ -55,6 +55,10 @@ private:
                const QString& mergeKey = QString());
     void addInput();
     void addParam(PropType::Value type);
+    void addOutput();
+    // Pushes `after`, with `code` as the shader's code in the same undo step
+    // when it differs.
+    bool applyWithCode(const ShaderDefinition& after, const QString& code, const QString& text);
     void removeSelected();
     void moveSelected(int delta);
     QString selectedId() const;
@@ -75,12 +79,15 @@ private:
     QTreeWidgetItem* outputsSection = nullptr;
     QToolButton* addInputButton;
     QToolButton* addParamButton;
+    QToolButton* addOutputButton;
     QToolButton* removeButton;
     QToolButton* upButton;
     QToolButton* downButton;
     QWidget* form;
     QFormLayout* formLayout;
     QCheckBox* clamp;
+    // The shared libraries the shader includes (§B3.4): a checkable menu.
+    QToolButton* includesButton;
     QLabel* budget;
     QLabel* error;
     std::vector<std::unique_ptr<Prop>> formProps;

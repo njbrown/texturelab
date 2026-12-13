@@ -1,3 +1,4 @@
+#include <atomic>
 #include "document.h"
 #include "models.h"
 #include "libraries/library.h"
@@ -59,9 +60,10 @@ void TextureProject::addNode(const TextureNodePtr& node)
         document->bindInstance(sharedFromThis(), node);
 }
 
-void TextureProject::addConnection(TextureNodePtr leftNode,
-                                   TextureNodePtr rightNode,
-                                   QString rightNodeInput)
+ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,
+                                            const QString& leftNodeOutput,
+                                            TextureNodePtr rightNode,
+                                            const QString& rightNodeInput)
 {
     QSharedPointer<Connection> con(new Connection());
     con->id = createGuid();
@@ -69,6 +71,9 @@ void TextureProject::addConnection(TextureNodePtr leftNode,
     con->leftNode = leftNode;
     con->rightNode = rightNode;
 
+    con->leftNodeOutputName =
+        leftNode ? leftNode->resolveOutput(leftNodeOutput)
+                 : (leftNodeOutput.isEmpty() ? QStringLiteral("output") : leftNodeOutput);
     con->rightNodeInputName = rightNodeInput;
 
     this->connections[con->id] = con;
@@ -76,6 +81,34 @@ void TextureProject::addConnection(TextureNodePtr leftNode,
     // the right node now has a different input, so it and everything
     // downstream of it must re-render
     markNodeAsDirty(rightNode);
+    return con;
+}
+
+void TextureProject::syncOutputUses(const TextureNodePtr& node)
+{
+    if (!node)
+        return;
+    QSet<QString> used;
+    for (const auto& con : std::as_const(connections)) {
+        if (con->leftNode != node)
+            continue;
+        con->leftNodeOutputName = node->resolveOutput(con->leftNodeOutputName);
+        used.insert(con->leftNodeOutputName);
+    }
+    for (auto it = textureChannels.begin(); it != textureChannels.end(); ++it) {
+        if (it->node != node->id)
+            continue;
+        it->port = node->resolveOutput(it->port);
+        used.insert(it->port);
+    }
+    node->setUsedOutputs(used);
+}
+
+ConnectionPtr TextureProject::addConnection(TextureNodePtr leftNode,
+                                            TextureNodePtr rightNode,
+                                            QString rightNodeInput)
+{
+    return addConnection(leftNode, QStringLiteral("output"), rightNode, rightNodeInput);
 }
 
 ConnectionPtr TextureProject::removeConnection(const QString& leftNode,
@@ -139,7 +172,7 @@ void TextureProject::removeNode(const QString& id)
     // drop any texture-channel assignment for this node so its stale id can't
     // be looked up after deletion
     for (auto channel : textureChannels.keys()) {
-        if (textureChannels.value(channel) == id)
+        if (textureChannels.value(channel).node == id)
             textureChannels.remove(channel);
     }
 
@@ -163,7 +196,7 @@ void TextureProject::markNodeAsDirty(const TextureNodePtr& node)
 
     while (!queue.isEmpty()) {
         auto nextNode = queue.dequeue();
-        nextNode->isDirty = true;
+        nextNode->markDirty();
 
         auto list = getNodeRightOfNode(nextNode->id);
         for (auto item : list) {
@@ -212,7 +245,6 @@ void TextureProject::applyVariable(const TextureVariablePtr& var)
         if (!prop)
             continue;
         var->writeTo(prop);
-        node->isDirty = true;
         markNodeAsDirty(node);
     }
 }
@@ -259,7 +291,13 @@ TextureProjectPtr TextureProject::createEmpty(Library* library)
 TextureNode::TextureNode()
 {
     id = createGuid();
-    isDirty = true;
+    markDirty();
+}
+
+void TextureNode::markDirty()
+{
+    static std::atomic<quint64> counter{0};
+    revision = ++counter;
 }
 
 void TextureNode::addInput(const QString& inputName)
@@ -271,7 +309,7 @@ void TextureNode::setProp(QString propName, QVariant value)
 {
     if (props.contains(propName)) {
         props[propName]->setValue(value);
-        this->isDirty = true;
+        markDirty();
     }
 }
 
@@ -285,13 +323,6 @@ Prop* TextureNode::getProp(QString propName)
 }
 
 bool TextureNode::hasProp(QString propName) { return props.contains(propName); }
-
-unsigned int TextureNode::textureId()
-{
-    // texture is null until the node's graphics resources are initialized;
-    // return 0 (the GL "no texture" name) rather than dereferencing null.
-    return this->texture ? this->texture->texture() : 0;
-}
 
 PropertyGroup* TextureNode::createGroup(const QString& name)
 {

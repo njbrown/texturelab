@@ -31,6 +31,8 @@ public:
 
 signals:
     void lineActivated(int line);
+    // A problem in an included shader library (§B3.4); line 0 for none.
+    void libraryLineActivated(const QString& library, int line);
     void interfaceItemActivated(const QString& itemId);
     void expandedChanged(bool expanded);
 

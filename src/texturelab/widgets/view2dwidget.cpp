@@ -87,6 +87,25 @@ void View2DWidget::setSelectedNode(const TextureNodePtr& node)
 {
     this->node = node;
     this->graph->setSelectedNode(node);
+    refreshTexture();
+}
+
+TextureRenderer* View2DWidget::rendererForNode() const
+{
+    if (!node)
+        return nullptr;
+    if (renderer && renderer->nodeTexture(node))
+        return renderer;
+    for (const auto& other : followed)
+        if (other && other->nodeTexture(node))
+            return other;
+    return renderer;
+}
+
+void View2DWidget::refreshTexture()
+{
+    auto* r = rendererForNode();
+    graph->setPreviewTexture(r && node ? r->nodeTexture(node) : 0);
 }
 
 void View2DWidget::clearSelection()
@@ -108,10 +127,10 @@ void View2DWidget::setTextureRenderer(TextureRenderer* renderer)
     // a Qt warning, which becomes a Sentry breadcrumb on every project switch.
     if (!renderer)
         return;
-    connect(renderer, &TextureRenderer::thumbnailGenerated,
-            [=](const QString& nodeId, GLint texId, const QPixmap& pixmap) {
+    connect(renderer, &TextureRenderer::thumbnailGenerated, this,
+            [=](const QString& nodeId, GLint, const QPixmap&) {
                 if (!!node && node->id == nodeId) {
-                    // this->graph->scene()->invalidate();
+                    refreshTexture();
                     this->graph->updatePreview();
                 }
             });
@@ -121,10 +140,13 @@ void View2DWidget::followRenderer(TextureRenderer* other)
 {
     if (!other)
         return;
+    followed.append(other);
     connect(other, &TextureRenderer::thumbnailGenerated, this,
             [=](const QString& nodeId, GLint, const QPixmap&) {
-                if (!!node && node->id == nodeId)
+                if (!!node && node->id == nodeId) {
+                    refreshTexture();
                     this->graph->updatePreview();
+                }
             });
 }
 
@@ -147,7 +169,8 @@ void View2DWidget::saveTextureAsImage()
     }
 
     // Read back in the renderer's context: there's no context current here.
-    QImage image = renderer ? renderer->readNodeImage(node) : QImage();
+    auto* r = rendererForNode();
+    QImage image = r ? r->readNodeImage(node) : QImage();
     if (image.isNull())
         return;
 
@@ -185,7 +208,8 @@ void View2DWidget::copyTextureToClipboard()
     }
 
     // Read back in the renderer's context: there's no context current here.
-    QImage image = renderer ? renderer->readNodeImage(node) : QImage();
+    auto* r = rendererForNode();
+    QImage image = r ? r->readNodeImage(node) : QImage();
     if (image.isNull())
         return;
 
@@ -321,6 +345,12 @@ void View2DGraph::setSelectedNode(const TextureNodePtr& node)
     this->preview->update();
     // this->scene()->invalidate();
 };
+
+void View2DGraph::setPreviewTexture(GLuint texture)
+{
+    preview->setTexture(texture);
+    preview->update();
+}
 
 void View2DGraph::updatePreview() { this->preview->update(); }
 
@@ -482,7 +512,11 @@ void NodePreviewGraphicsItem::setNode(const TextureNodePtr& node)
     if (!!node)
         this->show();
 }
-void NodePreviewGraphicsItem::clearNode() { this->node.reset(); }
+void NodePreviewGraphicsItem::clearNode()
+{
+    this->node.reset();
+    texture = 0;
+}
 
 void NodePreviewGraphicsItem::setTiled(bool tiled)
 {
@@ -589,7 +623,7 @@ void NodePreviewGraphicsItem::paint(QPainter* painter,
     // done (see rendersync.h).
     rendersync::waitOnCurrentContext();
     f->glActiveTexture(GL_TEXTURE0);
-    f->glBindTexture(GL_TEXTURE_2D, node->textureId());
+    f->glBindTexture(GL_TEXTURE_2D, texture);
     
     // Setup VAO and VBO
     vao->bind();

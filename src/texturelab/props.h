@@ -546,10 +546,8 @@ public:
     // and saved back).
     QImage value;
 
-    // when this is true, the next render should update the texture
-    // with the image data
-    bool _textureDirty = true;
-    QOpenGLTexture* texture = nullptr;
+    // Its GL texture belongs to the renderer, keyed by asset id (spec
+    // §A7.6), so an image used by many nodes is uploaded once.
 
     ImageProp() : Prop() { type = PropType::Image; }
 
@@ -560,15 +558,6 @@ public:
         return copy;
     }
 
-    bool isTextureDirty() const { return _textureDirty; }
-    void setTextureClean() { _textureDirty = false; }
-
-    // Updates or creates the OpenGL texture from the image data
-    // Should be called from the main OpenGL context thread
-    void updateTexture();
-
-    GLuint getTextureId() const;
-
     // "asset:<id>", or "" when there's no image.
     QString ref() const { return AssetStore::refForId(assetId); }
 
@@ -578,7 +567,6 @@ public:
             return;
         assetId = id;
         value = id.isEmpty() ? QImage() : AssetStore::instance().image(id);
-        _textureDirty = true;
     }
 
     // Accepts what files and older builds hold: "asset:<id>", a legacy

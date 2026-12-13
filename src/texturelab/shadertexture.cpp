@@ -11,6 +11,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 
 namespace {
@@ -455,8 +456,8 @@ QList<ShaderProblem> ShaderDefinition::validate() const
         checkIdAndName(out.id, out.name, QStringLiteral("out_") + out.name,
                        QStringLiteral("output"));
 
-    if (outputs.size() != kMaxOutputs)
-        error(QString(), QStringLiteral("A shader has exactly one output."));
+    if (outputs.isEmpty() || outputs.size() > kMaxOutputs)
+        error(QString(), QStringLiteral("A shader has 1 to %1 outputs.").arg(kMaxOutputs));
     if (samplers() > kMaxSamplers)
         error(QString(), QStringLiteral("Inputs and image parameters use %1 "
                                         "texture units; the limit is %2.")
@@ -589,12 +590,40 @@ bool ShaderDefinition::operator==(const ShaderDefinition& o) const
 
 // --- source ------------------------------------------------------------------
 
+bool isValidLibraryName(const QString& name)
+{
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_-]{1,64}$"));
+    return re.match(name).hasMatch();
+}
+
 namespace shadersource {
 
 QString assemble(const ShaderDefinition& def, const QString& code, bool es,
-                 int* codeLine)
+                 int* codeLine, const QList<ResolvedInclude>& includes,
+                 QList<IncludeSpan>* spans)
 {
     QString preamble = RenderResourceCache::fragmentPreamble();
+    if (def.outputs.size() > 1) {
+        // process() writes the out_ globals; main() copies them to the
+        // fragment outputs. Declared here: main() comes before the code.
+        QString outs, copies;
+        for (int i = 0; i < def.outputs.size(); ++i) {
+            const QString frag = fragOutputName(i);
+            const QString global = QStringLiteral("out_") + def.outputs[i].name;
+            outs += (es ? QStringLiteral("layout(location = %1) out vec4 %2;\n").arg(i).arg(frag)
+                        : QStringLiteral("out vec4 %1;\n").arg(frag));
+            outs += QStringLiteral("vec4 %1 = vec4(0.0, 0.0, 0.0, 1.0);\n").arg(global);
+            copies += def.clampOutput
+                          ? QStringLiteral("%1 = clamp(%2, 0.0, 1.0);\n").arg(frag, global)
+                          : QStringLiteral("%1 = %2;\n").arg(frag, global);
+        }
+        preamble.replace(QStringLiteral("vec4 process(vec2 uv);"),
+                         QStringLiteral("void process(vec2 uv);"));
+        preamble.replace(QStringLiteral("out vec4 fragColor;"), outs);
+        preamble.replace(QStringLiteral("vec4 result = process(v_texCoord);"),
+                         QStringLiteral("process(v_texCoord);"));
+        preamble.replace(QStringLiteral("fragColor = clamp(result, 0.0, 1.0);"), copies);
+    }
     if (!def.clampOutput)
         preamble.replace(QStringLiteral("fragColor = clamp(result, 0.0, 1.0);"),
                          QStringLiteral("fragColor = result;"));
@@ -608,8 +637,21 @@ QString assemble(const ShaderDefinition& def, const QString& code, bool es,
 
     QString source = preamble + RenderResourceCache::randomLib() +
                      RenderResourceCache::gradientLib() +
-                     RenderResourceCache::curveLib() + QLatin1Char('\n') +
-                     def.declarations();
+                     RenderResourceCache::curveLib() + QLatin1Char('\n');
+    // Included libraries (§B3.4): they can use the API above, and the
+    // shader's code (after its declarations) can use them.
+    if (spans)
+        spans->clear();
+    for (const auto& inc : includes) {
+        QString text = inc.code;
+        if (!text.endsWith(QLatin1Char('\n')))
+            text += QLatin1Char('\n');
+        if (spans)
+            spans->append({inc.name, int(source.count(QLatin1Char('\n'))) + 1,
+                           int(text.count(QLatin1Char('\n')))});
+        source += text;
+    }
+    source += def.declarations();
     if (!source.endsWith(QLatin1Char('\n')))
         source += QLatin1Char('\n');
     if (codeLine)
@@ -617,14 +659,37 @@ QString assemble(const ShaderDefinition& def, const QString& code, bool es,
     return source + code + QLatin1Char('\n');
 }
 
+QString fragOutputName(int location)
+{
+    return QStringLiteral("_fragOut%1").arg(location);
+}
+
+// A line of the assembled source as the user sees it: in the code (from
+// `codeLine` on), in an included library, or generated (0, no library).
+static int mapLine(int line, int codeLine, const QList<IncludeSpan>& spans, QString* library)
+{
+    library->clear();
+    if (line >= codeLine)
+        return line - codeLine + 1;
+    for (const auto& span : spans)
+        if (line >= span.firstLine && line < span.firstLine + span.lines) {
+            *library = span.library;
+            return line - span.firstLine + 1;
+        }
+    return 0;
+}
+
 static QList<ShaderProblem> toProblems(const glsl::Result& r, int codeLine,
-                                       const QString& suffix)
+                                       const QString& suffix,
+                                       const QList<IncludeSpan>& spans = {})
 {
     QList<ShaderProblem> problems;
     for (const auto& d : r.diagnostics) {
-        // Warnings about the generated code (the shared libraries) aren't
-        // the user's to fix.
-        if (d.severity != glsl::Diagnostic::Error && d.line < codeLine)
+        // Warnings about the generated code (the built-in libraries) aren't
+        // the user's to fix; ones in an included library are.
+        QString library;
+        const int line = mapLine(d.line, codeLine, spans, &library);
+        if (d.severity != glsl::Diagnostic::Error && line == 0)
             continue;
         // glslang notes it would use a SPIR-V extension for a constant
         // constructor (in two lines); nothing GLSL compilers care about.
@@ -640,7 +705,8 @@ static QList<ShaderProblem> toProblems(const glsl::Result& r, int codeLine,
         p.severity = d.severity == glsl::Diagnostic::Error ? ShaderProblem::Error
                                                            : ShaderProblem::Warning;
         p.source = ShaderProblem::Compiler;
-        p.line = d.line >= codeLine ? d.line - codeLine + 1 : 0;
+        p.line = line;
+        p.library = library;
         // glslang quotes tokens with single quotes: "'prop_scal' : undeclared
         // identifier". Keep it, it's what users search for.
         p.message = d.message + suffix;
@@ -653,7 +719,8 @@ static QList<ShaderProblem> toProblems(const glsl::Result& r, int codeLine,
 }
 
 static QList<ShaderProblem> validateUnsuggested(const ShaderDefinition& def,
-                                                const QString& code);
+                                                const QString& code,
+                                                const QList<ResolvedInclude>& includes);
 
 // "'prop_scal' : undeclared identifier" gets "did you mean prop_scale?".
 static QList<ShaderProblem> withSuggestions(const ShaderDefinition& def,
@@ -672,33 +739,116 @@ static QList<ShaderProblem> withSuggestions(const ShaderDefinition& def,
     return problems;
 }
 
-QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code)
+QList<ShaderProblem> validate(const ShaderDefinition& def, const QString& code,
+                              const QList<ResolvedInclude>& includes)
 {
-    return withSuggestions(def, validateUnsuggested(def, code));
+    return withSuggestions(def, validateUnsuggested(def, code, includes));
 }
 
 static QList<ShaderProblem> validateUnsuggested(const ShaderDefinition& def,
-                                                const QString& code)
+                                                const QString& code,
+                                                const QList<ResolvedInclude>& includes)
 {
     int esLine = 0;
-    const QString es = assemble(def, code, true, &esLine);
+    QList<IncludeSpan> esSpans;
+    const QString es = assemble(def, code, true, &esLine, includes, &esSpans);
     const auto esResult = glsl::validateFragmentEs300(es);
     if (!esResult.ok)
-        return toProblems(esResult, esLine, QString());
+        return toProblems(esResult, esLine, QString(), esSpans);
 
     // Valid ES can still be invalid desktop GLSL (precision rules, a few
     // built-ins); the desktop renders it, so check that too.
     int deskLine = 0;
-    const QString desk = assemble(def, code, false, &deskLine);
+    QList<IncludeSpan> deskSpans;
+    const QString desk = assemble(def, code, false, &deskLine, includes, &deskSpans);
     const auto deskResult = glsl::validateFragmentDesktop150(desk);
     if (!deskResult.ok)
-        return toProblems(deskResult, deskLine, QStringLiteral(" (desktop GLSL 1.50)"));
+        return toProblems(deskResult, deskLine, QStringLiteral(" (desktop GLSL 1.50)"), deskSpans);
 
     // Warnings from the ES pass (the stricter one).
-    return toProblems(esResult, esLine, QString());
+    return toProblems(esResult, esLine, QString(), esSpans);
 }
 
-QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine)
+QList<ResolvedInclude> resolveIncludes(const QStringList& includes,
+                                       const QList<ShaderLibrary>& libraries,
+                                       QList<ShaderProblem>* problems)
+{
+    QList<ResolvedInclude> resolved;
+    QSet<QString> done;
+    QStringList stack; // the include chain being followed, for cycles
+    auto report = [&](const QString& message, const QString& library) {
+        if (!problems)
+            return;
+        ShaderProblem p;
+        p.severity = ShaderProblem::Error;
+        p.source = ShaderProblem::Definition;
+        p.message = message;
+        p.library = library;
+        if (!problems->contains(p))
+            problems->append(p);
+    };
+    std::function<void(const QString&, const QString&)> visit = [&](const QString& name,
+                                                                   const QString& from) {
+        if (done.contains(name))
+            return;
+        if (stack.contains(name)) {
+            report(QStringLiteral("Libraries include each other: %1.")
+                       .arg((stack.mid(stack.indexOf(name)) << name).join(QStringLiteral(" → "))),
+                   from);
+            return;
+        }
+        if (stack.size() >= kMaxIncludeDepth) {
+            report(QStringLiteral("Includes nest more than %1 deep (%2).")
+                       .arg(kMaxIncludeDepth)
+                       .arg((stack << name).join(QStringLiteral(" → "))),
+                   from);
+            stack.removeLast();
+            return;
+        }
+        const ShaderLibrary* lib = nullptr;
+        for (const auto& l : libraries)
+            if (l.name == name)
+                lib = &l;
+        if (!lib) {
+            report(QStringLiteral("There's no shader library \"%1\" in this file.").arg(name), from);
+            return;
+        }
+        stack.append(name);
+        for (const auto& inner : lib->includes)
+            visit(inner, name);
+        stack.removeLast();
+        done.insert(name);
+        resolved.append({lib->name, lib->code});
+    };
+    for (const auto& name : includes)
+        visit(name, QString());
+    return resolved;
+}
+
+QList<ShaderProblem> validateLibrary(const QString& name, const QList<ShaderLibrary>& libraries)
+{
+    QList<ShaderProblem> problems;
+    const auto includes = resolveIncludes({name}, libraries, &problems);
+    for (const auto& p : problems)
+        if (p.severity == ShaderProblem::Error)
+            return problems;
+    ShaderDefinition def;
+    ShaderPort out;
+    out.id = QStringLiteral("o_out");
+    out.name = QStringLiteral("output");
+    def.outputs.append(out);
+    for (auto p : validate(def, QStringLiteral("vec4 process(vec2 uv) { return vec4(0.0); }\n"),
+                           includes)) {
+        // Only what's in a library: the stand-in shader around it is ours.
+        if (p.library.isEmpty() && p.line > 0)
+            continue;
+        problems.append(p);
+    }
+    return problems;
+}
+
+QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine,
+                                   const QList<IncludeSpan>& spans)
 {
     // Mesa "0:12(5): error: …", NVIDIA "0(12) : error C1008: …",
     // AMD/Intel/Apple "ERROR: 0:12: …".
@@ -722,7 +872,7 @@ QList<ShaderProblem> parseDriverLog(const QString& log, int codeLine)
             p.severity = sev.compare(QLatin1String("warning"), Qt::CaseInsensitive) == 0
                              ? ShaderProblem::Warning
                              : ShaderProblem::Error;
-            p.line = l >= codeLine ? l - codeLine + 1 : 0;
+            p.line = mapLine(l, codeLine, spans, &p.library);
             p.message = m.captured(3).trimmed();
             problems.append(p);
             break;
@@ -927,6 +1077,110 @@ QString renameIdentifier(const QString& code, const QString& from, const QString
         ++i;
     }
     return out;
+}
+
+// Where `process` is defined with `returnType` in front: the offset of the
+// return type, and of the body's braces. False when there is no definition.
+static bool findProcess(const QString& code, const QString& returnType, int* typeAt,
+                        int* bodyOpen, int* bodyClose)
+{
+    auto isSpace = [](QChar c) { return c.isSpace(); };
+    for (const auto& [at, len] : findIdentifier(code, QStringLiteral("process"))) {
+        int b = at - 1;
+        while (b >= 0 && isSpace(code[b]))
+            --b;
+        const int typeStart = b - int(returnType.size()) + 1;
+        if (typeStart < 0 || QStringView(code).mid(typeStart, returnType.size()) != returnType)
+            continue;
+        if (typeStart > 0 && (code[typeStart - 1].isLetterOrNumber() ||
+                              code[typeStart - 1] == QLatin1Char('_')))
+            continue;
+        int i = at + len;
+        while (i < code.size() && isSpace(code[i]))
+            ++i;
+        if (i >= code.size() || code[i] != QLatin1Char('('))
+            continue;
+        const int close = int(code.indexOf(QLatin1Char(')'), i));
+        if (close < 0)
+            continue;
+        i = close + 1;
+        while (i < code.size() && isSpace(code[i]))
+            ++i;
+        if (i >= code.size() || code[i] != QLatin1Char('{'))
+            continue; // a prototype
+        // The matching brace, skipping comments.
+        int depth = 0;
+        for (int j = i; j < code.size(); ++j) {
+            const QChar c = code[j];
+            if (c == QLatin1Char('/') && j + 1 < code.size() && code[j + 1] == QLatin1Char('/')) {
+                const int end = int(code.indexOf(QLatin1Char('\n'), j));
+                j = end < 0 ? int(code.size()) : end;
+                continue;
+            }
+            if (c == QLatin1Char('/') && j + 1 < code.size() && code[j + 1] == QLatin1Char('*')) {
+                const int end = int(code.indexOf(QLatin1String("*/"), j + 2));
+                j = end < 0 ? int(code.size()) : end + 1;
+                continue;
+            }
+            if (c == QLatin1Char('{'))
+                ++depth;
+            else if (c == QLatin1Char('}') && --depth == 0) {
+                *typeAt = typeStart;
+                *bodyOpen = i;
+                *bodyClose = j;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+QString toMultiOutputCode(const QString& code, const QString& outputName)
+{
+    int typeAt = 0, open = 0, close = 0;
+    if (!findProcess(code, QStringLiteral("vec4"), &typeAt, &open, &close))
+        return code;
+    QString out = code;
+    // Last first, so earlier offsets hold.
+    auto returns = findIdentifier(code, QStringLiteral("return"));
+    for (int r = int(returns.size()) - 1; r >= 0; --r) {
+        const int at = returns[r].first;
+        if (at < open || at > close)
+            continue;
+        // The expression: up to the `;` outside parentheses.
+        int depth = 0, end = at + 6;
+        for (; end < close; ++end) {
+            const QChar c = code[end];
+            if (c == QLatin1Char('(') || c == QLatin1Char('['))
+                ++depth;
+            else if (c == QLatin1Char(')') || c == QLatin1Char(']'))
+                --depth;
+            else if (c == QLatin1Char(';') && depth <= 0)
+                break;
+        }
+        const QString expr = code.mid(at + 6, end - at - 6).trimmed();
+        if (end >= close || expr.isEmpty())
+            continue;
+        out.replace(at, end + 1 - at,
+                    QStringLiteral("{ out_%1 = %2; return; }").arg(outputName, expr));
+    }
+    out.replace(typeAt, 4, QStringLiteral("void"));
+    return out;
+}
+
+QString toSingleOutputCode(const QString& code, const QString& outputName)
+{
+    int typeAt = 0, open = 0, close = 0;
+    if (!findProcess(code, QStringLiteral("void"), &typeAt, &open, &close))
+        return code;
+    QString body = code.mid(open, close + 1 - open);
+    const QString name = QRegularExpression::escape(QStringLiteral("out_") + outputName);
+    body.replace(QRegularExpression(QStringLiteral(R"(\{\s*%1\s*=\s*([^;{}]*?)\s*;\s*return\s*;\s*\})").arg(name)),
+                 QStringLiteral("return \\1;"));
+    body.replace(QRegularExpression(QStringLiteral(R"(\b%1\s*=\s*([^;{}]*?)\s*;\s*return\s*;)").arg(name)),
+                 QStringLiteral("return \\1;"));
+    return code.left(typeAt) + QStringLiteral("vec4") + code.mid(typeAt + 4, open - typeAt - 4) +
+           body + code.mid(close + 1);
 }
 
 QString renameInCode(const QString& code, const ShaderDefinition& before,

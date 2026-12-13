@@ -12,4 +12,4 @@ p_2: The name "size" is used twice.
 p_2: Parameter "size": min is above max.
 p_3: Parameter "style" has no options.
 p_4: Parameter "thing" has an unknown type.
-A shader has exactly one output.
+A shader has 1 to 4 outputs.

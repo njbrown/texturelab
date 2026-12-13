@@ -138,16 +138,10 @@ static Prop* createPropForType(VariableType type)
     }
 }
 
-// A copy of a prop for a variable to own. An ImageProp copy would share the
-// node's GL texture pointer; the variable never renders, so drop it.
+// A copy of a prop for a variable to own.
 static Prop* cloneForVariable(const Prop* source)
 {
-    Prop* copy = source->clone();
-    if (auto image = dynamic_cast<ImageProp*>(copy)) {
-        image->texture = nullptr;
-        image->_textureDirty = true;
-    }
-    return copy;
+    return source->clone();
 }
 
 TextureVariablePtr TextureVariable::createFromProp(const Prop* source,
@@ -279,6 +273,7 @@ QJsonObject TextureVariable::toJson() const
         linkArray.append(l);
     }
     obj["linkedProperties"] = linkArray;
+    obj["exposed"] = exposed;
 
     if (type == VariableType::Enum && !options.isEmpty()) {
         QJsonArray optionArray;
@@ -307,6 +302,8 @@ TextureVariablePtr TextureVariable::fromJson(const QJsonObject& obj)
     var->id = jsonutils::getString(obj["id"]);
     if (var->id.isEmpty())
         var->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+    var->exposed = obj["exposed"].toBool(true);
 
     auto propObj = obj["property"].toObject();
     prop->fromJson(propObj);
@@ -341,6 +338,7 @@ TextureVariablePtr TextureVariable::clone() const
     copy->prop = prop ? cloneForVariable(prop) : nullptr;
     copy->options = options;
     copy->links = links;
+    copy->exposed = exposed;
     return copy;
 }
 

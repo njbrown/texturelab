@@ -25,6 +25,13 @@ export class GlContext {
 
     private readonly vao: WebGLVertexArrayObject;
     private readonly free: PooledTexture[] = [];
+    /**
+     * Textures this pool made. After a context loss the runtime starts a new
+     * pool; results from before it still hold textures of the lost context,
+     * and those must not come back in here when the results are disposed:
+     * a dead texture renders and reads back nothing, silently.
+     */
+    private readonly owned = new WeakSet<PooledTexture>();
 
     constructor(gl: WebGL2RenderingContext) {
         this.gl = gl;
@@ -89,10 +96,13 @@ export class GlContext {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texStorage2D(gl.TEXTURE_2D, 1, FORMATS[this.format].internal, width, height);
         setSampling(gl, gl.NEAREST, gl.REPEAT);
-        return { texture, width, height };
+        const tex = { texture, width, height };
+        this.owned.add(tex);
+        return tex;
     }
 
     release(tex: PooledTexture): void {
+        if (!this.owned.has(tex) || this.free.includes(tex)) return;
         this.free.push(tex);
     }
 
@@ -105,6 +115,31 @@ export class GlContext {
     /** Internal format + upload type of render targets in this context. */
     get formatInfo(): { internal: number; type: number } {
         return FORMATS[this.format];
+    }
+
+    /**
+     * Render to several targets at once (a multi-output shader): target i at
+     * COLOR_ATTACHMENT0 + i, all drawn. Undo with unbindExtraTargets().
+     */
+    bindTargets(texs: PooledTexture[]): void {
+        const gl = this.gl;
+        this.bindTarget(texs[0]!);
+        if (texs.length < 2) return;
+        const buffers: number[] = [];
+        texs.forEach((tex, i) => {
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, tex.texture, 0);
+            buffers.push(gl.COLOR_ATTACHMENT0 + i);
+        });
+        gl.drawBuffers(buffers);
+    }
+
+    /** Back to one target after bindTargets() with `count` of them. */
+    unbindExtraTargets(count: number): void {
+        if (count < 2) return;
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+        for (let i = 1; i < count; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, null, 0);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     }
 
     bindTarget(tex: PooledTexture): void {

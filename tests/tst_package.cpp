@@ -2,6 +2,9 @@
 // refusals, asset handling, and keeping what this version doesn't edit.
 
 #include "clipboard.h"
+#include "graphinputnode.h"
+#include "libraries/library.h"
+#include "variables.h"
 #include "models.h"
 #include "package/assetstore.h"
 #include "package/tlab.h"
@@ -222,6 +225,7 @@ private slots:
     void copiesUnchangedAssetsRaw();
     void legacyExportInlinesImages();
     void clipboardCarriesAssetBytes();
+    void outputsGraphInputsAndInterfaceRoundTrip();
 };
 
 void TestPackage::sniffsFileKind()
@@ -591,6 +595,123 @@ void TestPackage::clipboardCarriesAssetBytes()
     text.replace("\"requiredFeatures\":[]", "\"requiredFeatures\":[\"teleport\"]");
     QGuiApplication::clipboard()->setText(text);
     QVERIFY(!Clipboard::pasteItems(target, {}, nodes, connections, comments, frames));
+}
+
+// Spec A-3b: connections from a named output, channels as {node, port},
+// @graphinput nodes, exposed variables and the interface cache, through a
+// save and an open; and the features that makes the file require.
+void TestPackage::outputsGraphInputsAndInterfaceRoundTrip()
+{
+    auto t = TextureProject::createEmpty();
+    auto input = t->library->createNode(GraphInputNode::kTypeName);
+    input->id = "in";
+    input->pos = QVector2D(0, 0);
+    input->props["name"]->setValue("mask");
+    input->props["kind"]->setValue(int(GraphInputNode::Kind::Grayscale));
+    auto split = t->library->createNode("blend");
+    split->id = "split";
+    split->outputs = {"output", "alt"};
+    auto out = t->library->createNode("output");
+    out->id = "out";
+    out->props["name"]->setValue("height");
+    for (const auto& n : QList<TextureNodePtr>{input, split, out})
+        t->addNode(n);
+    t->addConnection(input, split, split->inputs.value(0));
+    t->addConnection(split, "alt", out, "image");
+    t->textureChannels[TextureChannel::Height] = ChannelRef("out");
+    t->textureChannels[TextureChannel::Normal] = ChannelRef("split", "alt");
+    auto shown = TextureVariable::createFromProp(split->props["opacity"], "opacity", "Opacity");
+    auto hidden = TextureVariable::createFromProp(split->props["opacity"], "inner", "Inner");
+    QVERIFY(shown && hidden);
+    hidden->exposed = false;
+    t->variables << shown << hidden;
+
+    QCOMPARE(tlab::graphFeatures(*t), QStringList({"multiOutput", "graphInputs"}));
+
+    const auto written = write(t);
+    QVERIFY2(written.ok, qPrintable(written.error));
+    const auto files = unzip(written.bytes);
+    const QJsonObject manifest = QJsonDocument::fromJson(files["manifest.json"].first).object();
+    QCOMPARE(manifest["requiredFeatures"].toArray(), QJsonArray({"multiOutput", "graphInputs"}));
+    const QString graphName = manifest["textures"].toArray()[0].toObject()["path"].toString();
+    const QJsonObject graph = QJsonDocument::fromJson(files[graphName].first).object();
+
+    // The interface: the graph input, the output (grayscale: it's the
+    // height), the exposed variable only.
+    const QJsonObject iface = graph["interface"].toObject();
+    QCOMPARE(iface["inputs"].toArray(),
+             QJsonArray({QJsonObject{{"id", "in"}, {"name", "mask"}, {"kind", "grayscale"}}}));
+    QCOMPARE(iface["outputs"].toArray(),
+             QJsonArray({QJsonObject{{"id", "out"}, {"name", "height"}, {"kind", "grayscale"}}}));
+    const QJsonArray params = iface["parameters"].toArray();
+    QCOMPARE(params.size(), 1);
+    QCOMPARE(params[0].toObject()["id"].toString(), shown->id);
+    QCOMPARE(params[0].toObject()["type"].toString(), QString("float"));
+
+    // The node's kind by name, the connection's output, the channel's port.
+    bool sawInput = false;
+    for (const auto& n : graph["nodes"].toArray()) {
+        const auto node = n.toObject();
+        if (node["id"] == "in") {
+            sawInput = true;
+            QCOMPARE(node["typeName"].toString(), QString("@graphinput"));
+            QCOMPARE(node["properties"].toObject()["kind"].toString(), QString("grayscale"));
+        }
+    }
+    QVERIFY(sawInput);
+    QStringList outputs;
+    for (const auto& c : graph["connections"].toArray())
+        outputs << c.toObject()["leftNodeOutput"].toString();
+    outputs.sort();
+    QCOMPARE(outputs, QStringList({"alt", "output"}));
+    QCOMPARE(graph["editor"].toObject()["textureChannels"].toObject()["normal"].toObject(),
+             (QJsonObject{{"node", "split"}, {"port", "alt"}}));
+
+    // And back.
+    auto again = load(tlab::readBytes(written.bytes));
+    QVERIFY(again);
+    QCOMPARE(again->textureChannels[TextureChannel::Normal], ChannelRef("split", "alt"));
+    QCOMPARE(again->textureChannels[TextureChannel::Height], ChannelRef("out"));
+    bool sawAlt = false;
+    for (const auto& con : again->connections)
+        sawAlt |= con->leftNode->id == "split" && con->leftNodeOutputName == "alt" &&
+                  con->rightNode->id == "out";
+    QVERIFY(sawAlt);
+    auto* loadedInput = dynamic_cast<GraphInputNode*>(again->nodes["in"].data());
+    QVERIFY(loadedInput);
+    QCOMPARE(loadedInput->kind(), GraphInputNode::Kind::Grayscale);
+    QCOMPARE(loadedInput->portName(), QString("mask"));
+    QVERIFY(loadedInput->unknownProps.isEmpty());
+    QCOMPARE(again->variables.size(), 2);
+    QVERIFY(again->variables[0]->exposed);
+    QVERIFY(!again->variables[1]->exposed);
+    // A stale interface in the file loses to the graph.
+    QVERIFY(!again->preserved.keys.contains("interface"));
+
+    // A legacy .texture keeps the plain forms where nothing else is needed.
+    const QJsonObject legacy = Project::saveTextureJson(t);
+    for (const auto& c : legacy["connections"].toArray()) {
+        const auto con = c.toObject();
+        QCOMPARE(con.contains("leftNodeOutput"), con["leftNodeId"] == "split");
+    }
+    QCOMPARE(legacy["editor"].toObject()["textureChannels"].toObject()["height"].toString(),
+             QString("out"));
+
+    // A copy carries the features too, and pastes back the same.
+    Clipboard::copyItems(t, {"in", "split", "out"}, {}, {});
+    QVERIFY(QGuiApplication::clipboard()->text().contains("\"graphInputs\""));
+    auto target = TextureProject::createEmpty();
+    QList<TextureNodePtr> nodes;
+    QList<ConnectionPtr> connections;
+    QList<CommentPtr> comments;
+    QList<FramePtr> frames;
+    QVERIFY(Clipboard::pasteItems(target, {}, nodes, connections, comments, frames));
+    QCOMPARE(nodes.size(), 3);
+    QStringList pastedOutputs;
+    for (const auto& con : connections)
+        pastedOutputs << con->leftNodeOutputName;
+    pastedOutputs.sort();
+    QCOMPARE(pastedOutputs, QStringList({"alt", "output"}));
 }
 
 QTEST_MAIN(TestPackage)

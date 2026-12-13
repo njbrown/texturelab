@@ -411,6 +411,37 @@ void Node::setInPorts(const QList<PortSpec>& specs)
     update();
 }
 
+void Node::setOutPorts(const QList<PortSpec>& specs)
+{
+    QVector<PortPtr> ports;
+    for (const auto& spec : specs) {
+        PortPtr port = getOutPortByName(spec.name);
+        if (!port) {
+            port = PortPtr(new Port(this));
+            port->name = spec.name;
+            port->portType = PortType::Out;
+            port->node = this->sharedFromThis();
+        }
+        port->label = spec.label;
+        port->missing = spec.missing;
+        port->update();
+        ports.append(port);
+    }
+    for (const auto& port : std::as_const(outPorts)) {
+        if (ports.contains(port))
+            continue;
+        if (auto* s = dynamic_cast<Scene*>(scene()))
+            for (const auto& con : QVector<ConnectionPtr>(port->connections))
+                s->removeConnection(con);
+        port->setParentItem(nullptr);
+        if (port->scene())
+            port->scene()->removeItem(port.data());
+    }
+    outPorts = ports;
+    layoutPorts(outPorts, width);
+    update();
+}
+
 void Node::setBadge(const QString& text, bool error)
 {
     badge = text;

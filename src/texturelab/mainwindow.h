@@ -259,6 +259,6 @@ private:
 
     // channel→node mapping last pushed to the 3D viewer and the graph's node
     // labels, so undo-stack moves that didn't touch it can skip the re-sync
-    QMap<TextureChannel, QString> syncedChannels;
+    QMap<TextureChannel, ChannelRef> syncedChannels;
 };
 #endif // MAINWINDOW_H

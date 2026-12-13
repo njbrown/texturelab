@@ -1,4 +1,4 @@
-#include "../../graphics/renderworker.h"
+#include "../../graphics/noderenderer.h"
 #include "../../models.h"
 #include "../../props.h"
 #include "../libv2.h"
@@ -97,20 +97,40 @@ void FloodFillNode::init()
     this->setShaderSource(source);
 }
 
-void FloodFillNode::cpuProcess(void* glPtr, const RenderCommand& command)
+namespace {
+
+// Flood fill has no parameters.
+struct FloodFillRenderData : NodeRenderData {
+};
+
+class FloodFillRenderer : public NodeTextureRenderer {
+public:
+    void render(NodeRenderContext& ctx, const NodeRenderData&) override;
+};
+
+} // namespace
+
+std::shared_ptr<NodeTextureRenderer> FloodFillNode::createRenderer()
 {
-    auto gl = static_cast<QOpenGLFunctions_3_2_Core*>(glPtr);
+    return std::make_shared<FloodFillRenderer>();
+}
 
-    GLuint inputTextureId = 0;
-    if (!command.inputs.isEmpty()) {
-        inputTextureId = command.inputs[0].textureId;
-    }
+std::shared_ptr<NodeRenderData> FloodFillNode::createRenderData()
+{
+    return std::make_shared<FloodFillRenderData>();
+}
 
+void FloodFillRenderer::render(NodeRenderContext& ctx, const NodeRenderData&)
+{
+    auto gl = ctx.gl;
+
+    // Not connected: the output keeps what it held.
+    const GLuint inputTextureId = ctx.inputTexture("image");
     if (inputTextureId == 0)
         return;
 
-    int width = command.textureWidth;
-    int height = command.textureHeight;
+    int width = ctx.textureWidth;
+    int height = ctx.textureHeight;
     // Guard against zero/negative dimensions: wrapAround() below does value %
     // width/height (division by zero), and a negative product would wrap to a
     // huge size_t at allocation.
@@ -201,7 +221,7 @@ void FloodFillNode::cpuProcess(void* glPtr, const RenderCommand& command)
     }
 
     // Upload result to texture
-    gl->glBindTexture(GL_TEXTURE_2D, command.textureId);
+    gl->glBindTexture(GL_TEXTURE_2D, ctx.outputTextureId);
     gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA,
                      GL_FLOAT, results.data());
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

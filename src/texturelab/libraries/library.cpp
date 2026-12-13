@@ -1,3 +1,4 @@
+#include "../graphinputnode.h"
 #include "../shaderinstancenode.h"
 #include "library.h"
 #include "../models.h"
@@ -12,6 +13,8 @@ TextureNodePtr Library::createNode(QString name)
     // The format's own node (spec §A4.1): in every library version.
     if (name == QLatin1String(ShaderInstanceNode::kTypeName))
         return TextureNodePtr(new ShaderInstanceNode());
+    if (name == QLatin1String(GraphInputNode::kTypeName))
+        return TextureNodePtr(new GraphInputNode());
 
     if (this->items.contains(name)) {
         auto& item = items[name];

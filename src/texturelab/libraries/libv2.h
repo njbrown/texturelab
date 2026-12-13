@@ -15,7 +15,9 @@ public:
 class BevelNode : public TextureNode {
 public:
     virtual void init() override;
-    void cpuProcess(void* gl, const RenderCommand& command) override;
+    // Computed on the CPU, from plain data (spec §A6.2).
+    std::shared_ptr<NodeTextureRenderer> createRenderer() override;
+    std::shared_ptr<NodeRenderData> createRenderData() override;
 };
 
 class BlurNodeV2 : public TextureNode {
@@ -66,7 +68,9 @@ public:
 class FloodFillNode : public TextureNode {
 public:
     virtual void init() override;
-    void cpuProcess(void* gl, const RenderCommand& command) override;
+    // Computed on the CPU, from plain data (spec §A6.2).
+    std::shared_ptr<NodeTextureRenderer> createRenderer() override;
+    std::shared_ptr<NodeRenderData> createRenderData() override;
 };
 
 class FloodFillSamplerNode : public TextureNode {

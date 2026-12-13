@@ -62,6 +62,8 @@ class PropertiesWidget : public QWidget {
 
     // base props
     EnumProp* textureChannelProp;
+    // A node with several outputs gets a channel row per output.
+    QList<EnumProp*> portChannelProps;
     IntProp* randomSeedProp;
 
     // Value each displayed prop held before the edit in progress. The color,
@@ -124,8 +126,9 @@ private:
 
 signals:
     void propertyUpdated(const QString& name, const QVariant& value);
-    void textureChannelUpdated(const TextureChannel& name,
-                               const TextureNodePtr& node);
+    // `port`: which of the node's outputs goes to the channel.
+    void textureChannelUpdated(const TextureChannel& name, const TextureNodePtr& node,
+                               const QString& port);
     void framePropertyChanged(const FramePtr& frame);
     void commentPropertyChanged(const CommentPtr& comment);
     // A prop was exposed/linked/unlinked: variables and prop values changed.

@@ -31,6 +31,31 @@ QString ShaderInstanceNode::inputLabel(const QString& port) const
     return inputLabels.value(port, port);
 }
 
+QString ShaderInstanceNode::outputLabel(const QString& port) const
+{
+    if (usedMissingOutputs.contains(port))
+        return QStringLiteral("%1 (missing)").arg(outputLabels.value(port, port));
+    return outputLabels.value(port, port);
+}
+
+void ShaderInstanceNode::setUsedOutputs(const QSet<QString>& ports)
+{
+    usedMissingOutputs.clear();
+    // Unbound, the node keeps whatever ports it had; nothing is "missing"
+    // beyond the whole shader.
+    if (!isBound())
+        return;
+    for (const auto& port : ports)
+        if (!outputs.contains(port))
+            usedMissingOutputs.append(port);
+    usedMissingOutputs.sort();
+}
+
+QStringList ShaderInstanceNode::missingOutputs() const
+{
+    return usedMissingOutputs;
+}
+
 bool ShaderInstanceNode::isInputMissing(const QString& port) const
 {
     return missingInputs.contains(port);
@@ -75,6 +100,10 @@ QStringList ShaderInstanceNode::driftWarnings() const
         warnings.append(QStringLiteral("Input \"%1\" was removed from the shader; "
                                        "its connection is kept.")
                             .arg(inputLabels.value(port, port)));
+    for (const auto& port : usedMissingOutputs)
+        warnings.append(QStringLiteral("Output \"%1\" was removed from the shader; "
+                                       "what uses it is kept.")
+                            .arg(outputLabels.value(port, port)));
     return warnings;
 }
 
@@ -163,6 +192,14 @@ void ShaderInstanceNode::bind(const TextureProjectPtr& shader,
     keptOverrides = pending;
     for (auto* prop : std::as_const(old))
         retiredProps.append(prop);
+
+    // Output ports: the shader's output ids. Labels of dropped ones stay
+    // known, for the missing ports that still have connections.
+    outputs.clear();
+    for (const auto& out : def.outputs) {
+        outputs.append(out.id);
+        outputLabels.insert(out.id, out.displayLabel());
+    }
 
     // Ports.
     const auto oldLabels = inputLabels;

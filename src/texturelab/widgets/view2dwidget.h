@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QPointer>
+
 #include <QGraphicsItem>
 #include <QGraphicsView>
 #include <QMainWindow>
@@ -36,6 +38,12 @@ class View2DWidget : public QMainWindow {
     bool showTiled = false;
     // non-owning; null while MainWindow swaps renderers
     TextureRenderer* renderer = nullptr;
+    // Other renderers whose nodes can be shown (the shader preview's).
+    QList<QPointer<TextureRenderer>> followed;
+    // The renderer holding the selected node's texture, if any.
+    TextureRenderer* rendererForNode() const;
+    // Shows the selected node's current texture.
+    void refreshTexture();
 
 public:
     View2DWidget();
@@ -77,6 +85,8 @@ public:
     void scaleDown();
 
     void setSelectedNode(const TextureNodePtr& node);
+    // The texture the preview shows (0 for none yet).
+    void setPreviewTexture(GLuint texture);
     void updatePreview();
     void clearSelection();
 
@@ -99,6 +109,8 @@ private:
 
 class NodePreviewGraphicsItem : public QGraphicsItem {
     TextureNodePtr node;
+    // The node's output texture, from its renderer.
+    GLuint texture = 0;
     bool tiled = false;
     
     // Modern OpenGL resources
@@ -111,6 +123,7 @@ public:
     NodePreviewGraphicsItem();
     ~NodePreviewGraphicsItem();
     void setNode(const TextureNodePtr& node);
+    void setTexture(GLuint texture) { this->texture = texture; }
     void clearNode();
     void setTiled(bool tiled);
     QRectF boundingRect() const override;

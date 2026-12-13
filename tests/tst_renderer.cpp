@@ -7,6 +7,8 @@
 
 #include <glformat.h>
 #include "graphics/texturerenderer.h"
+#include "graphics/noderenderer.h"
+#include "graphinputnode.h"
 #include "models.h"
 #include "project.h"
 #include "libraries/library.h"
@@ -84,13 +86,47 @@ ShaderScene makeShaderScene(const QString& code)
     inst->refTextureId = s.shader->textureId;
     s.node = TextureNodePtr(inst);
     s.graph->addNode(s.node);
-    s.graph->textureChannels[TextureChannel::Albedo] = s.node->id;
+    s.graph->textureChannels[TextureChannel::Albedo] = ChannelRef(s.node->id);
     return s;
 }
 
 const QString kTintCode = QStringLiteral("vec4 process(vec2 uv)\n{\n    return prop_tint;\n}\n");
 
+// Two outputs, each cleared to its own colour by a custom renderer: a red,
+// b blue (spec A-3b).
+struct ClearOutputsRenderer : NodeTextureRenderer {
+    void render(NodeRenderContext& ctx, const NodeRenderData&) override
+    {
+        const QList<QColor> colours{Qt::red, Qt::blue, Qt::green};
+        for (int i = 0; i < ctx.outputTextureIds.size(); ++i) {
+            ctx.cache->bindFboToTexture(ctx.outputTextureIds[i]);
+            ctx.gl->glViewport(0, 0, ctx.textureWidth, ctx.textureHeight);
+            const QColor c = colours.value(i);
+            ctx.gl->glClearColor(c.redF(), c.greenF(), c.blueF(), 1.0f);
+            ctx.gl->glClear(GL_COLOR_BUFFER_BIT);
+        }
+    }
+};
+
+struct TwoOutputNode : TextureNode {
+    TwoOutputNode()
+    {
+        typeName = "test_two_outputs";
+        outputs = {"a", "b"};
+        setShaderSource("vec4 process(vec2 uv) { return vec4(0.0); }");
+    }
+    std::shared_ptr<NodeTextureRenderer> createRenderer() override
+    {
+        return std::make_shared<ClearOutputsRenderer>();
+    }
+    std::shared_ptr<NodeRenderData> createRenderData() override
+    {
+        return std::make_shared<NodeRenderData>();
+    }
+};
+
 } // namespace
+
 
 class TestRenderer : public QObject {
     Q_OBJECT
@@ -111,7 +147,15 @@ private slots:
     void convertedNodesMatchPixelForPixel();
     void standalonePreviewUsesPreviewSources();
     void contextsAskForResetNotification();
+    void nodesOfOneTypeShareAProgram();
+    void rendersInBatches();
+    void recreatedNodeKeepsItsTexture();
+    void anImageIsUploadedOnce();
     void gpuResetStopsRenderingAndNamesTheNode();
+    void rendersEveryOutputOfANode();
+    void graphInputPreviewsByKind();
+    void rendersAFourOutputShader();
+    void libraryEditsRecompileTheirShaders();
 };
 
 void TestRenderer::initTestCase()
@@ -142,7 +186,7 @@ void TestRenderer::rendersAFile()
     TextureRenderer renderer;
     renderer.setProject(project);
     QVERIFY(renderToCompletion(renderer));
-    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo]);
+    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo].node);
     QImage image = renderer.readNodeImage(albedo);
     QCOMPARE(image.size(), QSize(128, 128));
     // Copper's albedo is a flat copper colour.
@@ -163,7 +207,7 @@ void TestRenderer::retiresProgramsUntilTheRenderCompletes()
     // Dirty one node and start rendering it: now a command is in flight that
     // holds node's program by id.
     auto node = project->nodes.first();
-    node->isDirty = true;
+    node->markDirty();
     renderer.update();
     QVERIFY(renderer.isRenderInFlight());
 
@@ -171,13 +215,13 @@ void TestRenderer::retiresProgramsUntilTheRenderCompletes()
     // using: it waits on the retire list...
     renderer.rebuildNodeShader(node);
     QCOMPARE(renderer.retiredCount(), 1);
-    QVERIFY(node->shader && node->shader->isLinked());
+    QVERIFY(renderer.nodeProgram(node) && renderer.nodeProgram(node)->isLinked());
 
     // ...until that render completes, and then the node renders again with
     // the new program.
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(renderer.retiredCount(), 0);
-    QVERIFY(!node->isDirty);
+    QVERIFY(renderer.isNodeClean(node));
 
     // With nothing in flight, it's freed at once.
     renderer.rebuildNodeShader(node);
@@ -208,7 +252,7 @@ void TestRenderer::publishesAFenceAfterEachRender()
         view.doneCurrent();
 
         // A newer render replaces (and frees) it.
-        project->nodes.first()->isDirty = true;
+        project->nodes.first()->markDirty();
         QVERIFY(renderToCompletion(renderer));
         QVERIFY(rendersync::latest());
         QVERIFY(rendersync::latest() != fence);
@@ -232,11 +276,11 @@ void TestRenderer::switchingTexturesKeepsRenders()
 
     renderer.setProject(copper);
     QVERIFY(renderToCompletion(renderer));
-    auto albedo = copper->getNodeById(copper->textureChannels[TextureChannel::Albedo]);
+    auto albedo = copper->getNodeById(copper->textureChannels[TextureChannel::Albedo].node);
     const QImage before = renderer.readNodeImage(albedo);
     QHash<QString, QOpenGLFramebufferObject*> textures;
     for (const auto& n : copper->nodes)
-        textures.insert(n->id, n->texture);
+        textures.insert(n->id, renderer.nodeFramebuffer(n));
 
     renderer.setProject(sand);
     QVERIFY(renderToCompletion(renderer));
@@ -249,11 +293,11 @@ void TestRenderer::switchingTexturesKeepsRenders()
     QVERIFY(!renderer.isRenderInFlight());
     QCOMPARE(progress.count(), 0);
     for (const auto& n : copper->nodes)
-        QCOMPARE(n->texture, textures.value(n->id));
+        QCOMPARE(renderer.nodeFramebuffer(n), textures.value(n->id));
     QCOMPARE(renderer.readNodeImage(albedo), before);
 
     // An edit there renders again.
-    albedo->isDirty = true;
+    albedo->markDirty();
     QVERIFY(renderToCompletion(renderer));
 }
 
@@ -276,9 +320,9 @@ void TestRenderer::removedTextureIsFreed()
     renderer.setTextures({copper});
     QVERIFY(renderToCompletion(renderer));
     for (const auto& n : sand->nodes)
-        QVERIFY(!n->texture);
+        QVERIFY(!renderer.nodeTexture(n));
     for (const auto& n : copper->nodes)
-        QVERIFY(n->texture);
+        QVERIFY(renderer.nodeTexture(n));
 }
 
 // An image node showing an asset, its image set after the node was first
@@ -359,7 +403,7 @@ void TestRenderer::rendersAShaderInstance()
     s.graph->addNode(node2);
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(compiled.size(), 1);
-    QCOMPARE(node2->shader, s.node->shader);
+    QCOMPARE(renderer.nodeProgram(node2), renderer.nodeProgram(s.node));
     QCOMPARE(renderer.readNodeImage(node2).pixelColor(32, 32), QColor(255, 0, 0));
 }
 
@@ -374,7 +418,7 @@ void TestRenderer::failedCompileKeepsTheLastGoodResult()
 
     QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
     s.doc->setShaderCode(s.shader, "vec4 process(vec2 uv)\n{\n    return prop_tnit;\n}\n");
-    QVERIFY(s.node->isDirty);
+    QVERIFY(!renderer.isNodeClean(s.node));
     QVERIFY(renderToCompletion(renderer));
     QCOMPARE(compiled.size(), 1);
     QVERIFY(!compiled[0][1].toBool());
@@ -597,7 +641,7 @@ void TestRenderer::gpuResetStopsRenderingAndNamesTheNode()
     project->textureWidth = project->textureHeight = 64;
     // The albedo node renders in any full pass, and something else
     // (what it depends on, at least) before it.
-    const QString victim = project->textureChannels[TextureChannel::Albedo];
+    const QString victim = project->textureChannels[TextureChannel::Albedo].node;
     QVERIFY(!victim.isEmpty());
     qputenv("TEXTURELAB_SIMULATE_GPU_RESET", victim.toUtf8());
     struct Restore {
@@ -616,12 +660,329 @@ void TestRenderer::gpuResetStopsRenderingAndNamesTheNode()
     // Nothing renders after it, and asking again doesn't restart it.
     const int after = rendered.count();
     for (const auto& node : project->nodes)
-        node->isDirty = true;
+        node->markDirty();
     renderer.update();
     QTest::qWait(200);
     QCOMPARE(rendered.count(), after);
     QVERIFY(!renderer.isRenderComplete());
     QCOMPARE(reset.count(), 1);
+}
+
+// Spec §A6.2: one program per generated source, not per node.
+void TestRenderer::nodesOfOneTypeShareAProgram()
+{
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 64;
+    auto a = project->library->createNode("blend");
+    auto b = project->library->createNode("blend");
+    auto c = project->library->createNode("perlinnoise");
+    for (const auto& n : {a, b, c})
+        project->addNode(n);
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.nodeProgram(a));
+    QCOMPARE(renderer.nodeProgram(a), renderer.nodeProgram(b));
+    QVERIFY(renderer.nodeProgram(c) != renderer.nodeProgram(a));
+    QCOMPARE(renderer.cachedProgramCount(), 2);
+
+    // The last node using a program takes it with it.
+    project->removeNode(c->id);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.cachedProgramCount(), 1);
+}
+
+// Spec M6: the worker renders several nodes per command, so a graph takes
+// far fewer round trips than it has nodes.
+void TestRenderer::rendersInBatches()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 128;
+    TextureRenderer renderer;
+    QSignalSpy progress(&renderer, &TextureRenderer::renderProgress);
+    QSignalSpy rendered(&renderer, &TextureRenderer::thumbnailGenerated);
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    // Every node reports its render...
+    QCOMPARE(rendered.count(), int(project->nodes.size()));
+    // ...in fewer batches than nodes, and the last report is complete.
+    QVERIFY2(progress.count() < project->nodes.size(),
+             qPrintable(QString::number(progress.count())));
+    QCOMPARE(progress.last()[0].toInt(), int(project->nodes.size()));
+
+    // An edit re-renders the node and what's downstream of it, nothing else.
+    rendered.clear();
+    auto albedo = project->getNodeById(project->textureChannels[TextureChannel::Albedo].node);
+    project->markNodeAsDirty(albedo);
+    QVERIFY(renderToCompletion(renderer));
+    QStringList ids;
+    for (const auto& args : rendered)
+        ids << args[0].toString();
+    QVERIFY(ids.contains(albedo->id));
+    QVERIFY(ids.size() < project->nodes.size());
+}
+
+// Spec §A6.2: render state is by id. Undoing a delete recreates the node
+// as a new object with the same id; it keeps its texture and renders again.
+void TestRenderer::recreatedNodeKeepsItsTexture()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 64;
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    auto old = project->getNodeById(project->textureChannels[TextureChannel::Albedo].node);
+    auto* fbo = renderer.nodeFramebuffer(old);
+    QVERIFY(fbo);
+    const QImage before = renderer.readNodeImage(old);
+
+    // The same node, as a new object (what undo does).
+    auto copy = project->library->createNode(old->typeName);
+    copy->id = old->id;
+    copy->randomSeed = old->randomSeed;
+    for (auto it = old->props.begin(); it != old->props.end(); ++it)
+        copy->props[it.key()]->setValue(it.value()->getValue());
+    project->nodes[old->id] = copy;
+    for (const auto& con : project->connections)
+        if (con->rightNode == old)
+            con->rightNode = copy;
+
+    QVERIFY(!renderer.nodeFramebuffer(copy)); // not bound until update()
+    QSignalSpy rendered(&renderer, &TextureRenderer::thumbnailGenerated);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.nodeFramebuffer(copy), fbo);
+    QVERIFY(!renderer.nodeFramebuffer(old));
+    bool renderedAgain = false;
+    for (const auto& args : rendered)
+        renderedAgain |= args[0].toString() == copy->id;
+    QVERIFY(renderedAgain);
+    QCOMPARE(renderer.readNodeImage(copy), before);
+}
+
+// Spec §A7.6: image textures belong to the renderer, by asset: one upload
+// however many nodes use the image, freed with the last of them.
+void TestRenderer::anImageIsUploadedOnce()
+{
+    QImage source(8, 8, QImage::Format_RGBA8888);
+    source.fill(QColor(10, 200, 30));
+    const QString id = AssetStore::instance().addImage(source);
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 32;
+    auto a = project->library->createNode("image");
+    auto b = project->library->createNode("image");
+    for (const auto& n : {a, b}) {
+        n->props["image"]->setValue(AssetStore::refForId(id));
+        project->addNode(n);
+    }
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.imageTextureCount(), 1);
+    QCOMPARE(renderer.readNodeImage(a).pixelColor(4, 4), QColor(10, 200, 30));
+    QCOMPARE(renderer.readNodeImage(b).pixelColor(4, 4), QColor(10, 200, 30));
+
+    project->removeNode(a->id);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.imageTextureCount(), 1);
+    b->props["image"]->setValue(QString());
+    project->markNodeAsDirty(b);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.imageTextureCount(), 0);
+}
+
+// A node with several outputs renders each to its own texture; a connection
+// reads the output it names, a channel shows the port it names, and a port
+// the node drops is freed (spec A-3b).
+void TestRenderer::rendersEveryOutputOfANode()
+{
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 16;
+    auto split = TextureNodePtr(new TwoOutputNode());
+    split->id = "split";
+    project->addNode(split);
+    auto out = project->library->createNode("output");
+    project->addNode(out);
+    auto con = project->addConnection(split, "b", out, out->inputs.value(0));
+    project->textureChannels[TextureChannel::Albedo] = ChannelRef("split", "a");
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.nodeTexture(split, "a"));
+    QVERIFY(renderer.nodeTexture(split, "b"));
+    QVERIFY(renderer.nodeTexture(split, "a") != renderer.nodeTexture(split, "b"));
+    QCOMPARE(renderer.nodeTexture(split), renderer.nodeTexture(split, "a"));
+    QCOMPARE(renderer.readNodeImage(split, "a").pixelColor(8, 8), QColor(Qt::red));
+    QCOMPARE(renderer.readNodeImage(split, "b").pixelColor(8, 8), QColor(Qt::blue));
+    QCOMPARE(renderer.readNodeImage(out).pixelColor(8, 8), QColor(Qt::blue));
+    const auto& channel = project->textureChannels[TextureChannel::Albedo];
+    QCOMPARE(renderer.readNodeImage(project->getNodeById(channel.node), channel.port)
+                 .pixelColor(8, 8),
+             QColor(Qt::red));
+
+    // Rewired to the other output: the downstream node re-renders.
+    project->removeConnection(con->id);
+    project->addConnection(split, "a", out, out->inputs.value(0));
+    QVERIFY(!renderer.isNodeClean(out));
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(out).pixelColor(8, 8), QColor(Qt::red));
+
+    // A third port, then back to one: textures follow the port list.
+    split->outputs = {"a", "b", "c"};
+    split->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(split, "c").pixelColor(8, 8), QColor(Qt::green));
+    split->outputs = {"a"};
+    split->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.nodeTexture(split, "b"), GLuint(0));
+    QCOMPARE(renderer.nodeTexture(split, "c"), GLuint(0));
+    QCOMPARE(renderer.readNodeImage(split, "a").pixelColor(8, 8), QColor(Qt::red));
+}
+
+// Viewed on its own, a texture shows each graph input's preview: black for a
+// colour, mid grey for a grayscale, a flat normal, the colour set, or what's
+// connected to its preview input.
+void TestRenderer::graphInputPreviewsByKind()
+{
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 16;
+    QList<TextureNodePtr> inputs;
+    for (int kind = 0; kind < 4; ++kind) {
+        auto n = project->library->createNode(GraphInputNode::kTypeName);
+        QVERIFY(n);
+        n->props["kind"]->setValue(qMin(kind, 2));
+        if (kind == 3) {
+            n->props["useFallback"]->setValue(true);
+            n->props["fallback"]->setValue(QColor(200, 40, 10));
+        }
+        project->addNode(n);
+        inputs << n;
+    }
+    // Test content plugged into the preview input wins over the kind and
+    // the colour set.
+    auto content = project->library->createNode("color");
+    content->props["color"]->setValue(QColor(20, 90, 220));
+    project->addNode(content);
+    project->addConnection(content, inputs[3], "preview");
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    auto near = [](const QColor& a, const QColor& b) {
+        return qAbs(a.red() - b.red()) <= 1 && qAbs(a.green() - b.green()) <= 1 &&
+               qAbs(a.blue() - b.blue()) <= 1 && a.alpha() == b.alpha();
+    };
+    const QList<QColor> expected{QColor(0, 0, 0), QColor(128, 128, 128),
+                                 QColor(128, 128, 255), QColor(20, 90, 220)};
+    for (int i = 0; i < 4; ++i) {
+        const QColor got = renderer.readNodeImage(inputs[i]).pixelColor(8, 8);
+        QVERIFY2(near(got, expected[i]), qPrintable(QString("kind %1: %2").arg(i).arg(got.name(QColor::HexArgb))));
+    }
+}
+
+// A shader with four outputs writes them in one pass, each to its own
+// port; "output" means the first; connections follow an output by id through
+// a reorder, and a removed output's connection is kept as a missing port
+// (spec B-4, §B3.6).
+void TestRenderer::rendersAFourOutputShader()
+{
+    auto s = makeShaderScene(QStringLiteral(
+        "void process(vec2 uv)\n{\n"
+        "    out_a = vec4(1.0, 0.0, 0.0, 1.0);\n"
+        "    out_b = vec4(0.0, 1.0, 0.0, 1.0);\n"
+        "    out_c = vec4(0.0, 0.0, 1.0, 1.0);\n"
+        "    out_d = vec4(0.25, 0.5, 0.75, 1.0) * 2.0;\n}\n"));
+    ShaderDefinition def = s.shader->shader->definition;
+    def.outputs.clear();
+    for (const QString& name : {"a", "b", "c", "d"}) {
+        ShaderPort out;
+        out.id = "o_" + name;
+        out.name = name;
+        def.outputs.append(out);
+    }
+    s.doc->setShaderDefinition(s.shader, def);
+    QCOMPARE(s.node->outputs, QStringList({"o_a", "o_b", "o_c", "o_d"}));
+    // The channel set in makeShaderScene said "output": the first.
+    QCOMPARE(s.graph->textureChannels[TextureChannel::Albedo].port, QString("o_a"));
+
+    auto out = s.graph->library->createNode("output");
+    s.graph->addNode(out);
+    s.graph->addConnection(s.node, "o_c", out, out->inputs.value(0));
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QSignalSpy compiled(&renderer, &TextureRenderer::shaderCompiled);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY2(compiled.size() == 1 && compiled[0][1].toBool(), "the shader compiles");
+    auto at = [&](const TextureNodePtr& n, const QString& port) {
+        return renderer.readNodeImage(n, port).pixelColor(32, 32);
+    };
+    QCOMPARE(at(s.node, "o_a"), QColor(255, 0, 0));
+    QCOMPARE(at(s.node, "o_b"), QColor(0, 255, 0));
+    QCOMPARE(at(s.node, "o_c"), QColor(0, 0, 255));
+    QCOMPARE(at(s.node, "o_d"), QColor(128, 255, 255)); // clamped
+    QCOMPARE(at(s.node, "output"), QColor(255, 0, 0));
+    QCOMPARE(at(out, QString()), QColor(0, 0, 255));
+
+    // Reordered: c is still c.
+    std::swap(def.outputs[0], def.outputs[2]);
+    s.doc->setShaderDefinition(s.shader, def);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(s.node, "o_c"), QColor(0, 0, 255));
+    QCOMPARE(at(s.node, "o_a"), QColor(255, 0, 0));
+    QCOMPARE(at(out, QString()), QColor(0, 0, 255));
+
+    // c removed (and the code with it): the connection stays, drawn missing.
+    def.outputs.removeAt(0);
+    s.doc->setShaderCode(s.shader, QStringLiteral(
+        "void process(vec2 uv)\n{\n"
+        "    out_a = vec4(1.0, 0.0, 0.0, 1.0);\n"
+        "    out_b = vec4(0.0, 1.0, 0.0, 1.0);\n"
+        "    out_d = vec4(1.0);\n}\n"));
+    s.doc->setShaderDefinition(s.shader, def);
+    QCOMPARE(s.node->missingOutputs(), QStringList({"o_c"}));
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.nodeTexture(s.node, "o_c"), GLuint(0));
+    QCOMPARE(at(s.node, "o_b"), QColor(0, 255, 0));
+}
+
+// Shared shader libraries (§B3.4): a shader renders with what it includes,
+// and editing the library recompiles it.
+void TestRenderer::libraryEditsRecompileTheirShaders()
+{
+    auto s = makeShaderScene(QStringLiteral(
+        "vec4 process(vec2 uv) { return vec4(tint(), 1.0); }\n"));
+    s.doc->insertShaderLibrary(0, ShaderLibrary{"base", "float level() { return 1.0; }\n", {}});
+    s.doc->insertShaderLibrary(1, ShaderLibrary{"colors", "vec3 tint() { return vec3(level(), 0.0, 0.0); }\n", {"base"}});
+    ShaderDefinition def = s.shader->shader->definition;
+    def.includes = {"colors"};
+    s.doc->setShaderDefinition(s.shader, def);
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY2(renderer.shaderCompiledOk(s.shader->textureId), "compiles with its includes");
+    auto at = [&]() { return renderer.readNodeImage(s.node, QString()).pixelColor(16, 16); };
+    QCOMPARE(at(), QColor(255, 0, 0));
+
+    // An edit to the included library's dependency.
+    s.doc->setShaderLibraryCode("base", "float level() { return 0.0; }\n");
+    s.doc->setShaderLibraryCode("colors", "vec3 tint() { return vec3(level(), 1.0, 0.0); }\n");
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(), QColor(0, 255, 0));
+
+    // A library error is the shader's error, on the library's line.
+    s.doc->setShaderLibraryCode("colors", "vec3 tint() {\n  return vec3(1.0)\n}\n");
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(!renderer.shaderCompiledOk(s.shader->textureId));
+    const auto problems = renderer.shaderProblems(s.shader->textureId);
+    QVERIFY(!problems.isEmpty());
+    QCOMPARE(problems.first().library, QStringLiteral("colors"));
 }
 
 int main(int argc, char** argv)

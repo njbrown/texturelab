@@ -21,9 +21,6 @@ class QOpenGLShader;
 class QOpenGLShaderProgram;
 class QOpenGLFramebufferObject;
 
-class TextureNode;
-typedef QSharedPointer<TextureNode> TextureNodePtr;
-
 struct RenderNodeInput {
     QString nodeId;
     QString inputName;
@@ -40,7 +37,10 @@ struct RenderProp {
 struct RenderCommand {
     QString nodeId;
 
+    // The first output's texture, and every output's, in port order.
     GLuint textureId;
+    QStringList outputNames;
+    QList<GLuint> outputTextureIds;
     GLuint shaderId;
     bool shaderLinked;
 
@@ -49,12 +49,6 @@ struct RenderCommand {
     int textureWidth;
     int textureHeight;
     float randomSeed;
-
-    // CPU processing support
-    bool usesCpuProcessing = false;
-    // Shared (not raw) so the node stays alive for the lifetime of this
-    // command even if it's removed from the project while queued/in-flight.
-    TextureNodePtr nodePtr;
 
     // Every input the node declares, connected or not. Uniform state lives on
     // the shader program, so an input left over from a previous render still
@@ -95,7 +89,9 @@ class RenderWorker : public QObject {
     // sleeps instead of spinning a core while idle.
     QWaitCondition queueChanged;
     std::atomic<bool> running;
-    QQueue<RenderCommand> renderQueue;
+    // Batches waiting, each rendered in one go (spec §A6.2): one
+    // make-current and one fence for all its nodes.
+    QQueue<QList<RenderCommand>> renderQueue;
 
     // Frees every GL object setup() created, then the context. Must run on
     // the thread that owns the context (the worker thread, at the end of
@@ -105,12 +101,16 @@ class RenderWorker : public QObject {
     void renderSinglePass(const RenderCommand& command);
     // Fences the commands issued so far, flushes and releases the context.
     GLsync fenceAndRelease();
+    // Renders a batch in order (a node may read one rendered before it in
+    // the same batch) and emits batchRendered.
+    void processBatch(const QList<RenderCommand>& batch);
 
 public:
     RenderWorker();
     ~RenderWorker();
 
-    void setRenderQueue(QQueue<RenderCommand> renderQueue);
+    // Queues a batch of nodes to render, in order.
+    void submitBatch(const QList<RenderCommand>& batch);
     void run();
     void kill();
     void processRenderCommand(const RenderCommand& command);
@@ -124,7 +124,7 @@ public:
 private:
 signals:
     // `fence` is the GLsync (as an integer, so it can cross threads in a
-    // queued signal) marking the end of this node's commands. The receiver
+    // queued signal) marking the end of the batch's commands. The receiver
     // owns it.
-    void nodeRendered(QString nodeId, GLuint textureId, quintptr fence);
+    void batchRendered(quintptr fence);
 };

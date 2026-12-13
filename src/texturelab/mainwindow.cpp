@@ -396,9 +396,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
     // From the Properties panel or a node's context menu.
     auto assignTextureChannel =
-        [this](const TextureChannel& name, const TextureNodePtr& node) {
+        [this](const TextureChannel& name, const TextureNodePtr& node, const QString& port) {
             if (!this->project || !node)
                 return;
+            const ChannelRef ref(node->id, port.isEmpty() ? node->outputs.value(0, "output") : port);
 
             auto syncViewer = [this]() {
                 this->passTextureChannelsToViewer3D();
@@ -411,28 +412,26 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
             if (name == TextureChannel::None) {
                 // Unassign this node from whichever channel it's in
                 for (auto ch : this->project->textureChannels.keys()) {
-                    if (this->project->textureChannels[ch] == node->id) {
-                        QString oldNodeId = node->id;
+                    if (this->project->textureChannels[ch] == ref) {
                         // Apply immediately, then push command (first-redo
                         // no-op)
                         this->project->textureChannels.remove(ch);
                         syncViewer();
                         if (undoStack)
                             undoStack->push(new TextureChannelAssignCommand(
-                                this->project, ch, oldNodeId, "", syncViewer));
+                                this->project, ch, ref, ChannelRef(), syncViewer));
                         break;
                     }
                 }
             }
             else {
-                QString oldNodeId =
-                    this->project->textureChannels.value(name, "");
+                const ChannelRef old = this->project->textureChannels.value(name);
                 // Apply immediately, then push command (first-redo no-op)
-                this->project->textureChannels[name] = node->id;
+                this->project->textureChannels[name] = ref;
                 syncViewer();
                 if (undoStack)
                     undoStack->push(new TextureChannelAssignCommand(
-                        this->project, name, oldNodeId, node->id, syncViewer));
+                        this->project, name, old, ref, syncViewer));
             }
             // The Properties panel shows the channel.
             if (this->propWidget)
@@ -441,7 +440,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connect(this->propWidget, &PropertiesWidget::textureChannelUpdated, this,
             assignTextureChannel);
     connect(this->graphWidget, &GraphWidget::textureChannelRequested, this,
-            assignTextureChannel);
+            [assignTextureChannel](TextureChannel channel, const TextureNodePtr& node) {
+                // The node's first output; the Properties panel picks others.
+                assignTextureChannel(channel, node, QString());
+            });
     connect(this->graphWidget, &GraphWidget::saveImageRequested, this,
             [this](const TextureNodePtr& node) {
                 this->view2DWidget->setSelectedNode(node);
@@ -459,10 +461,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
     // GPU details go to Sentry from TextureRenderer::setup(), where a
     // context is guaranteed current (see SystemInfo::reportGpuContext()).
-
-    // test texture rendering
-    //     auto renderer = new TextureRenderer();
-    //     renderer->testRendering();
 }
 
 TextureProjectPtr MainWindow::sceneTexture() const
@@ -483,39 +481,39 @@ void MainWindow::passTextureChannelsToViewer3D()
         return;
 
     for (auto channel : texture->textureChannels.keys()) {
-        auto nodeId = texture->textureChannels[channel];
+        const ChannelRef ref = texture->textureChannels[channel];
 
-        auto node = texture->getNodeById(nodeId);
+        auto node = texture->getNodeById(ref.node);
         if (!node)
             continue;
 
-        // Skip nodes whose FBO/shader aren't ready yet: textureId() would
-        // otherwise dereference a null texture. They'll be picked up on the
-        // next sync once the render worker has produced their texture.
-        if (!node->isGraphicsResourcesInitialized())
+        // Skip nodes the renderer has no texture for yet. They'll be picked
+        // up on the next sync once the render worker has produced it.
+        const GLuint textureId = renderer ? renderer->nodeTexture(node, ref.port) : 0;
+        if (!textureId)
             continue;
 
         switch (channel) {
         case TextureChannel::Albedo:
-            viewer->setAlbedoTexture(node->textureId());
+            viewer->setAlbedoTexture(textureId);
             break;
         case TextureChannel::Normal:
-            viewer->setNormalTexture(node->textureId());
+            viewer->setNormalTexture(textureId);
             break;
         case TextureChannel::Metalness:
-            viewer->setMetalnessTexture(node->textureId());
+            viewer->setMetalnessTexture(textureId);
             break;
         case TextureChannel::Roughness:
-            viewer->setRoughnessTexture(node->textureId());
+            viewer->setRoughnessTexture(textureId);
             break;
         case TextureChannel::Height:
-            viewer->setHeightTexture(node->textureId());
+            viewer->setHeightTexture(textureId);
             break;
         case TextureChannel::AO:
-            viewer->setAoTexture(node->textureId());
+            viewer->setAoTexture(textureId);
             break;
         case TextureChannel::Alpha:
-            viewer->setAlphaTexture(node->textureId());
+            viewer->setAlphaTexture(textureId);
             break;
         default:
             break;
@@ -556,7 +554,7 @@ void MainWindow::syncChannelLabelsToScene()
 
     // set labels from project state
     for (auto ch : project->textureChannels.keys()) {
-        auto nodeId = project->textureChannels[ch];
+        auto nodeId = project->textureChannels[ch].node;
         auto sceneNode = graphWidget->scene->nodes.value(nodeId);
         if (sceneNode)
             sceneNode->setChannel(channelName(ch));
@@ -663,7 +661,13 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
 
                 auto viewer = this->view3DWidget->viewer;
                 for (auto channel : this->project->textureChannels.keys()) {
-                    if (this->project->textureChannels[channel] == nodeId) {
+                    const ChannelRef ref = this->project->textureChannels[channel];
+                    if (ref.node == nodeId) {
+                        // texId is the node's first output; another port's
+                        // texture comes from the renderer.
+                        auto node = this->project->nodes.value(nodeId);
+                        if (node && renderer && node->outputs.value(0) != ref.port)
+                            texId = renderer->nodeTexture(node, ref.port);
                         switch (channel) {
                         case TextureChannel::Albedo:
                             viewer->setAlbedoTexture(texId);
@@ -1640,16 +1644,21 @@ void MainWindow::exportLegacyTexture()
     if (!project)
         return;
     // Allowed while the texture uses no format features (spec §A4.1): a
-    // shader node has no .texture form.
-    for (const auto& node : std::as_const(project->nodes))
-        if (node && node->isShaderInstance()) {
-            QMessageBox::information(
-                this, "Export as Legacy .texture",
-                QString("\"%1\" uses shader textures, which a .texture file can't "
-                        "hold. Save it as a .tlab instead.")
-                    .arg(project->name));
-            return;
-        }
+    // shader node, a graph input or a second output has no .texture form.
+    if (!tlab::graphFeatures(*project).isEmpty()) {
+        const bool shaders = std::any_of(project->nodes.begin(), project->nodes.end(),
+                                         [](const TextureNodePtr& n) {
+                                             return n && n->isShaderInstance();
+                                         });
+        QMessageBox::information(
+            this, "Export as Legacy .texture",
+            QString("\"%1\" uses %2, which a .texture file can't hold. Save it as a "
+                    ".tlab instead.")
+                .arg(project->name,
+                     shaders ? QStringLiteral("shader textures")
+                             : QStringLiteral("graph inputs or several outputs")));
+        return;
+    }
     // A .texture holds one texture: the active one.
     if (document->graphTextureCount() > 1) {
         auto choice = QMessageBox::information(
@@ -1956,11 +1965,12 @@ void MainWindow::handleExport(const QString& destination,
             const QString filename = namer.claim(baseName) + ".png";
             const QString fullPath = destination + "/" + filename;
 
-            if (!node->texture) {
+            QOpenGLFramebufferObject* rendered = r->nodeFramebuffer(node);
+            if (!rendered) {
                 failures << QString("%1: not rendered").arg(filename);
                 continue;
             }
-            ExportResult result = exporter.exportTexture(node->texture, fullPath,
+            ExportResult result = exporter.exportTexture(rendered, fullPath,
                                                          precision, components);
             if (result.success)
                 successCount++;
@@ -2204,6 +2214,41 @@ void MainWindow::connectProjectPanel()
             [this](const TextureProjectPtr& t) {
                 documentStack->push(new SetEntryTextureCommand(document, t->textureId));
             });
+    // Shared shader libraries (spec §B3.4): edited in the Shader Editor.
+    auto openLibrary = [this](const QString& name) {
+        if (!document || !document->shaderLibrary(name))
+            return;
+        clearShaderPreview();
+        shaderEditor->showLibrary(name);
+        layouts->switchTo("shader");
+        shaderEditorDock->toggleView(true);
+        shaderEditorDock->setAsCurrentTab();
+        shaderEditor->focusCode();
+    };
+    connect(p, &ProjectPanel::shaderLibraryActivated, this, openLibrary);
+    connect(p, &ProjectPanel::newShaderLibraryRequested, this, [this, openLibrary]() {
+        ShaderLibrary lib;
+        lib.name = document->uniqueLibraryName(QStringLiteral("library"));
+        lib.code = QStringLiteral(
+            "// Functions any shader can use: tick this library under Includes\n"
+            "// in its Interface panel. Shader parameters and inputs aren't\n"
+            "// visible here; pass what a function needs as arguments.\n"
+            "\n"
+            "float remap(float value, float lo, float hi)\n"
+            "{\n"
+            "    return clamp((value - lo) / (hi - lo), 0.0, 1.0);\n"
+            "}\n");
+        documentStack->push(
+            new AddShaderLibraryCommand(document, int(document->shaderLibraries.size()), lib));
+        openLibrary(lib.name);
+    });
+    connect(p, &ProjectPanel::renameShaderLibraryRequested, this,
+            [this](const QString& from, const QString& to) {
+                documentStack->push(new RenameShaderLibraryCommand(document, from, to));
+            });
+    connect(p, &ProjectPanel::deleteShaderLibraryRequested, this, [this](const QString& name) {
+        documentStack->push(new RemoveShaderLibraryCommand(document, name));
+    });
     connect(p, &ProjectPanel::importImagesRequested, this, &MainWindow::importImages);
     connect(p, &ProjectPanel::renameImageRequested, this,
             [this](const QString& id, const QString& name) {
@@ -2253,13 +2298,13 @@ void MainWindow::updateTextureThumbnail()
         return;
     // The texture's first channel (spec §A5 thumbnails): albedo if it has
     // one, else whichever is assigned first.
-    QString nodeId = project->textureChannels.value(TextureChannel::Albedo);
-    if (nodeId.isEmpty() && !project->textureChannels.isEmpty())
-        nodeId = project->textureChannels.first();
-    auto node = project->nodes.value(nodeId);
-    if (!node || !node->texture)
+    ChannelRef ref = project->textureChannels.value(TextureChannel::Albedo);
+    if (ref.isEmpty() && !project->textureChannels.isEmpty())
+        ref = project->textureChannels.first();
+    auto node = project->nodes.value(ref.node);
+    if (!node || !renderer->nodeTexture(node, ref.port))
         return;
-    const QImage image = renderer->readNodeImage(node);
+    const QImage image = renderer->readNodeImage(node, ref.port);
     if (!image.isNull())
         projectPanel->setTextureThumbnail(
             project, image.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));

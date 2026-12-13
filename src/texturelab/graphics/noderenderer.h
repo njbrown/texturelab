@@ -109,7 +109,9 @@ struct NodeRenderContext {
     QOpenGLFunctions_3_2_Core* gl;
     RenderResourceCache* cache;
 
+    // The first output; every output, in the node's port order.
     GLuint outputTextureId;
+    QList<GLuint> outputTextureIds;
     int textureWidth;
     int textureHeight;
     float randomSeed;

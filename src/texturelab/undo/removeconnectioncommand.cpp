@@ -50,7 +50,7 @@ void RemoveConnectionCommand::undo()
     auto left  = _project->getNodeById(_leftNodeId);
     auto right = _project->getNodeById(_rightNodeId);
     if (left && right)
-        _project->addConnection(left, right, _rightInput);
+        _project->addConnection(left, _leftOutput, right, _rightInput);
     if (_renderer)
         _renderer->update();
 }

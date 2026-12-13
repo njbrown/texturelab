@@ -55,6 +55,12 @@ signals:
     void exportImageRequested(const QString& assetId);
     void revealUsagesRequested(const QString& assetId);
 
+    // Shared shader libraries (§B3.4), by name.
+    void shaderLibraryActivated(const QString& name);
+    void newShaderLibraryRequested();
+    void renameShaderLibraryRequested(const QString& from, const QString& to);
+    void deleteShaderLibraryRequested(const QString& name);
+
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
@@ -68,6 +74,7 @@ private:
     QStringList selectedAssetIds() const;
     TextureProjectPtr textureFor(const QTreeWidgetItem* item) const;
     QString assetFor(const QTreeWidgetItem* item) const;
+    QString libraryFor(const QTreeWidgetItem* item) const;
     void saveCollapsed();
 
     TextureDocumentPtr document;
@@ -78,6 +85,7 @@ private:
     QTreeWidget* tree;
     QTreeWidgetItem* texturesSection = nullptr;
     QTreeWidgetItem* imagesSection = nullptr;
+    QTreeWidgetItem* librariesSection = nullptr;
     QToolButton* removeUnusedButton;
     bool rebuilding = false;
 };

@@ -114,8 +114,11 @@ void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture)
     texture->document = this;
     ensureTextureIds();
     // Undoing a shader texture's delete: its nodes find it again.
-    if (texture->isShader())
+    if (texture->isShader()) {
+        if (resolveIncludesOf(texture))
+            texture->shader->revision++;
         syncShaderInstances(texture->textureId);
+    }
     emit textureAdded(texture);
     emit texturesChanged();
 }
@@ -188,6 +191,7 @@ void TextureDocument::bindInstance(const TextureProjectPtr& texture,
     if (shader && !shader->isShader())
         shader.reset();
     instance->bind(shader, connected);
+    texture->syncOutputUses(node);
 }
 
 void TextureDocument::syncShaderInstances(const QString& shaderId)
@@ -221,8 +225,121 @@ void TextureDocument::setShaderDefinition(const TextureProjectPtr& shader,
     data.invalidDefinitionJson = QJsonObject();
     data.loadProblems.clear();
     data.revision++;
+    resolveIncludesOf(shader);
     syncShaderInstances(shader->textureId);
     emit shaderChanged(shader, true);
+}
+
+// --- shader libraries -------------------------------------------------------
+
+const ShaderLibrary* TextureDocument::shaderLibrary(const QString& name) const
+{
+    for (const auto& lib : shaderLibraries)
+        if (lib.name == name)
+            return &lib;
+    return nullptr;
+}
+
+QString TextureDocument::uniqueLibraryName(const QString& base) const
+{
+    if (!shaderLibrary(base))
+        return base;
+    for (int i = 2;; ++i) {
+        const QString name = base + QStringLiteral("-") + QString::number(i);
+        if (!shaderLibrary(name))
+            return name;
+    }
+}
+
+void TextureDocument::insertShaderLibrary(int index, const ShaderLibrary& library)
+{
+    shaderLibraries.insert(qBound(0, index, int(shaderLibraries.size())), library);
+    resolveShaderIncludes();
+    emit shaderLibrariesChanged();
+}
+
+void TextureDocument::removeShaderLibrary(const QString& name)
+{
+    shaderLibraries.removeIf([&](const ShaderLibrary& l) { return l.name == name; });
+    resolveShaderIncludes();
+    emit shaderLibrariesChanged();
+}
+
+void TextureDocument::renameShaderLibrary(const QString& from, const QString& to)
+{
+    if (from == to)
+        return;
+    for (auto& lib : shaderLibraries) {
+        if (lib.name == from)
+            lib.name = to;
+        lib.includes.replaceInStrings(QRegularExpression(
+                                          QStringLiteral("^%1$").arg(QRegularExpression::escape(from))),
+                                      to);
+    }
+    // Shaders' includes: their interface changes, as an edit would.
+    for (const auto& t : std::as_const(textures)) {
+        if (!t->isShader() || !t->shader || !t->shader->definition.includes.contains(from))
+            continue;
+        auto def = t->shader->definition;
+        def.includes.replaceInStrings(QRegularExpression(
+                                          QStringLiteral("^%1$").arg(QRegularExpression::escape(from))),
+                                      to);
+        t->shader->definition = def;
+        t->shader->revision++;
+        emit shaderChanged(t, true);
+    }
+    resolveShaderIncludes();
+    emit shaderLibraryRenamed(from, to);
+    emit shaderLibrariesChanged();
+}
+
+void TextureDocument::setShaderLibraryCode(const QString& name, const QString& code)
+{
+    for (auto& lib : shaderLibraries)
+        if (lib.name == name && lib.code != code) {
+            lib.code = code;
+            resolveShaderIncludes();
+            emit shaderLibrariesChanged();
+            return;
+        }
+}
+
+void TextureDocument::setShaderLibraryIncludes(const QString& name, const QStringList& includes)
+{
+    for (auto& lib : shaderLibraries)
+        if (lib.name == name && lib.includes != includes) {
+            lib.includes = includes;
+            resolveShaderIncludes();
+            emit shaderLibrariesChanged();
+            return;
+        }
+}
+
+bool TextureDocument::resolveIncludesOf(const TextureProjectPtr& shader)
+{
+    if (!shader || !shader->isShader() || !shader->shader)
+        return false;
+    auto& data = *shader->shader;
+    QList<ShaderProblem> problems;
+    const auto includes =
+        shadersource::resolveIncludes(data.definition.includes, shaderLibraries, &problems);
+    if (includes == data.includes && problems == data.includeProblems)
+        return false;
+    data.includes = includes;
+    data.includeProblems = problems;
+    return true;
+}
+
+void TextureDocument::resolveShaderIncludes()
+{
+    for (const auto& t : std::as_const(textures)) {
+        if (!resolveIncludesOf(t))
+            continue;
+        t->shader->revision++;
+        for (const auto& [texture, node] : shaderInstances(t->textureId))
+            texture->markNodeAsDirty(node);
+        emit shaderChanged(t, false);
+    }
 }
 
 // --- assets ---------------------------------------------------------------

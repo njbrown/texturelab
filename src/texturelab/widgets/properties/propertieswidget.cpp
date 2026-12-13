@@ -444,28 +444,42 @@ void PropertiesWidget::addBasePropsToLayout()
 {
     auto layout = (QVBoxLayout*)this->layout();
 
-    // texture channel
-    auto widget = new EnumPropWidget();
-
-    // determine value of prop
-    auto& channels = this->project->textureChannels;
-    int channelVal = 0;
-    for (auto key : channels.keys()) {
-        if (channels[key] == selectedNode->id) {
-            channelVal = (int)key;
-            break;
+    // Texture channel: one for each output port of a node that has several.
+    const QStringList ports = selectedNode->outputs.isEmpty()
+                                  ? QStringList{QStringLiteral("output")}
+                                  : selectedNode->outputs;
+    const auto& channels = this->project->textureChannels;
+    for (int i = 0; i < ports.size(); ++i) {
+        const QString port = ports[i];
+        // The props outlive their widgets (deleted later), so they're kept
+        // and reused.
+        EnumProp* prop = textureChannelProp;
+        if (ports.size() > 1) {
+            while (portChannelProps.size() <= i) {
+                auto* extra = new EnumProp();
+                extra->values = textureChannelProp->values;
+                portChannelProps.append(extra);
+            }
+            prop = portChannelProps[i];
+            prop->displayName = "Channel: " + selectedNode->outputLabel(port);
         }
+        int channelVal = 0;
+        for (auto it = channels.begin(); it != channels.end(); ++it) {
+            if (it.value() == ChannelRef(selectedNode->id, port)) {
+                channelVal = int(it.key());
+                break;
+            }
+        }
+        prop->setValue(channelVal);
+
+        auto widget = new EnumPropWidget();
+        widget->setProp(prop);
+        propWidgets.append(widget);
+        connect(widget, &EnumPropWidget::valueChanged, [=](int value) {
+            emit this->textureChannelUpdated((TextureChannel)value, this->selectedNode, port);
+        });
+        layout->addWidget(widget);
     }
-    textureChannelProp->setValue(channelVal);
-
-    widget->setProp(textureChannelProp);
-    propWidgets.append(widget);
-
-    connect(widget, &EnumPropWidget::valueChanged, [=](int value) {
-        emit this->textureChannelUpdated((TextureChannel)value,
-                                         this->selectedNode);
-    });
-    layout->addWidget(widget);
 
     randomSeedProp->setValue((int)this->selectedNode->randomSeed);
 

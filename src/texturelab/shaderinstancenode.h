@@ -35,6 +35,11 @@ public:
     QString propUniformName(const QString& prop) const override;
     QString inputLabel(const QString& port) const override;
     bool isInputMissing(const QString& port) const override;
+    // Output ports are the shader's output ids, in its order (the MRT
+    // locations); "output" in a file means the first.
+    QString outputLabel(const QString& port) const override;
+    void setUsedOutputs(const QSet<QString>& ports) override;
+    QStringList missingOutputs() const override;
 
     // (Re)builds the ports and props from `shader`'s interface, keeping the
     // current overrides. `connectedInputs` are the input ports something is
@@ -60,8 +65,8 @@ public:
     // "ref": {"texture"}, "seedOffset", "overrides", …}. readJson takes the
     // ref, seed, overrides and unknown keys; id, exportName and position
     // are the caller's, as for every node.
-    void readJson(const QJsonObject& nodeDef);
-    void writeJson(QJsonObject& nodeDef) const;
+    void readJson(const QJsonObject& nodeDef) override;
+    void writeJson(QJsonObject& nodeDef) const override;
 
     // Keys on the saved node this version doesn't know.
     QJsonObject unknownKeys;
@@ -76,6 +81,8 @@ private:
     QMap<QString, QString> inputNames; // input id -> GLSL name
     QMap<QString, QString> inputLabels;
     QSet<QString> missingInputs;
+    QMap<QString, QString> outputLabels;
+    QStringList usedMissingOutputs;
     QStringList typeMismatches;
     // Props dropped by a rebind. The Properties panel may still hold them
     // until it refreshes, so they're freed with the node.

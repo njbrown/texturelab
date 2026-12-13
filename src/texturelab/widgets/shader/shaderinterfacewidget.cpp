@@ -85,6 +85,12 @@ ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
         typeMenu->addAction(typeLabel(t), this, [this, t]() { addParam(t); });
     addParamButton->setMenu(typeMenu);
     bar->addWidget(addParamButton);
+    addOutputButton = barButton(":/icons/plus.svg", "Output",
+                                QStringLiteral("Add an output (up to %1)")
+                                    .arg(ShaderDefinition::kMaxOutputs),
+                                this);
+    connect(addOutputButton, &QToolButton::clicked, this, &ShaderInterfaceWidget::addOutput);
+    bar->addWidget(addOutputButton);
     bar->addStretch(1);
     upButton = barButton(QString(), "▲", "Move up", this);
     connect(upButton, &QToolButton::clicked, this, [this]() { moveSelected(-1); });
@@ -126,6 +132,56 @@ ShaderInterfaceWidget::ShaderInterfaceWidget(QWidget* parent) : QWidget(parent)
     error->setWordWrap(true);
     error->setVisible(false);
     layout->addWidget(error);
+
+    includesButton = new QToolButton(this);
+    includesButton->setObjectName("ShaderInterfaceIncludes");
+    includesButton->setPopupMode(QToolButton::InstantPopup);
+    includesButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    includesButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    includesButton->setToolTip("Shader libraries this shader's code can use. Their "
+                               "code goes before the shader's, in dependency order.");
+    auto* includesMenu = new QMenu(includesButton);
+    includesButton->setMenu(includesMenu);
+    connect(includesMenu, &QMenu::aboutToShow, this, [this, includesMenu]() {
+        includesMenu->clear();
+        if (!current || !document)
+            return;
+        const QStringList included = current->shader->definition.includes;
+        if (document->shaderLibraries.isEmpty())
+            includesMenu->addAction("No shader libraries yet: Project panel › "
+                                    "New Shader Library")
+                ->setEnabled(false);
+        for (const auto& lib : document->shaderLibraries) {
+            auto* a = includesMenu->addAction(lib.name + QStringLiteral(".lib.glsl"));
+            a->setCheckable(true);
+            a->setChecked(included.contains(lib.name));
+            const QString name = lib.name;
+            connect(a, &QAction::toggled, this, [this, name](bool on) {
+                if (!current)
+                    return;
+                auto def = current->shader->definition;
+                if (on && !def.includes.contains(name))
+                    def.includes.append(name);
+                else if (!on)
+                    def.includes.removeAll(name);
+                apply(def, on ? "Include Shader Library" : "Remove Shader Include");
+            });
+        }
+        // Includes whose library is gone: uncheck to drop them.
+        for (const auto& name : included) {
+            if (document->shaderLibrary(name))
+                continue;
+            auto* a = includesMenu->addAction(name + QStringLiteral(" (missing)"));
+            a->setCheckable(true);
+            a->setChecked(true);
+            connect(a, &QAction::toggled, this, [this, name](bool) {
+                auto def = current->shader->definition;
+                def.includes.removeAll(name);
+                apply(def, "Remove Shader Include");
+            });
+        }
+    });
+    layout->addWidget(includesButton);
 
     clamp = new QCheckBox("Clamp output to 0–1", this);
     clamp->setToolTip("Built-in nodes clamp. Off lets values beyond 1 through "
@@ -184,14 +240,18 @@ void ShaderInterfaceWidget::refresh()
 {
     const bool on = !!current;
     for (QWidget* w : std::initializer_list<QWidget*>{addInputButton, addParamButton, removeButton,
-                                                      upButton, downButton, tree, clamp})
+                                                      upButton, downButton, tree, clamp,
+                                                      includesButton})
         w->setEnabled(on);
+    addOutputButton->setEnabled(on && current->shader->definition.outputs.size() <
+                                          ShaderDefinition::kMaxOutputs);
     if (!on) {
         title->setText("Interface");
         tree->clear();
         inputsSection = paramsSection = outputsSection = nullptr;
         rebuildForm();
         budget->clear();
+        includesButton->setText("Includes: none  ▾");
         error->setVisible(false);
         return;
     }
@@ -201,6 +261,10 @@ void ShaderInterfaceWidget::refresh()
         QSignalBlocker block(clamp);
         clamp->setChecked(def.clampOutput);
     }
+    includesButton->setText(QStringLiteral("Includes: ") +
+                            (def.includes.isEmpty() ? QStringLiteral("none")
+                                                    : def.includes.join(QStringLiteral(", "))) +
+                            QStringLiteral("  ▾"));
     budget->setText(QStringLiteral("Uniforms %1 / %2   ·   Textures %3 / %4")
                         .arg(def.uniformVectors())
                         .arg(ShaderDefinition::kMaxUniformVectors)
@@ -334,6 +398,43 @@ void ShaderInterfaceWidget::addParam(PropType::Value type)
         selectItem(p.id);
 }
 
+bool ShaderInterfaceWidget::applyWithCode(const ShaderDefinition& after, const QString& code,
+                                          const QString& text)
+{
+    if (!current || !stack)
+        return false;
+    if (code == current->shader->code)
+        return apply(after, text);
+    stack->beginMacro(text);
+    const bool ok = apply(after, text);
+    if (ok)
+        stack->push(new ShaderCodeCommand(document, current, current->shader->code, code));
+    stack->endMacro();
+    return ok;
+}
+
+void ShaderInterfaceWidget::addOutput()
+{
+    if (!current)
+        return;
+    auto def = current->shader->definition;
+    if (def.outputs.size() >= ShaderDefinition::kMaxOutputs)
+        return;
+    ShaderPort out;
+    out.id = def.newId("o");
+    out.name = def.uniqueName("output");
+    out.label = out.name.left(1).toUpper() + out.name.mid(1);
+    // Going from one output to two changes the code contract (spec §B3.6):
+    // process() writes out_<name> instead of returning a value.
+    QString code = current->shader->code;
+    if (def.outputs.size() == 1)
+        code = shadersource::toMultiOutputCode(code, def.outputs[0].name);
+    def.outputs.append(out);
+    formItemId = out.id;
+    if (applyWithCode(def, code, "Add Shader Output"))
+        selectItem(out.id);
+}
+
 void ShaderInterfaceWidget::removeSelected()
 {
     const QString id = selectedId();
@@ -341,8 +442,18 @@ void ShaderInterfaceWidget::removeSelected()
         return;
     auto def = current->shader->definition;
     if (kindOf(id) == Kind::Output) {
-        error->setText("A shader needs its output.");
-        error->setVisible(true);
+        if (def.outputs.size() <= 1) {
+            error->setText("A shader needs an output.");
+            error->setVisible(true);
+            return;
+        }
+        def.outputs.removeIf([&](const ShaderPort& p) { return p.id == id; });
+        // Back to one output: process() returns it again.
+        QString code = current->shader->code;
+        if (def.outputs.size() == 1)
+            code = shadersource::toSingleOutputCode(code, def.outputs[0].name);
+        formItemId.clear();
+        applyWithCode(def, code, "Remove Shader Output");
         return;
     }
     def.inputs.removeIf([&](const ShaderPort& p) { return p.id == id; });
@@ -368,7 +479,7 @@ void ShaderInterfaceWidget::moveSelected(int delta)
             }
         return false;
     };
-    if (move(def.inputs) || move(def.params)) {
+    if (move(def.inputs) || move(def.params) || move(def.outputs)) {
         formItemId = id;
         apply(def, "Reorder Shader Interface");
         selectItem(id);

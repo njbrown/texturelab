@@ -61,6 +61,22 @@ Fixture makeFixture()
     return f;
 }
 
+QJsonObject jsonEntryOf(const QByteArray& zipBytes, const QString& name)
+{
+    mz_zip_archive zip = {};
+    if (!mz_zip_reader_init_mem(&zip, zipBytes.constData(), size_t(zipBytes.size()), 0))
+        return {};
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_file_to_heap(&zip, name.toUtf8().constData(), &size, 0);
+    QJsonObject obj;
+    if (data) {
+        obj = QJsonDocument::fromJson(QByteArray(static_cast<const char*>(data), int(size))).object();
+        mz_free(data);
+    }
+    mz_zip_reader_end(&zip);
+    return obj;
+}
+
 QJsonObject manifestOf(const QByteArray& zipBytes)
 {
     mz_zip_archive zip = {};
@@ -137,6 +153,12 @@ private slots:
     void usagesSkipComments();
     void previewSourcesRoundTripAndKeepImages();
     void sharedFixturesMatch();
+    void multiOutputCodeRewrites();
+    void multiOutputShadersSaveAndRequireTheFeature();
+    void includesResolveInDependencyOrder();
+    void includeProblemsAndLibraryLines();
+    void librariesRoundTripAndRequireTheFeature();
+    void libraryEditsUndo();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -265,7 +287,17 @@ void TestShaderTexture::validationRejectsBadInterfaces()
     out.id = QStringLiteral("o_2");
     out.name = QStringLiteral("second");
     twoOutputs.outputs.append(out);
-    QVERIFY(!twoOutputs.isValid()); // B-1: one output
+    QVERIFY(twoOutputs.isValid()); // up to 4 (B-4)
+    auto fiveOutputs = twoOutputs;
+    for (int i = 3; i <= 5; ++i) {
+        out.id = QStringLiteral("o_%1").arg(i);
+        out.name = QStringLiteral("extra%1").arg(i);
+        fiveOutputs.outputs.append(out);
+    }
+    QVERIFY(!fiveOutputs.isValid());
+    auto noOutputs = base;
+    noOutputs.outputs.clear();
+    QVERIFY(!noOutputs.isValid());
 
     auto noOptions = base;
     ShaderParam e;
@@ -428,12 +460,13 @@ void TestShaderTexture::onlyOverridesAreSaved()
     QCOMPARE(ov["p_scale"].toObject()["value"].toDouble(), 4.0);
 
     // A new default reaches the nodes that didn't override it.
+    const quint64 revision = f.instance->revision;
     auto def = f.shader->shader->definition;
     def.params[1].defaultValue = QJsonObject{{"r", 0.0}, {"g", 1.0}, {"b", 0.0}, {"a", 1.0}};
     f.doc->setShaderDefinition(f.shader, def);
     QCOMPARE(static_cast<ColorProp*>(f.instance->props["p_tint"])->value, QColor(0, 255, 0));
     QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 4.0);
-    QVERIFY(f.instance->isDirty);
+    QVERIFY(f.instance->revision != revision);
 }
 
 void TestShaderTexture::renamesKeepConnectionsAndOverrides()
@@ -785,6 +818,281 @@ void TestShaderTexture::sharedFixturesMatch()
         QVERIFY2(pr.open(QIODevice::ReadOnly), qPrintable(file));
         QCOMPARE(QString::fromUtf8(probs), QString::fromUtf8(pr.readAll()));
     }
+}
+
+// Adding a second output rewrites process() to write out_<name> (spec
+// §B3.6); going back to one output undoes it. Both forms compile.
+void TestShaderTexture::multiOutputCodeRewrites()
+{
+    const QString single = QStringLiteral(
+        "// returns the tint\n"
+        "vec4 helper(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+        "vec4 process(vec2 uv)\n{\n"
+        "    if (uv.x > 0.5) return helper(uv);\n"
+        "    return mix(vec4(0.0), prop_tint, (uv.y));\n}\n");
+    const QString multi = shadersource::toMultiOutputCode(single, "output");
+    QCOMPARE(multi, QStringLiteral(
+        "// returns the tint\n"
+        "vec4 helper(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+        "void process(vec2 uv)\n{\n"
+        "    if (uv.x > 0.5) { out_output = helper(uv); return; }\n"
+        "    { out_output = mix(vec4(0.0), prop_tint, (uv.y)); return; }\n}\n"));
+    QCOMPARE(shadersource::toSingleOutputCode(multi, "output"), single);
+    // No process to rewrite: unchanged.
+    QCOMPARE(shadersource::toMultiOutputCode("float f() { return 1.0; }", "output"),
+             QStringLiteral("float f() { return 1.0; }"));
+
+    ShaderDefinition def;
+    ShaderParam tint;
+    tint.id = "p_tint";
+    tint.name = "tint";
+    tint.type = PropType::Color;
+    def.params.append(tint);
+    def.outputs = shadersource::filterTemplateDefinition().outputs;
+    QVERIFY2(shadersource::validate(def, single).isEmpty(), "one output compiles");
+    ShaderPort second;
+    second.id = "o_second";
+    second.name = "second";
+    def.outputs.append(second);
+    const auto problems = shadersource::validate(def, multi + "\n");
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.isEmpty() ? QString() : problems.first().message));
+    // ES output locations are explicit; desktop ones are bound at link.
+    const QString es = shadersource::assemble(def, multi, true);
+    QVERIFY(es.contains("layout(location = 1) out vec4 _fragOut1;"));
+    QVERIFY(es.contains("vec4 out_second = vec4(0.0, 0.0, 0.0, 1.0);"));
+    QVERIFY(es.contains("_fragOut1 = clamp(out_second, 0.0, 1.0);"));
+    def.clampOutput = false;
+    QVERIFY(shadersource::assemble(def, multi, false).contains("_fragOut1 = out_second;"));
+}
+
+// A single-output shader's instance keeps the legacy file form; a second
+// output makes the file require multiOutput and connections name it.
+void TestShaderTexture::multiOutputShadersSaveAndRequireTheFeature()
+{
+    auto f = makeFixture();
+    auto out = f.graph->library->createNode("output");
+    f.graph->addNode(out);
+    auto con = f.graph->addConnection(f.instance, out, out->inputs.value(0));
+    QCOMPARE(con->leftNodeOutputName, QStringLiteral("o_out"));
+
+    auto written = tlab::write(*f.doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    QVERIFY(!manifestOf(written.bytes).value("requiredFeatures").toArray().contains(QJsonValue("multiOutput")));
+    const QString graphPath = f.graph->textureId + ".graph.json";
+    for (const auto& c : jsonEntryOf(written.bytes, graphPath).value("connections").toArray())
+        QCOMPARE(c.toObject().value("leftNodeOutput").toString(), QStringLiteral("output"));
+
+    // A second output.
+    auto def = f.shader->shader->definition;
+    ShaderPort mask;
+    mask.id = "o_mask";
+    mask.name = "mask";
+    mask.kind = "grayscale";
+    def.outputs.append(mask);
+    f.doc->setShaderCode(f.shader, shadersource::toMultiOutputCode(f.shader->shader->code, "output"));
+    f.doc->setShaderDefinition(f.shader, def);
+    QCOMPARE(f.instance->outputs, QStringList({"o_out", "o_mask"}));
+    auto out2 = f.graph->library->createNode("output");
+    f.graph->addNode(out2);
+    f.graph->addConnection(f.instance, "o_mask", out2, out2->inputs.value(0));
+
+    written = tlab::write(*f.doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    QVERIFY(manifestOf(written.bytes).value("requiredFeatures").toArray().contains(QJsonValue("multiOutput")));
+    QStringList ports;
+    for (const auto& c : jsonEntryOf(written.bytes, graphPath).value("connections").toArray())
+        if (c.toObject().value("leftNodeId").toString() == f.instance->id)
+            ports << c.toObject().value("leftNodeOutput").toString();
+    ports.sort();
+    QCOMPARE(ports, QStringList({"o_mask", "o_out"}));
+    QCOMPARE(jsonEntryOf(written.bytes, f.shader->textureId + ".shader.json")
+                 .value("outputs").toArray().size(), 2);
+
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    auto doc = Project::loadDocument(read);
+    auto graph = doc->entryTexture();
+    auto inst = graph->getNodeById(f.instance->id);
+    QCOMPARE(inst->outputs, QStringList({"o_out", "o_mask"}));
+    QStringList loaded;
+    for (const auto& con : graph->connections)
+        if (con->leftNode == inst)
+            loaded << con->leftNodeOutputName;
+    loaded.sort();
+    QCOMPARE(loaded, QStringList({"o_mask", "o_out"}));
+}
+
+namespace {
+ShaderLibrary lib(const QString& name, const QString& code, const QStringList& includes = {})
+{
+    return ShaderLibrary{name, code, includes};
+}
+QStringList namesOf(const QList<ResolvedInclude>& resolved)
+{
+    QStringList names;
+    for (const auto& r : resolved)
+        names << r.name;
+    return names;
+}
+} // namespace
+
+// Dependencies come first and each library once, whoever includes it.
+void TestShaderTexture::includesResolveInDependencyOrder()
+{
+    const QList<ShaderLibrary> libs = {lib("a", "float a() { return b() + c(); }", {"b", "c"}),
+                                       lib("b", "float b() { return c(); }", {"c"}),
+                                       lib("c", "float c() { return 1.0; }"),
+                                       lib("d", "float d() { return 2.0; }")};
+    QList<ShaderProblem> problems;
+    QCOMPARE(namesOf(shadersource::resolveIncludes({"a", "d", "c"}, libs, &problems)),
+             QStringList({"c", "b", "a", "d"}));
+    QVERIFY(problems.isEmpty());
+
+    ShaderDefinition def = shadersource::filterTemplateDefinition();
+    def.includes = {"a"};
+    const auto resolved = shadersource::resolveIncludes(def.includes, libs, nullptr);
+    const QString code = shadersource::filterTemplateCode() + "\nfloat useA() { return a(); }\n";
+    const auto compiled = shadersource::validate(def, code, resolved);
+    QVERIFY2(compiled.isEmpty(), qPrintable(compiled.isEmpty() ? QString() : compiled.first().message));
+    // Without the include the call is an error.
+    QVERIFY(!shadersource::validate(def, code).isEmpty());
+}
+
+void TestShaderTexture::includeProblemsAndLibraryLines()
+{
+    // Unknown, cycle and depth: errors, named after the library holding them.
+    QList<ShaderProblem> problems;
+    shadersource::resolveIncludes({"missing"}, {}, &problems);
+    QCOMPARE(problems.size(), 1);
+    QVERIFY(problems.first().message.contains("missing"));
+    QVERIFY(problems.first().library.isEmpty());
+
+    problems.clear();
+    const QList<ShaderLibrary> loop = {lib("x", "", {"y"}), lib("y", "", {"x"})};
+    const auto resolved = shadersource::resolveIncludes({"x"}, loop, &problems);
+    QCOMPARE(problems.size(), 1);
+    QVERIFY(problems.first().message.contains("x → y → x"));
+    QCOMPARE(problems.first().library, QStringLiteral("y"));
+    QCOMPARE(namesOf(resolved), QStringList({"y", "x"}));
+
+    problems.clear();
+    QList<ShaderLibrary> chain;
+    for (int i = 0; i <= shadersource::kMaxIncludeDepth; ++i)
+        chain << lib(QString("l%1").arg(i), "",
+                     i < shadersource::kMaxIncludeDepth ? QStringList{QString("l%1").arg(i + 1)}
+                                                        : QStringList{});
+    shadersource::resolveIncludes({"l0"}, chain, &problems);
+    QCOMPARE(problems.size(), 1);
+    QVERIFY(problems.first().message.contains("deep"));
+
+    // An error in a library lands on the library's own line.
+    const QList<ShaderLibrary> bad = {lib("good", "float g() { return 1.0; }\n"),
+                                      lib("bad", "float h() {\n  return 1.0\n}\n", {"good"})};
+    ShaderDefinition def = shadersource::filterTemplateDefinition();
+    def.includes = {"bad"};
+    const auto errors = shadersource::validate(
+        def, shadersource::filterTemplateCode(),
+        shadersource::resolveIncludes(def.includes, bad, nullptr));
+    QVERIFY(!errors.isEmpty());
+    QCOMPARE(errors.first().library, QStringLiteral("bad"));
+    QVERIFY2(errors.first().line == 2 || errors.first().line == 3,
+             qPrintable(QString::number(errors.first().line)));
+    const auto libProblems = shadersource::validateLibrary("bad", bad);
+    QVERIFY(!libProblems.isEmpty());
+    QCOMPARE(libProblems.first().library, QStringLiteral("bad"));
+    QVERIFY(shadersource::validateLibrary("good", bad).isEmpty());
+
+    // Driver logs map the same way.
+    QList<IncludeSpan> spans = {{"bad", 10, 3}};
+    const auto mapped = shadersource::parseDriverLog("0:11(5): error: syntax error", 20, spans);
+    QCOMPARE(mapped.size(), 1);
+    QCOMPARE(mapped.first().library, QStringLiteral("bad"));
+    QCOMPARE(mapped.first().line, 2);
+}
+
+// Libraries save as flat `<name>.lib.glsl` entries, need the feature, and
+// load back resolved into the shaders that include them.
+void TestShaderTexture::librariesRoundTripAndRequireTheFeature()
+{
+    auto f = makeFixture();
+    QVERIFY(!manifestOf(tlab::write(*f.doc, QByteArray(), "test").bytes).contains("shaderLibraries"));
+
+    f.doc->insertShaderLibrary(0, lib("base", "float base() { return 0.25; }\n"));
+    f.doc->insertShaderLibrary(1, lib("noise", "float n() { return base(); }\n", {"base"}));
+    auto def = f.shader->shader->definition;
+    def.includes = {"noise"};
+    f.doc->setShaderDefinition(f.shader, def);
+    QCOMPARE(namesOf(f.shader->shader->includes), QStringList({"base", "noise"}));
+    QVERIFY(f.shader->shader->includeProblems.isEmpty());
+
+    const auto written = tlab::write(*f.doc, QByteArray(), "test");
+    QVERIFY(written.ok);
+    const auto manifest = manifestOf(written.bytes);
+    QVERIFY(manifest.value("requiredFeatures").toArray().contains(QJsonValue("shaderLibraries")));
+    const auto entries = manifest.value("shaderLibraries").toArray();
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(entries[1].toObject().value("path").toString(), QStringLiteral("noise.lib.glsl"));
+    QCOMPARE(entries[1].toObject().value("includes").toArray().first().toString(),
+             QStringLiteral("base"));
+
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    QCOMPARE(read.shaderLibraries.size(), 2);
+    auto doc = Project::loadDocument(read);
+    QCOMPARE(doc->shaderLibraries, f.doc->shaderLibraries);
+    auto shader = doc->textureById(f.shader->textureId);
+    QVERIFY(shader && shader->shader);
+    QCOMPARE(namesOf(shader->shader->includes), QStringList({"base", "noise"}));
+
+    // Renaming follows into includes; removing leaves the shader an error.
+    const int revision = f.shader->shader->revision;
+    f.doc->renameShaderLibrary("base", "core");
+    QCOMPARE(f.doc->shaderLibraries[1].includes, QStringList({"core"}));
+    QCOMPARE(namesOf(f.shader->shader->includes), QStringList({"core", "noise"}));
+    QVERIFY(f.shader->shader->revision > revision);
+    f.doc->removeShaderLibrary("noise");
+    QCOMPARE(f.shader->shader->includeProblems.size(), 1);
+
+    // A bad name in the manifest fails the file.
+    auto broken = manifest;
+    auto list = broken.value("shaderLibraries").toArray();
+    auto first = list[0].toObject();
+    first["name"] = "../evil";
+    list[0] = first;
+    broken["shaderLibraries"] = list;
+    QVERIFY(!tlab::readBytes(withManifest(written.bytes, broken)).ok);
+}
+
+void TestShaderTexture::libraryEditsUndo()
+{
+    auto f = makeFixture();
+    QUndoStack stack;
+    stack.push(new AddShaderLibraryCommand(f.doc, 0, lib("base", "float b() { return 1.0; }\n")));
+    auto def = f.shader->shader->definition;
+    def.includes = {"base"};
+    stack.push(new ShaderDefinitionCommand(f.doc, f.shader, f.shader->shader->definition, def, "Include"));
+    stack.push(new RenameShaderLibraryCommand(f.doc, "base", "core"));
+    QCOMPARE(f.shader->shader->definition.includes, QStringList({"core"}));
+    stack.push(new ShaderLibraryCodeCommand(f.doc, "core", "float b() { return 1.0; }\n", "x"));
+    stack.push(new ShaderLibraryCodeCommand(f.doc, "core", "x", "float b() { return 2.0; }\n"));
+    QCOMPARE(stack.count(), 4); // typing merged
+    stack.push(new RemoveShaderLibraryCommand(f.doc, "core"));
+    QVERIFY(f.doc->shaderLibraries.isEmpty());
+    QCOMPARE(f.shader->shader->includeProblems.size(), 1);
+
+    stack.undo(); // remove
+    QCOMPARE(f.doc->shaderLibraries.size(), 1);
+    QVERIFY(f.shader->shader->includeProblems.isEmpty());
+    stack.undo(); // code
+    QCOMPARE(f.doc->shaderLibraries[0].code, QStringLiteral("float b() { return 1.0; }\n"));
+    stack.undo(); // rename
+    QCOMPARE(f.doc->shaderLibraries[0].name, QStringLiteral("base"));
+    QCOMPARE(f.shader->shader->definition.includes, QStringList({"base"}));
+    QCOMPARE(f.shader->shader->includes.first().name, QStringLiteral("base"));
+    stack.undo();
+    stack.undo();
+    QVERIFY(f.doc->shaderLibraries.isEmpty());
+    QVERIFY(f.shader->shader->includeProblems.isEmpty());
 }
 
 QTEST_MAIN(TestShaderTexture)

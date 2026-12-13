@@ -11,14 +11,41 @@ export interface AssembledShader {
 }
 
 export function assembleFragmentShader(node: TextureNode): AssembledShader {
-    const preamble = node.clampOutput
-        ? fragmentPreamble
-        : fragmentPreamble.replace("fragColor = clamp(result, 0.0, 1.0);", "fragColor = result;");
-    const prefix = preamble + randomLib + gradientLib + curveLib + node.uniformDeclarations() + "\n";
+    let preamble = fragmentPreamble;
+    const outputs = node.multiOutputNames();
+    if (outputs) preamble = multiOutputPreamble(preamble, outputs, node.clampOutput);
+    else if (!node.clampOutput) preamble = preamble.replace("fragColor = clamp(result, 0.0, 1.0);", "fragColor = result;");
+    // As shadersource::assemble: the built-in libraries, the shader's
+    // included libraries (§B3.4), then the declarations.
+    const prefix = preamble + randomLib + gradientLib + curveLib + "\n" + node.includeSource() + node.uniformDeclarations() + "\n";
     return {
         source: prefix + node.shaderSource,
         prefixLines: prefix.split("\n").length - 1,
     };
+}
+
+/** The fragment output a multi-output shader writes at `location`. */
+export const fragOutputName = (location: number): string => `_fragOut${location}`;
+
+/**
+ * The preamble for a shader with several outputs, as shadersource::assemble
+ * makes it: `void process` writes the `out_<name>` globals, and main()
+ * copies them (clamped unless told not to) to fragment output i.
+ */
+export function multiOutputPreamble(preamble: string, names: string[], clamp: boolean): string {
+    let outs = "";
+    let copies = "";
+    names.forEach((name, i) => {
+        const frag = fragOutputName(i);
+        outs += `layout(location = ${i}) out vec4 ${frag};\n`;
+        outs += `vec4 out_${name} = vec4(0.0, 0.0, 0.0, 1.0);\n`;
+        copies += clamp ? `${frag} = clamp(out_${name}, 0.0, 1.0);\n` : `${frag} = out_${name};\n`;
+    });
+    return preamble
+        .replace("vec4 process(vec2 uv);", "void process(vec2 uv);")
+        .replace("out vec4 fragColor;", outs)
+        .replace("vec4 result = process(v_texCoord);", "process(v_texCoord);")
+        .replace("fragColor = clamp(result, 0.0, 1.0);", copies);
 }
 
 export interface Program {

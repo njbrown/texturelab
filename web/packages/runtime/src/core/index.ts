@@ -11,6 +11,7 @@ export {
     type TextureDocument,
     type TextureConnection,
     type TextureChannel,
+    type ChannelRef,
     type LibraryVersion,
     type ParseOptions,
 } from "./document.js";
@@ -61,6 +62,7 @@ export {
     type ShaderTexture,
 } from "./shader.js";
 export { TextureNode, MultiPassNode } from "./node.js";
+export { GraphInputNode, GRAPH_INPUT_TYPE, GRAPH_INPUT_KINDS, type GraphInputKind } from "./graphinput.js";
 export * from "./props.js";
 export { Gradient, type GradientPoint } from "./gradient.js";
 export { Curve, type CurvePoint } from "./curve.js";

@@ -1,4 +1,5 @@
 #include "tlab.h"
+#include "../graphinputnode.h"
 
 #include "libraries/libversion.h"
 #include "package/assetstore.h"
@@ -27,7 +28,67 @@ const char* const kScenesFeature = "presentationScenes";
 QStringList knownFeatures()
 {
     return {QLatin1String(kCustomShadersFeature),
-            QLatin1String(kTextureInstancesFeature)};
+            QLatin1String(kTextureInstancesFeature),
+            QLatin1String(kMultiOutputFeature),
+            QLatin1String(kGraphInputsFeature),
+            QLatin1String(kShaderLibrariesFeature)};
+}
+
+QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
+                          const QList<ConnectionPtr>& connections,
+                          const QList<ChannelRef>& channels)
+{
+    bool shaders = false, multiOutput = false, graphInputs = false;
+    for (const auto& node : nodes) {
+        if (!node)
+            continue;
+        shaders |= node->isShaderInstance();
+        graphInputs |= node->typeName == QLatin1String(GraphInputNode::kTypeName);
+    }
+    // Ports as a file names them: a node's only output is "output".
+    QHash<QString, TextureNodePtr> byId;
+    for (const auto& node : nodes)
+        if (node)
+            byId.insert(node->id, node);
+    for (const auto& con : connections) {
+        if (!con || !con->leftNode)
+            continue;
+        const QString port = con->leftNode->fileOutputName(con->leftNodeOutputName);
+        multiOutput |= !port.isEmpty() && port != QLatin1String("output");
+    }
+    for (const auto& ref : channels) {
+        const auto node = byId.value(ref.node);
+        const QString port = node ? node->fileOutputName(ref.port) : ref.port;
+        multiOutput |= port != QLatin1String("output");
+    }
+    QStringList features;
+    if (shaders)
+        features << QLatin1String(kCustomShadersFeature)
+                 << QLatin1String(kTextureInstancesFeature);
+    if (multiOutput)
+        features << QLatin1String(kMultiOutputFeature);
+    if (graphInputs)
+        features << QLatin1String(kGraphInputsFeature);
+    return features;
+}
+
+QStringList graphFeatures(const TextureProject& texture)
+{
+    QStringList features = graphFeatures(texture.nodes.values(), texture.connections.values(),
+                                         texture.textureChannels.values());
+    // A shader with several outputs: an older app reads its shader.json as
+    // invalid and would render nothing.
+    if (texture.isShader() && texture.shader &&
+        texture.shader->definition.outputs.size() > 1 &&
+        !features.contains(QLatin1String(kMultiOutputFeature))) {
+        features << QLatin1String(kMultiOutputFeature);
+        QStringList ordered;
+        for (const auto& f : knownFeatures())
+            if (features.contains(f))
+                ordered << f;
+        features = ordered;
+    }
+    return features;
 }
 
 FileKind sniff(const QByteArray& head)
@@ -342,6 +403,28 @@ ReadResult readPackage(const QByteArray& bytes)
         pkg.sourceAssetNames.insert(id, path);
     }
 
+    // Shared shader libraries (§B3.4). Shaders compile against them, so a
+    // missing or misnamed one fails the file like a missing shader would.
+    QSet<QString> libraryNames;
+    for (const auto& item : manifest.value("shaderLibraries").toArray()) {
+        const QJsonObject entry = item.toObject();
+        ShaderLibrary lib;
+        lib.name = entry.value("name").toString();
+        const QString path = entry.value("path").toString();
+        if (!isValidLibraryName(lib.name) || libraryNames.contains(lib.name) ||
+            path != lib.name + QStringLiteral(".lib.glsl"))
+            return fail(damaged(QStringLiteral("bad shader library %1").arg(lib.name)));
+        const auto bytes = entryBytes(path);
+        if (!bytes)
+            return fail(damaged(QStringLiteral("missing shader library %1").arg(path)));
+        lib.code = QString::fromUtf8(*bytes);
+        for (const auto& inc : entry.value("includes").toArray())
+            if (inc.isString())
+                lib.includes.append(inc.toString());
+        libraryNames.insert(lib.name);
+        r.shaderLibraries.append(lib);
+    }
+
     // Presentation scenes (spec §C3). Optional: one that can't be read is
     // left out rather than failing the file, since scenes never change what
     // the textures render.
@@ -376,7 +459,7 @@ ReadResult readPackage(const QByteArray& bytes)
     static const QSet<QString> written = {
         "format", "formatVersion", "appVersion", "maxLibraryVersion",
         "requiredFeatures", "entryTexture", "textures", "assets", "export",
-        "scenes", "activeScene"};
+        "scenes", "activeScene", "shaderLibraries"};
     for (auto it = manifest.begin(); it != manifest.end(); ++it)
         if (!written.contains(it.key()))
             pkg.manifestExtra.insert(it.key(), it.value());
@@ -466,6 +549,7 @@ QByteArray graphJson(const TextureProjectPtr& texture, QJsonValue* exportSetting
         *exportSettings = settings;
     graph.insert("id", texture->textureId);
     graph.insert("name", texture->name);
+    graph.insert("interface", Project::textureInterface(*texture));
 
     // Connections name the output they leave from; every node has one,
     // "output", until multi-output (§A7.2).
@@ -513,10 +597,11 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     LibVersion maxLib = libVersionFromString(document.textures.first()->libraryVersion);
     QList<QPair<QString, QByteArray>> graphs; // entry name -> bytes
     QJsonArray textures;
-    bool usesShaders = false;
+    QSet<QString> features;
     for (const auto& texture : document.textures) {
         if (texture->isShader() && texture->shader) {
-            usesShaders = true;
+            features.insert(QLatin1String(kCustomShadersFeature));
+            features.insert(QLatin1String(kTextureInstancesFeature));
             const ShaderTextureData& data = *texture->shader;
             const QJsonObject def = data.invalidDefinitionJson.isEmpty()
                                         ? data.definition.toJson()
@@ -526,6 +611,8 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
             const QString codeName = texture->textureId + QStringLiteral(".shader.glsl");
             graphs.append({defName, QJsonDocument(def).toJson(QJsonDocument::Indented)});
             graphs.append({codeName, data.code.toUtf8()});
+            for (const auto& f : graphFeatures(*texture))
+                features.insert(f);
 
             QJsonObject entry = texture->packageEntry;
             entry.insert("id", texture->textureId);
@@ -536,8 +623,8 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
             textures.append(entry);
             continue;
         }
-        for (const auto& node : std::as_const(texture->nodes))
-            usesShaders |= node && node->isShaderInstance();
+        for (const auto& f : graphFeatures(*texture))
+            features.insert(f);
 
         // Export settings are the document's; the texture's copy is ignored.
         texture->exportFilePattern = document.exportFilePattern;
@@ -558,6 +645,19 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
         if (it.value().value("origin").toString() == QLatin1String("project"))
             used.insert(it.key());
 
+    // Shared shader libraries (§B3.4): `<name>.lib.glsl`, listed in the
+    // manifest with what each includes.
+    QJsonArray libraryEntries;
+    for (const auto& lib : document.shaderLibraries) {
+        const QString name = lib.name + QStringLiteral(".lib.glsl");
+        graphs.append({name, lib.code.toUtf8()});
+        libraryEntries.append(QJsonObject{{"name", lib.name},
+                                          {"path", name},
+                                          {"includes", QJsonArray::fromStringList(lib.includes)}});
+    }
+    if (!libraryEntries.isEmpty())
+        features.insert(QLatin1String(kShaderLibrariesFeature));
+
     QStringList assetIds(used.begin(), used.end());
     assetIds.sort(); // stable manifest order
 
@@ -567,16 +667,20 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     manifest.insert("formatVersion", kFormatVersion);
     manifest.insert("appVersion", appVersion);
     manifest.insert("maxLibraryVersion", libVersionToString(maxLib));
-    // Older readers must refuse a file whose graphs use shader textures
-    // (§B3): they'd drop the nodes.
+    // Older readers must refuse a file using what they don't know (§A4.1):
+    // they'd drop shader and graph input nodes, or connect every output's
+    // connections to the first.
     QJsonArray required;
-    if (usesShaders) {
-        required.append(QLatin1String(kCustomShadersFeature));
-        required.append(QLatin1String(kTextureInstancesFeature));
-    }
+    for (const auto& f : knownFeatures())
+        if (features.contains(f))
+            required.append(f);
     manifest.insert("requiredFeatures", required);
     manifest.insert("entryTexture", document.entryTexture()->textureId);
     manifest.insert("textures", textures);
+    if (libraryEntries.isEmpty())
+        manifest.remove("shaderLibraries");
+    else
+        manifest.insert("shaderLibraries", libraryEntries);
     QJsonObject exportSettings{{"filePattern", document.exportFilePattern},
                                {"destination", document.exportDestination}};
 
