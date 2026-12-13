@@ -3,8 +3,12 @@
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QMutexLocker>
+#include <QRegularExpression>
+
+#include "meshdata.h"
 
 AssetStore& AssetStore::instance()
 {
@@ -54,6 +58,10 @@ QString AssetStore::extensionForMime(const QString& mime)
         return QStringLiteral("jpg");
     if (mime == QLatin1String("image/webp"))
         return QStringLiteral("webp");
+    if (mime == QLatin1String("model/gltf-binary"))
+        return QStringLiteral("glb");
+    if (mime == QLatin1String("image/vnd.radiance"))
+        return QStringLiteral("hdr");
     return QStringLiteral("bin");
 }
 
@@ -169,6 +177,133 @@ QString AssetStore::addDataUri(const QString& uri, QString* error)
         return QString();
     }
     return addImage(image);
+}
+
+QString AssetStore::addModelBytes(const QByteArray& bytes, QString* error)
+{
+    if (bytes.size() > kMaxModelBytes) {
+        if (error)
+            *error = QStringLiteral("the model is larger than %1 MB").arg(kMaxModelBytes >> 20);
+        return QString();
+    }
+    const QString id = idForBytes(bytes);
+    {
+        QMutexLocker lock(&mutex);
+        if (entries.contains(id))
+            return id;
+    }
+    auto mesh = std::make_shared<MeshData>();
+    QString why;
+    if (!meshdata::loadGlb(bytes, mesh.get(), &why)) {
+        if (error)
+            *error = QStringLiteral("the model can't be used: %1").arg(why);
+        return QString();
+    }
+    Entry entry;
+    entry.bytes = bytes;
+    entry.info.id = id;
+    entry.info.mime = QStringLiteral("model/gltf-binary");
+    entry.info.kind = QStringLiteral("model");
+    entry.info.size = bytes.size();
+    entry.info.vertexCount = mesh->vertexCount();
+    entry.info.triangleCount = mesh->triangleCount();
+    mesh->normalize();
+    entry.mesh = mesh;
+    QMutexLocker lock(&mutex);
+    entries.insert(id, entry);
+    return id;
+}
+
+QSize AssetStore::radianceSize(const QByteArray& bytes)
+{
+    if (!bytes.startsWith("#?RADIANCE") && !bytes.startsWith("#?RGBE"))
+        return QSize();
+    // Header lines up to a blank line, then "-Y <h> +X <w>".
+    const int blank = bytes.indexOf("\n\n");
+    if (blank < 0 || blank > 64 * 1024)
+        return QSize();
+    const int end = bytes.indexOf('\n', blank + 2);
+    const QString line = QString::fromLatin1(bytes.mid(blank + 2, end - blank - 2)).trimmed();
+    static const QRegularExpression re(QStringLiteral("^[-+]Y (\\d+) [-+]X (\\d+)$"));
+    const auto m = re.match(line);
+    if (!m.hasMatch())
+        return QSize();
+    return QSize(m.captured(2).toInt(), m.captured(1).toInt());
+}
+
+QString AssetStore::addEnvironmentBytes(const QByteArray& bytes, QString* error)
+{
+    const QSize size = radianceSize(bytes);
+    if (!size.isValid() || size.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("not a Radiance .hdr image");
+        return QString();
+    }
+    if (bytes.size() > kMaxModelBytes || size.width() > kMaxImageSide ||
+        size.height() > kMaxImageSide) {
+        if (error)
+            *error = QStringLiteral("the environment is too large");
+        return QString();
+    }
+    const QString id = idForBytes(bytes);
+    QMutexLocker lock(&mutex);
+    if (entries.contains(id))
+        return id;
+    Entry entry;
+    entry.bytes = bytes;
+    entry.info.id = id;
+    entry.info.mime = QStringLiteral("image/vnd.radiance");
+    entry.info.kind = QStringLiteral("environment");
+    entry.info.size = bytes.size();
+    entry.info.width = size.width();
+    entry.info.height = size.height();
+    entry.info.bitDepth = 32;
+    entries.insert(id, entry);
+    return id;
+}
+
+QString AssetStore::addFile(const QString& path, QString* error)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != QLatin1String("glb") && suffix != QLatin1String("hdr"))
+        return addImageFile(path, error);
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = file.errorString();
+        return QString();
+    }
+    if (file.size() > kMaxModelBytes) {
+        if (error)
+            *error = QStringLiteral("the file is larger than %1 MB").arg(kMaxModelBytes >> 20);
+        return QString();
+    }
+    const QByteArray bytes = file.readAll();
+    return suffix == QLatin1String("glb") ? addModelBytes(bytes, error)
+                                          : addEnvironmentBytes(bytes, error);
+}
+
+std::shared_ptr<const MeshData> AssetStore::model(const QString& id) const
+{
+    QByteArray bytes;
+    {
+        QMutexLocker lock(&mutex);
+        auto it = entries.constFind(id);
+        if (it == entries.constEnd() || it->info.kind != QLatin1String("model"))
+            return nullptr;
+        if (it->mesh)
+            return it->mesh;
+        bytes = it->bytes;
+    }
+    auto mesh = std::make_shared<MeshData>();
+    if (!meshdata::loadGlb(bytes, mesh.get()))
+        return nullptr;
+    mesh->normalize();
+    QMutexLocker lock(&mutex);
+    auto it = entries.constFind(id);
+    if (it != entries.constEnd())
+        it->mesh = mesh;
+    return mesh;
 }
 
 bool AssetStore::contains(const QString& id) const

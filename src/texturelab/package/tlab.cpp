@@ -2,6 +2,7 @@
 #include "../graphinputnode.h"
 
 #include "libraries/libversion.h"
+#include "meshdata.h"
 #include "package/assetstore.h"
 #include "package/zipguard.h"
 #include "project.h"
@@ -31,7 +32,9 @@ QStringList knownFeatures()
             QLatin1String(kTextureInstancesFeature),
             QLatin1String(kMultiOutputFeature),
             QLatin1String(kGraphInputsFeature),
-            QLatin1String(kShaderLibrariesFeature)};
+            QLatin1String(kShaderLibrariesFeature),
+            QLatin1String(kAssetModelsFeature),
+            QLatin1String(kHdrAssetsFeature)};
 }
 
 QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
@@ -386,7 +389,8 @@ ReadResult readPackage(const QByteArray& bytes)
         const QString id = entry.value("id").toString();
         const QString path = entry.value("path").toString();
         const QString kind = entry.value("kind").toString();
-        if (kind != QLatin1String("image"))
+        if (kind != QLatin1String("image") && kind != QLatin1String("model") &&
+            kind != QLatin1String("environment"))
             return fail(newer(QStringLiteral("%1 assets").arg(kind)));
         const auto data = entryBytes(path);
         if (!data)
@@ -394,10 +398,25 @@ ReadResult readPackage(const QByteArray& bytes)
         if (AssetStore::idForBytes(*data) != id)
             return fail(damaged(QStringLiteral("asset %1 doesn't match its hash").arg(path)));
         const QString mime = entry.value("mime").toString();
-        if (AssetStore::sniffImageMime(*data) != mime)
-            return fail(damaged(QStringLiteral("asset %1 isn't a %2").arg(path, mime)));
         QString error;
-        if (AssetStore::instance().addImageBytes(*data, &error) != id)
+        QString added;
+        if (kind == QLatin1String("model")) {
+            if (mime != QLatin1String("model/gltf-binary") || !meshdata::looksLikeGlb(*data))
+                return fail(damaged(QStringLiteral("asset %1 isn't a %2").arg(path, mime)));
+            added = AssetStore::instance().addModelBytes(*data, &error);
+        }
+        else if (kind == QLatin1String("environment")) {
+            if (mime != QLatin1String("image/vnd.radiance") ||
+                !AssetStore::radianceSize(*data).isValid())
+                return fail(damaged(QStringLiteral("asset %1 isn't a %2").arg(path, mime)));
+            added = AssetStore::instance().addEnvironmentBytes(*data, &error);
+        }
+        else {
+            if (AssetStore::sniffImageMime(*data) != mime)
+                return fail(damaged(QStringLiteral("asset %1 isn't a %2").arg(path, mime)));
+            added = AssetStore::instance().addImageBytes(*data, &error);
+        }
+        if (added != id)
             return fail(damaged(QStringLiteral("asset %1: %2").arg(path, error)));
         pkg.assetEntries.insert(id, entry);
         pkg.sourceAssetNames.insert(id, path);
@@ -644,6 +663,9 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     for (auto it = pkg.assetEntries.begin(); it != pkg.assetEntries.end(); ++it)
         if (it.value().value("origin").toString() == QLatin1String("project"))
             used.insert(it.key());
+    // Scenes refer to models and environments.
+    for (const auto& scene : document.savedScenes())
+        collectAssetRefs(scene->toJson(), used);
 
     // Shared shader libraries (§B3.4): `<name>.lib.glsl`, listed in the
     // manifest with what each includes.
@@ -700,15 +722,33 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
         a.insert("mime", info.mime);
         a.insert("kind", info.kind);
         a.insert("size", double(info.size));
-        a.insert("width", info.width);
-        a.insert("height", info.height);
-        a.insert("bitDepth", info.bitDepth);
+        if (info.kind == QLatin1String("model")) {
+            a.remove("width");
+            a.remove("height");
+            a.remove("bitDepth");
+            a.insert("vertices", info.vertexCount);
+            a.insert("triangles", info.triangleCount);
+            features.insert(QLatin1String(kAssetModelsFeature));
+        }
+        else {
+            a.insert("width", info.width);
+            a.insert("height", info.height);
+            a.insert("bitDepth", info.bitDepth);
+        }
+        if (info.kind == QLatin1String("environment"))
+            features.insert(QLatin1String(kHdrAssetsFeature));
         if (!a.contains("origin"))
             a.insert("origin", QStringLiteral("auto"));
         assets.append(a);
         result.assetNames.insert(id, name);
     }
     manifest.insert("assets", assets);
+    // Asset kinds add features too.
+    required = QJsonArray();
+    for (const auto& f : knownFeatures())
+        if (features.contains(f))
+            required.append(f);
+    manifest.insert("requiredFeatures", required);
     manifest.insert("export", exportSettings);
 
     // Presentation scenes: an optional feature (§A4.1), so a reader that

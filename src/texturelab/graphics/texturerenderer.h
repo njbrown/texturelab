@@ -52,6 +52,9 @@ class TextureRenderer : public QObject {
     struct InFlightNode {
         QString id;
         GLuint texture = 0;
+        const TextureNode* node = nullptr;
+        // The texture it belongs to: the active one, or a background one.
+        TextureProjectPtr owner;
     };
     QList<InFlightNode> inFlight;
 
@@ -162,6 +165,16 @@ public:
     // Every texture of the open document. Nodes in none of them (and not in
     // the active project) are freed on the next update().
     void setTextures(const QList<TextureProjectPtr>& textures);
+    // Textures to keep rendered besides the active one (the ones scenes
+    // show, spec §C3 "Channels are rendered live"), in priority order. They
+    // render when the active texture has nothing left to render, and
+    // backgroundTextureRendered() follows each batch of theirs. Only those
+    // also in setTextures() render.
+    void setBackgroundTextures(const QList<TextureProjectPtr>& textures);
+    const QList<TextureProjectPtr>& backgroundTextureList() const { return backgroundTextures; }
+    // Every node of `texture` rendered with its current inputs and none in
+    // flight.
+    bool isTextureRenderComplete(const TextureProjectPtr& texture) const;
     void update();
 
     // Every node rendered with its current inputs and props, and nothing in
@@ -235,6 +248,10 @@ public:
 
     TextureProjectPtr project;
     QList<TextureProjectPtr> textures;
+    QList<TextureProjectPtr> backgroundTextures;
+    // Background textures whose allocation failed at this size: not retried
+    // until their size changes.
+    QHash<const TextureProject*, int> backgroundFailedAt;
     QOffscreenSurface* surface;
     QOpenGLContext* ctx;
     // glGetGraphicsResetStatus, when the driver has GL_ARB_robustness.
@@ -244,10 +261,16 @@ public:
 
 private:
     // False when the node's texture could not be allocated.
-    bool initializeNodeGraphicsResources(RenderNode& rn, const TextureNodePtr& node);
+    bool initializeNodeGraphicsResources(RenderNode& rn, const TextureNodePtr& node,
+                                         const TextureProjectPtr& owner);
     // False when the FBO could not be allocated — almost always the GPU being
     // out of memory for a w*h*16-byte RGBA32F target per node.
-    bool createNodeTexture(RenderNode& rn, const TextureNodePtr& node);
+    // At `owner`'s size (the active texture's when null).
+    bool createNodeTexture(RenderNode& rn, const TextureNodePtr& node,
+                           const TextureProjectPtr& owner = TextureProjectPtr());
+    // Allocates and binds a background texture's nodes. False when they
+    // don't fit.
+    bool prepareBackground(const TextureProjectPtr& texture);
 
     // The inputs `node` would render with now.
     QList<RenderInputState> currentInputs(const RenderGraph& graph,
@@ -257,7 +280,7 @@ private:
     QSet<QString> staleNodes(const TextureProjectPtr& project) const;
     // The next nodes to render, in order: each one's inputs are clean or
     // earlier in the list. At most `limit`.
-    QList<TextureNodePtr> nextBatch(int limit) const;
+    QList<TextureNodePtr> nextBatch(const TextureProjectPtr& owner, int limit) const;
     // How many nodes one batch may hold at this resolution: 16 at 1K and
     // below, fewer above, so a batch stays well under a frame's worth of GPU
     // time at any size.
@@ -280,6 +303,8 @@ signals:
     void thumbnailGenerated(const QString& nodeId, GLuint texId,
                             const QPixmap& pixmap);
     void renderProgress(int clean, int total);
+    // A batch of a background texture's nodes finished rendering.
+    void backgroundTextureRendered(const TextureProjectPtr& texture);
     // The context was lost to a GPU reset (spec §B6) after rendering
     // `nodeId`, the prime suspect. Rendering stops; the views keep what
     // they last showed.

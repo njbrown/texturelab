@@ -85,7 +85,7 @@ void IblSampler::releaseResources()
     }
 }
 
-void IblSampler::init(const QString& panoramaPath)
+void IblSampler::init(const QString& panoramaPath, const QByteArray& panoramaBytes)
 {
     releaseResources();
 
@@ -157,7 +157,7 @@ void IblSampler::init(const QString& panoramaPath)
     vbo->allocate(data.constData(), data.count() * sizeof(float));
     vbo->release();
 
-    this->loadPanorama(panoramaPath);
+    this->loadPanorama(panoramaPath, panoramaBytes);
 
     // createSampleCube(gl);
 
@@ -193,20 +193,30 @@ void IblSampler::filterAll()
 
 // stbi_loadf_from_memory
 // https://stackoverflow.com/questions/32666824/qopengltexture-qt-from-raw-data-freeimage
-void IblSampler::loadPanorama(const QString& path)
+void IblSampler::loadPanorama(const QString& path, const QByteArray& bytes)
 {
-    int width, height, numComponents;
-    QFile file(path);
-    file.open(QFile::ReadOnly);
-    auto byteArray = file.readAll();
+    int width = 0, height = 0, numComponents = 0;
+    QByteArray byteArray = bytes;
+    if (byteArray.isEmpty()) {
+        QFile file(path);
+        if (file.open(QFile::ReadOnly))
+            byteArray = file.readAll();
+    }
 
-    auto textureData = stbi_loadf_from_memory(
-        (unsigned char*)byteArray.constData(), byteArray.length(), &width,
-        &height, &numComponents, 3);
-
-    if (!textureData) {
-        qFatal("Failed to load HDR panorama: %s", stbi_failure_reason());
-        return;
+    float* textureData = byteArray.isEmpty()
+                             ? nullptr
+                             : stbi_loadf_from_memory((unsigned char*)byteArray.constData(),
+                                                      byteArray.length(), &width, &height,
+                                                      &numComponents, 3);
+    // Embedded files are untrusted: a bad one shows grey, it doesn't abort.
+    static float grey[2 * 1 * 3] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    const bool fallback = !textureData;
+    if (fallback) {
+        qWarning("Failed to load HDR panorama %s: %s", qPrintable(path),
+                 stbi_failure_reason() ? stbi_failure_reason() : "no data");
+        textureData = grey;
+        width = 2;
+        height = 1;
     }
 
     // qDebug() << "Loaded HDR:" << width << "x" << height
@@ -225,7 +235,8 @@ void IblSampler::loadPanorama(const QString& path)
     text->setData(QOpenGLTexture::RGB, QOpenGLTexture::Float32, textureData);
 
     // Free stb_image buffer after uploading to GPU
-    stbi_image_free(textureData);
+    if (!fallback)
+        stbi_image_free(textureData);
 
     inputTexture = text;
 }

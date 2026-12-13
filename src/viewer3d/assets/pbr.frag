@@ -23,6 +23,9 @@
 #include <brdf.glsl>
 #include <punctual.glsl>
 #include <shadows.glsl>
+
+// The object doesn't receive shadows (it still casts them).
+uniform float u_IgnoreShadows;
 #include <ibl.glsl>
 #include <material_info.glsl>
 
@@ -264,7 +267,9 @@ void main()
         
         // Shadowed with the geometric normal: the normal map shouldn't move
         // the shadow's edge.
-        float shadowFactor = getShadow(light.shadow, v_Position, normalInfo.ng, l);
+        float shadowFactor = u_IgnoreShadows > 0.5
+                                 ? 1.0
+                                 : getShadow(light.shadow, v_Position, normalInfo.ng, l);
         vec3 lightIntensity = getLighIntensity(light, pointToLight) * shadowFactor;
         
         vec3 l_diffuse = lightIntensity * NdotL * BRDF_lambertian(baseColor.rgb);

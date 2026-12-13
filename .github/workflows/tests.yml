@@ -63,6 +63,11 @@ jobs:
         working-directory: web
         run: node --import ./tests/ts-resolve.mjs tests/shaders.ts
 
+      # 16-bit PNGs decoded at full precision (browsers make them 8-bit).
+      - name: Web 16-bit PNG decoder
+        working-directory: web
+        run: node --import ./tests/ts-resolve.mjs tests/png16.ts
+
       # The custom-shader Run gate (the infinite-loop fixture never runs on
       # its own) and recovery from a lost WebGL context.
       - name: Web shader gate

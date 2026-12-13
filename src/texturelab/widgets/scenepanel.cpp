@@ -1,9 +1,12 @@
 #include "scenepanel.h"
 
+#include "package/assetstore.h"
 #include "themedicon.h"
 #include "undo/documentcommands.h"
 
 #include <QComboBox>
+#include <QFileInfo>
+#include <QJsonObject>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -97,23 +100,45 @@ ScenePanel::ScenePanel(QWidget* parent) : QWidget(parent)
 
     addButton = new QToolButton(this);
     addButton->setIcon(themedToolIcon(":/icons/plus.svg"));
-    addButton->setToolTip("Add a light or a shadow catcher floor");
+    addButton->setToolTip("Add a light, an object, a camera bookmark or a shadow catcher");
     addButton->setPopupMode(QToolButton::InstantPopup);
     auto* addMenu = new QMenu(addButton);
-    addMenu->addAction("Directional Light", this,
-                       [this]() { addLight(SceneLight::Type::Directional); });
-    addMenu->addAction("Spot Light", this, [this]() { addLight(SceneLight::Type::Spot); });
-    addMenu->addAction("Point Light", this, [this]() { addLight(SceneLight::Type::Point); });
-    addMenu->addSeparator();
-    auto* floorAction = addMenu->addAction("Shadow Catcher Floor", this, &ScenePanel::addFloor);
-    connect(addMenu, &QMenu::aboutToShow, this, [this, addMenu, floorAction]() {
+    // Rebuilt each time: the project's models change.
+    connect(addMenu, &QMenu::aboutToShow, this, [this, addMenu]() {
+        addMenu->clear();
         const bool scene = document && document->activeScene;
-        floorAction->setEnabled(scene && !document->activeScene->hasFloor);
-        const bool room =
+        const bool lightRoom =
             scene && document->activeScene->lights.size() < PresentationScene::MaxLights;
-        for (auto* action : addMenu->actions())
-            if (action != floorAction && !action->isSeparator())
-                action->setEnabled(room);
+        const bool objectRoom =
+            scene && document->activeScene->objects.size() < PresentationScene::MaxObjects;
+        for (auto [label, type] : {std::pair{"Directional Light", SceneLight::Type::Directional},
+                                   std::pair{"Spot Light", SceneLight::Type::Spot},
+                                   std::pair{"Point Light", SceneLight::Type::Point}})
+            addMenu->addAction(label, this, [this, type = type]() { addLight(type); })
+                ->setEnabled(lightRoom);
+        addMenu->addSeparator();
+        auto* meshes = addMenu->addMenu("Object");
+        meshes->setEnabled(objectRoom);
+        for (const auto& mesh : PresentationScene::builtinMeshes())
+            meshes->addAction(mesh.displayName, this,
+                              [this, mesh]() { addObject(mesh.id, mesh.displayName); });
+        auto* models = addMenu->addMenu("Model from the Project");
+        if (document)
+            for (const auto& id : document->assetIds())
+                if (AssetStore::instance().info(id).kind == QLatin1String("model")) {
+                    const QString name = document->assetName(id);
+                    models->addAction(name, this, [this, id, name]() {
+                        addObject(AssetStore::refForId(id), QFileInfo(name).completeBaseName());
+                    });
+                }
+        models->setEnabled(objectRoom && !models->isEmpty());
+        if (models->isEmpty())
+            models->setToolTip("Import a .glb in the Project panel first");
+        addMenu->addAction("Camera Bookmark", this, &ScenePanel::addCameraBookmark)
+            ->setEnabled(scene);
+        addMenu->addSeparator();
+        addMenu->addAction("Shadow Catcher Floor", this, &ScenePanel::addFloor)
+            ->setEnabled(scene && !document->activeScene->hasFloor);
     });
     addButton->setMenu(addMenu);
     row->addWidget(addButton);
@@ -133,6 +158,10 @@ ScenePanel::ScenePanel(QWidget* parent) : QWidget(parent)
     connect(tree, &QTreeWidget::itemSelectionChanged, this, &ScenePanel::emitSelection);
     connect(tree, &QTreeWidget::itemChanged, this, &ScenePanel::onItemChanged);
     connect(tree, &QTreeWidget::customContextMenuRequested, this, &ScenePanel::showContextMenu);
+    connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item) {
+        if (item && item->data(0, KindRole).toInt() == int(SceneItemKind::Camera))
+            lookThrough(item->data(0, IdRole).toString());
+    });
 }
 
 void ScenePanel::setDocument(const TextureDocumentPtr& doc, QUndoStack* documentStack)
@@ -189,12 +218,28 @@ void ScenePanel::refresh()
         return item;
     };
 
-    add(nullptr, QString("Camera — %1° field of view").arg(qRound(s.camera.fov)),
-        int(SceneItemKind::Camera), QString());
+    auto* cameras = add(nullptr, "Cameras", kSection, "cameras");
+    for (int i = 0; i < s.cameras.size(); ++i) {
+        const SceneCamera& cam = s.cameras[i];
+        QStringList notes{QString("%1°").arg(qRound(cam.fov))};
+        if (cam.locked)
+            notes << "locked";
+        auto* item = add(cameras,
+                         QString("%1%2 — %3")
+                             .arg(i == s.activeCamera ? QString::fromUtf8("● ") : QString(),
+                                  cam.name, notes.join(", ")),
+                         int(SceneItemKind::Camera), cam.id);
+        item->setToolTip(0, i == s.activeCamera
+                                ? "The 3D view looks through this camera"
+                                : "Double-click to look through it");
+    }
+    cameras->setExpanded(true);
     const auto* env = PresentationScene::findEnvironment(s.environment);
     add(nullptr,
         QString("Environment — %1 (%2)")
-            .arg(env ? env->displayName : s.environment, backgroundLabel(s.view.background)),
+            .arg(env ? env->displayName
+                     : document->assetName(AssetStore::idFromRef(s.environment)),
+                 backgroundLabel(s.view.background)),
         int(SceneItemKind::Environment), QString());
     add(nullptr,
         QString("Post — %1, exposure %2%3")
@@ -225,15 +270,21 @@ void ScenePanel::refresh()
     lights->setExpanded(true);
 
     auto* objects = add(nullptr, "Objects", kSection, "objects");
-    const auto texture = document->textureById(s.texture);
-    const auto* mesh = PresentationScene::findMesh(s.mesh);
-    auto* object = add(objects,
-                       QString("%1 (%2) → %3")
-                           .arg(s.objectName, mesh ? mesh->displayName : s.mesh,
-                                texture ? texture->name : QString("the texture being edited")),
-                       int(SceneItemKind::Object), s.objectId);
-    object->setFlags(object->flags() | Qt::ItemIsUserCheckable);
-    object->setCheckState(0, s.objectVisible ? Qt::Checked : Qt::Unchecked);
+    for (const auto& o : s.objects) {
+        const auto texture = document->textureById(o.texture);
+        const auto* mesh = PresentationScene::findMesh(o.mesh);
+        const QString meshName =
+            mesh ? mesh->displayName
+                 : document->assetName(AssetStore::idFromRef(o.mesh));
+        auto* object = add(objects,
+                           QString("%1 (%2) → %3")
+                               .arg(o.name, meshName,
+                                    texture ? texture->name : QString("the texture being edited")),
+                           int(SceneItemKind::Object), o.id);
+        object->setFlags(object->flags() | Qt::ItemIsUserCheckable);
+        object->setCheckState(0, o.visible ? Qt::Checked : Qt::Unchecked);
+        object->setToolTip(0, "Tick to show or hide it. Delete removes it.");
+    }
     if (s.hasFloor) {
         auto* floor = add(objects, QString("%1 — shadow catcher").arg(s.floor.name),
                           int(SceneItemKind::Floor), s.floor.id);
@@ -378,12 +429,115 @@ void ScenePanel::deleteSelected()
     auto* item = tree->currentItem();
     if (!item)
         return;
-    if (item->data(0, KindRole).toInt() == int(SceneItemKind::Floor)) {
+    const int kind = item->data(0, KindRole).toInt();
+    const QString id = item->data(0, IdRole).toString();
+    if (kind == int(SceneItemKind::Floor)) {
         edit("Delete Shadow Catcher", [](PresentationScene& s) { s.hasFloor = false; });
         select(SceneItemKind::Object);
         return;
     }
+    if (kind == int(SceneItemKind::Object)) {
+        edit("Delete Object", [&](PresentationScene& s) {
+            const int i = s.objectIndex(id);
+            if (i >= 0)
+                s.objects.removeAt(i);
+        });
+        select(SceneItemKind::Object);
+        return;
+    }
+    if (kind == int(SceneItemKind::Camera)) {
+        // One camera always stays.
+        if (!document || !document->activeScene || document->activeScene->cameras.size() < 2)
+            return;
+        edit("Delete Camera", [&](PresentationScene& s) {
+            const QString active = s.camera().id;
+            for (int i = 0; i < s.cameras.size(); ++i)
+                if (s.cameras[i].id == id) {
+                    s.cameras.removeAt(i);
+                    break;
+                }
+            s.activeCamera = 0;
+            for (int i = 0; i < s.cameras.size(); ++i)
+                if (s.cameras[i].id == active)
+                    s.activeCamera = i;
+        });
+        select(SceneItemKind::Camera);
+        return;
+    }
     deleteSelectedLight();
+}
+
+void ScenePanel::addObject(const QString& mesh, const QString& name)
+{
+    if (!document || !document->activeScene ||
+        document->activeScene->objects.size() >= PresentationScene::MaxObjects)
+        return;
+    const PresentationScene& scene = *document->activeScene;
+    SceneObject object;
+    object.id = scene.uniqueId("o");
+    object.name = name;
+    object.mesh = mesh;
+    // Beside what's there already, on the same ground.
+    if (!scene.objects.isEmpty()) {
+        float right = -1e9f;
+        for (const auto& o : scene.objects) {
+            QVector3D min, max;
+            o.localBounds(min, max);
+            right = qMax(right, o.position.x() + max.x() * o.scale.x());
+        }
+        QVector3D min, max;
+        object.localBounds(min, max);
+        object.position.setX(right + 0.5f - min.x());
+        if (scene.hasFloor && scene.floor.snapToObject)
+            object.position.setY(scene.floorHeight() + 0.005f - (min.y() - object.heightScale));
+    }
+    edit("Add Object", [&](PresentationScene& s) { s.objects.append(object); });
+    select(SceneItemKind::Object, object.id);
+}
+
+void ScenePanel::duplicateObject(const QString& id)
+{
+    if (!document || !document->activeScene)
+        return;
+    const PresentationScene& scene = *document->activeScene;
+    const SceneObject* source = scene.object(id);
+    if (!source || scene.objects.size() >= PresentationScene::MaxObjects)
+        return;
+    SceneObject copy = *source;
+    copy.id = scene.uniqueId("o");
+    copy.name = source->name + " Copy";
+    QVector3D min, max;
+    copy.localBounds(min, max);
+    copy.position.setX(copy.position.x() + (max.x() - min.x()) * copy.scale.x() + 0.5f);
+    edit("Duplicate Object", [&](PresentationScene& s) { s.objects.append(copy); });
+    select(SceneItemKind::Object, copy.id);
+}
+
+void ScenePanel::addCameraBookmark()
+{
+    if (!document || !document->activeScene)
+        return;
+    const PresentationScene& scene = *document->activeScene;
+    // The view as it is now, as a new camera to come back to.
+    SceneCamera bookmark = scene.camera();
+    bookmark.id = scene.uniqueId("c");
+    bookmark.name = QString("Camera %1").arg(scene.cameras.size() + 1);
+    bookmark.locked = false;
+    bookmark.extra = QJsonObject();
+    edit("Add Camera Bookmark", [&](PresentationScene& s) {
+        s.cameras.append(bookmark);
+        s.activeCamera = int(s.cameras.size()) - 1;
+    });
+    select(SceneItemKind::Camera, bookmark.id);
+}
+
+void ScenePanel::lookThrough(const QString& cameraId)
+{
+    edit("Switch Camera", [&](PresentationScene& s) {
+        for (int i = 0; i < s.cameras.size(); ++i)
+            if (s.cameras[i].id == cameraId)
+                s.activeCamera = i;
+    });
 }
 
 void ScenePanel::renameScene()
@@ -414,8 +568,10 @@ void ScenePanel::onItemChanged(QTreeWidgetItem* item)
         });
     }
     else if (kind == int(SceneItemKind::Object)) {
-        edit(on ? "Show Object" : "Hide Object",
-             [&](PresentationScene& s) { s.objectVisible = on; });
+        edit(on ? "Show Object" : "Hide Object", [&](PresentationScene& s) {
+            if (SceneObject* o = s.object(id))
+                o->visible = on;
+        });
     }
     else if (kind == int(SceneItemKind::Floor)) {
         edit(on ? "Show Shadow Catcher" : "Hide Shadow Catcher",
@@ -456,6 +612,24 @@ void ScenePanel::showContextMenu(const QPoint& pos)
     else if (item && item->data(0, KindRole).toInt() == int(SceneItemKind::Floor)) {
         tree->setCurrentItem(item);
         menu.addAction("Delete Shadow Catcher", this, &ScenePanel::deleteSelected);
+    }
+    else if (item && item->data(0, KindRole).toInt() == int(SceneItemKind::Object)) {
+        tree->setCurrentItem(item);
+        const QString id = item->data(0, IdRole).toString();
+        const bool room = document->activeScene->objects.size() < PresentationScene::MaxObjects;
+        menu.addAction("Duplicate Object", this, [this, id]() { duplicateObject(id); })
+            ->setEnabled(room);
+        menu.addAction("Delete Object", this, &ScenePanel::deleteSelected);
+    }
+    else if (item && item->data(0, KindRole).toInt() == int(SceneItemKind::Camera)) {
+        tree->setCurrentItem(item);
+        const QString id = item->data(0, IdRole).toString();
+        const bool active = document->activeScene->camera().id == id;
+        menu.addAction("Look Through", this, [this, id]() { lookThrough(id); })
+            ->setEnabled(!active);
+        menu.addAction("Add Camera Bookmark", this, &ScenePanel::addCameraBookmark);
+        menu.addAction("Delete Camera", this, &ScenePanel::deleteSelected)
+            ->setEnabled(document->activeScene->cameras.size() > 1);
     }
     else {
         const bool room = document && document->activeScene &&

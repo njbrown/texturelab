@@ -53,7 +53,9 @@ public:
 
     IblSampler();
 
-    void loadPanorama(const QString& path);
+    // `bytes` when given (an embedded .hdr), else the file at `path`.
+    // Unreadable data gives a plain grey panorama rather than failing.
+    void loadPanorama(const QString& path, const QByteArray& bytes = QByteArray());
 
     // QOpenGLTexture* createCubemap(bool withMipmaps);
     // QOpenGLTexture* createLut();
@@ -72,7 +74,7 @@ public:
     void sampleLut(int distribution, int targetTextureId,
                    int currentTextureSize);
 
-    void init(const QString& panoramaPath);
+    void init(const QString& panoramaPath, const QByteArray& panoramaBytes = QByteArray());
 
     QOpenGLShaderProgram* createShader(const QString& vertSource,
                                        const QString& fragSource);

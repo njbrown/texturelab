@@ -62,7 +62,7 @@ void View3DWidget::reRender() { this->viewer->reRender(); }
 QImage View3DWidget::captureImage() const
 {
     const QSize size = (QSizeF(viewer->size()) * viewer->devicePixelRatioF()).toSize();
-    return viewer->renderImage(size, kCaptureSupersampling);
+    return viewer->renderImage(size, captureSupersampling);
 }
 
 void View3DWidget::copyToClipboard()

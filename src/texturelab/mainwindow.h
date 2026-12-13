@@ -5,6 +5,8 @@
 #include "document.h"
 #include "shaderpreview.h"
 #include "models.h"
+#include "scene.h"
+#include "viewer3d.h"
 #include <QCloseEvent>
 #include <QMap>
 #include <QDragEnterEvent>
@@ -105,6 +107,14 @@ protected:
     // The texture the active scene's object shows: a fixed one, or the
     // texture being edited.
     TextureProjectPtr sceneTexture() const;
+    // The texture a scene object shows: its own, or the one being edited.
+    TextureProjectPtr objectTexture(const SceneObject& object) const;
+    // The maps the renderer has for an object's channels.
+    ViewMaps mapsFor(const SceneObject& object) const;
+    // Whether a node of `texture` feeds a channel some object shows (and
+    // its height, for the shadows).
+    bool feedsSceneObject(const TextureProjectPtr& texture, const QString& nodeId,
+                          bool* height = nullptr) const;
     // Pushes the active scene into the 3D view.
     void applySceneToViewer();
     // Viewport light editing (spec §C5.3).
@@ -212,6 +222,8 @@ private:
     QTimer* projectPanelRefresh = nullptr;
     ads::CDockWidget* projectDock = nullptr;
     ScenePanel* scenePanel = nullptr;
+    class RenderPanel* renderPanel = nullptr;
+    ads::CDockWidget* renderDock = nullptr;
     ads::CDockWidget* sceneDock = nullptr;
     ShaderEditorWidget* shaderEditor = nullptr;
     ads::CDockWidget* shaderEditorDock = nullptr;

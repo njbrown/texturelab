@@ -66,7 +66,7 @@ public:
     // 2: the Project panel (M2).
     // 3: the Scene panel and the Presentation layout (M3).
     // 4: the Shader Editor panel and the Shader layout (M4).
-    static constexpr int kStateVersion = 4;
+    static constexpr int kStateVersion = 5;
 
 signals:
     void layoutChanged(const QString& id);

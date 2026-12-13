@@ -1,7 +1,10 @@
 #include "viewer3d.h"
+#include "meshdata.h"
 #include "rendersync.h"
 #include <QMatrix4x4>
 #include <QOpenGLWindow>
+#include <QPainter>
+#include <QPainterPath>
 #include <QQuaternion>
 #include <QVector3D>
 
@@ -55,7 +58,9 @@ Viewer3D::Viewer3D() : QOpenGLWidget()
     // arrive before the widget is first shown (and initializeGL runs) are
     // kept rather than dereferencing null. The shader is built on first
     // paint since needsUpdate starts true.
-    material = new Material();
+    ObjectSlot first;
+    first.material = new Material();
+    objects.append(first);
 }
 
 Viewer3D::~Viewer3D()
@@ -67,12 +72,17 @@ Viewer3D::~Viewer3D()
             renderer->releaseShadowMaps();
         delete floorMesh;
         floorMesh = nullptr;
+        for (auto& slot : objects)
+            slot.mesh.reset();
+        meshCache.clear();
         delete lineBuffer;
         lineBuffer = nullptr;
         delete lineVao;
         lineVao = nullptr;
         doneCurrent();
     }
+    for (auto& slot : objects)
+        delete slot.material;
 }
 
 void Viewer3D::Targets::release()
@@ -127,12 +137,6 @@ void Viewer3D::initializeGL()
     shaderCache->addShaderFile("textures.glsl", ":assets/textures.glsl");
     shaderCache->addShaderFile("tonemapping.glsl", ":assets/tonemapping.glsl");
 
-    // mainProgram = createMainShader();
-
-    // mesh = loadMesh();
-    // gltfMesh = loadMeshFromRc(":assets/cube.gltf");
-    gltfMesh = createSphere(this->gl, 2, 1000, 1000);
-
     gl->glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
 
     // setup matrices
@@ -153,17 +157,12 @@ void Viewer3D::initializeGL()
     renderer = new Renderer();
     renderer->init(this->gl);
     renderer->setLights(pendingLights);
-    // A model picked before the first paint.
-    if (currentModelType != QLatin1String("sphere")) {
-        const QString type = currentModelType;
-        currentModelType.clear();
-        doneCurrent();
-        setModel(type);
-        makeCurrent();
-    }
+    // Objects set before the first paint.
+    buildMeshes();
     loadedEnvPath = defaultEnvPath.isEmpty() ? QString(kFallbackEnvPath) : defaultEnvPath;
     renderer->loadEnvironment(loadedEnvPath,
-                              defaultEnvPath.isEmpty() ? kFallbackEnvRotation : defaultEnvRotation);
+                              defaultEnvPath.isEmpty() ? kFallbackEnvRotation : defaultEnvRotation,
+                              defaultEnvBytes);
 }
 
 void Viewer3D::setDefaultEnvironment(const QString path, float rotation)
@@ -207,9 +206,20 @@ QMatrix4x4 Viewer3D::projectionFor(const QSize& size) const
     QMatrix4x4 proj;
     // Near and far follow the distance, so zooming in doesn't clip.
     const float nearPlane = qMax(0.01f, (zoom - meshRadius * 2.0f) * 0.5f);
-    proj.perspective(fov, size.width() / float(qMax(1, size.height())), qMin(nearPlane, 1.0f),
-                     zoom * 20.0f + 1000.0f);
+    const float aspect = size.width() / float(qMax(1, size.height()));
+    proj.perspective(fovFor(aspect), aspect, qMin(nearPlane, 1.0f), zoom * 20.0f + 1000.0f);
     return proj;
+}
+
+float Viewer3D::fovFor(float aspect) const
+{
+    // An image wider than the view shows what the view shows across, as
+    // the frame guide outlines it, so the field of view narrows.
+    const float viewAspect = width() / float(qMax(1, height()));
+    if (aspect <= viewAspect || width() <= 0)
+        return fov;
+    const float half = std::atan(std::tan(qDegreesToRadians(fov) / 2.0f) * viewAspect / aspect);
+    return qRadiansToDegrees(half * 2.0f);
 }
 
 void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
@@ -223,11 +233,11 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
         settings.environmentLighting ? settings.environmentIntensity : 0.0f;
 
     if (shadowsDirty) {
-        // Displacement only pushes outwards (heights are 0..1).
-        const float radius = meshRadius + qMax(0.0f, material->heightScale);
+        QVector3D center;
+        float radius = 0.0f;
+        sceneBounds(center, radius);
         vao->bind();
-        renderer->renderShadowMaps(gltfMesh, material, worldMatrix, QVector3D(0, 0, 0), radius,
-                                   meshVisible, floor);
+        renderer->renderShadowMaps(drawItems(), center, radius, floor);
         shadowsDirty = false;
         ++shadowRenders;
     }
@@ -235,7 +245,7 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
     targets.scene->bind();
     gl->glViewport(0, 0, targets.size.width(), targets.size.height());
     gl->glClearDepthf(1.0);
-    // Alpha 0: whatever the model doesn't cover is background, which is
+    // Alpha 0: whatever the objects don't cover is background, which is
     // either drawn next (environment) or composited by post.
     gl->glClearColor(0, 0, 0, 0);
     gl->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -246,32 +256,7 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
 
     gl->glEnable(GL_DEPTH_TEST);
     gl->glDepthFunc(GL_LESS);
-
-    // render gltf mesh, double-sided: draw the back faces first and the
-    // front faces second so alpha-blended fragments composite back-to-front.
-    // Alpha accumulates as coverage, so the result is premultiplied over a
-    // transparent background. Only blend with an alpha map: blending under
-    // MSAA made captures differ by a bit between runs (NVIDIA), and an
-    // opaque surface doesn't need it.
-    const bool blend = material->alphaMapId != 0 || material->albedo.w() < 1.0f;
-    if (blend) {
-        gl->glEnable(GL_BLEND);
-        QOpenGLContext::currentContext()->extraFunctions()->glBlendFuncSeparate(
-            GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    }
-    gl->glEnable(GL_CULL_FACE);
-
-    if (gltfMesh && meshVisible) {
-        gl->glCullFace(GL_FRONT);
-        renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix, viewMatrix, proj);
-
-        gl->glCullFace(GL_BACK);
-        renderer->renderGltfMesh(gltfMesh, material, camPos, worldMatrix, viewMatrix, proj);
-    }
-
-    gl->glDisable(GL_CULL_FACE);
-    gl->glDisable(GL_BLEND);
-
+    drawObjects(proj);
     if (floor.enabled) {
         if (!floorMesh)
             floorMesh = createPlane(gl, 1, 1, 1, 1, PlaneOrientation::XZ);
@@ -281,6 +266,46 @@ void Viewer3D::renderScene(Targets& targets, const QMatrix4x4& proj)
 
     // MSAA resolve (a plain copy when there's no multisampling).
     QOpenGLFramebufferObject::blitFramebuffer(targets.resolve, targets.scene);
+}
+
+void Viewer3D::drawObjects(const QMatrix4x4& proj)
+{
+    // Opaque objects first, then the blended ones over them. Each is drawn
+    // double-sided: the back faces first and the front faces second so
+    // alpha-blended fragments composite back-to-front. Alpha accumulates as
+    // coverage, so the result is premultiplied over a transparent
+    // background. Only blend with an alpha map: blending under MSAA made
+    // captures differ by a bit between runs (NVIDIA), and an opaque surface
+    // doesn't need it.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& slot : objects) {
+            if (!slot.mesh || !slot.desc.visible)
+                continue;
+            Material* material = slot.material;
+            const bool blend = material->alphaMapId != 0 || material->albedo.w() < 1.0f;
+            if (blend != (pass == 1))
+                continue;
+            material->heightScale = slot.desc.heightScale;
+            material->tiling = slot.desc.tiling;
+            material->receiveShadows = slot.desc.receiveShadows;
+            if (blend) {
+                gl->glEnable(GL_BLEND);
+                QOpenGLContext::currentContext()->extraFunctions()->glBlendFuncSeparate(
+                    GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            }
+            gl->glEnable(GL_CULL_FACE);
+            // A mirroring transform turns the faces inside out.
+            const bool mirrored = slot.desc.transform.determinant() < 0;
+            gl->glCullFace(mirrored ? GL_BACK : GL_FRONT);
+            renderer->renderGltfMesh(slot.mesh.get(), material, camPos, slot.desc.transform,
+                                     viewMatrix, proj);
+            gl->glCullFace(mirrored ? GL_FRONT : GL_BACK);
+            renderer->renderGltfMesh(slot.mesh.get(), material, camPos, slot.desc.transform,
+                                     viewMatrix, proj);
+            gl->glDisable(GL_CULL_FACE);
+            gl->glDisable(GL_BLEND);
+        }
+    }
 }
 
 void Viewer3D::paintGL()
@@ -300,49 +325,178 @@ void Viewer3D::paintGL()
     shownViewProj = projectionFor(size) * viewMatrix;
     if (helpersVisible)
         drawOverlay(size);
+
+    if (frameGuideAspect > 0.0f) {
+        // What a render of that aspect shows; the rest dimmed (spec §C5.3).
+        const QRectF frame = frameGuideRect();
+        QPainter painter(this);
+        QPainterPath outside;
+        outside.addRect(QRectF(0, 0, width(), height()));
+        QPainterPath inside;
+        inside.addRect(frame);
+        painter.fillPath(outside.subtracted(inside), QColor(0, 0, 0, 110));
+        painter.setPen(QPen(QColor(255, 255, 255, 140), 1.0));
+        painter.drawRect(frame.adjusted(0.5, 0.5, -0.5, -0.5));
+        painter.end();
+    }
 }
 
-QImage Viewer3D::renderImage(const QSize& outSize, int supersampling, bool opaque)
+int Viewer3D::maxRenderTile() const
 {
+    int limit = 4096; // the VRAM budget: an RGBA16F MSAA target and its resolve
+    if (renderer) {
+        GLint maxTexture = 0, maxRenderbuffer = 0;
+        gl->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
+        gl->glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbuffer);
+        if (maxTexture > 0)
+            limit = qMin(limit, int(maxTexture));
+        if (maxRenderbuffer > 0)
+            limit = qMin(limit, int(maxRenderbuffer));
+    }
+    const int forced = qEnvironmentVariableIntValue("TEXTURELAB_MAX_RENDER_TILE");
+    if (forced > 0)
+        limit = qMin(limit, forced);
+    if (renderTileLimit > 0)
+        limit = qMin(limit, renderTileLimit);
+    return qMax(16, limit);
+}
+
+namespace {
+
+// Averages factor x factor blocks of a tile's premultiplied RGBA (16-bit
+// channels, top row first) into `out` at `at`, un-premultiplying the result.
+void downsampleInto(const QVector<quint16>& tile, const QSize& tileSize, int factor,
+                    QImage& out, const QPoint& at)
+{
+    const int w = tileSize.width() / factor;
+    const int h = tileSize.height() / factor;
+    const bool deep = out.format() == QImage::Format_RGBA64;
+    const double n = double(factor) * factor;
+    for (int y = 0; y < h; ++y) {
+        uchar* line = out.scanLine(at.y() + y);
+        for (int x = 0; x < w; ++x) {
+            double sum[4] = {0, 0, 0, 0};
+            for (int sy = 0; sy < factor; ++sy) {
+                const quint16* row =
+                    tile.constData() + (size_t(y * factor + sy) * tileSize.width() + x * factor) * 4;
+                for (int sx = 0; sx < factor; ++sx) {
+                    const double a = row[sx * 4 + 3];
+                    // Premultiply here (the tile is straight alpha), so
+                    // transparent edges don't darken.
+                    sum[0] += row[sx * 4 + 0] * a;
+                    sum[1] += row[sx * 4 + 1] * a;
+                    sum[2] += row[sx * 4 + 2] * a;
+                    sum[3] += a;
+                }
+            }
+            const double alpha = sum[3] / n;
+            quint16 px[4] = {0, 0, 0, 0};
+            if (sum[3] > 0) {
+                for (int c = 0; c < 3; ++c)
+                    px[c] = quint16(qBound(0.0, std::round(sum[c] / sum[3]), 65535.0));
+                px[3] = quint16(qBound(0.0, std::round(alpha), 65535.0));
+            }
+            const int ox = at.x() + x;
+            if (deep) {
+                auto* d = reinterpret_cast<quint16*>(line) + ox * 4;
+                for (int c = 0; c < 4; ++c)
+                    d[c] = px[c];
+            }
+            else {
+                uchar* d = line + ox * 4;
+                for (int c = 0; c < 4; ++c)
+                    d[c] = uchar((px[c] + 128) / 257);
+            }
+        }
+    }
+}
+
+} // namespace
+
+QImage Viewer3D::renderImage(const QSize& outSize, int supersampling, bool opaque,
+                             bool sixteenBit, const std::function<bool(int, int)>& progress)
+{
+    renderTiles = 0;
     if (!renderer || outSize.isEmpty())
         return QImage();
     supersampling = qBound(1, supersampling, 4);
-    const QSize size = outSize * supersampling;
+    const QSize full = outSize * supersampling;
 
     makeCurrent();
     const ViewSettings saved = settings;
     if (opaque && settings.background == ViewSettings::Background::Transparent)
         settings.background = ViewSettings::Background::Color;
 
-    QImage image;
+    // Tiles are whole multiples of the supersampling, so each downsamples
+    // into whole output pixels.
+    const int limit = maxRenderTile();
+    const int tileEdge = qMax(supersampling, limit / supersampling * supersampling);
+    const int columns = (full.width() + tileEdge - 1) / tileEdge;
+    const int rows = (full.height() + tileEdge - 1) / tileEdge;
+    const int total = columns * rows;
+    const QMatrix4x4 fullProj = projectionFor(full);
+
+    QImage image(outSize, sixteenBit ? QImage::Format_RGBA64 : QImage::Format_RGBA8888);
+    image.fill(Qt::transparent);
+    bool ok = true;
     Targets targets;
-    if (ensureTargets(targets, size)) {
-        renderScene(targets, projectionFor(size));
+    QVector<quint16> pixels;
+    for (int row = 0; row < rows && ok; ++row) {
+        for (int column = 0; column < columns && ok; ++column) {
+            // In full-size pixels, from the top left.
+            const QRect tile(column * tileEdge, row * tileEdge,
+                             qMin(tileEdge, full.width() - column * tileEdge),
+                             qMin(tileEdge, full.height() - row * tileEdge));
+            // The tile's part of the view: clip space scaled and moved so
+            // that part fills the target (a sub-frustum).
+            const float l = tile.left() / float(full.width()) * 2.0f - 1.0f;
+            const float r = (tile.left() + tile.width()) / float(full.width()) * 2.0f - 1.0f;
+            const float t = 1.0f - tile.top() / float(full.height()) * 2.0f;
+            const float b = 1.0f - (tile.top() + tile.height()) / float(full.height()) * 2.0f;
+            const QMatrix4x4 crop(2.0f / (r - l), 0, 0, -(r + l) / (r - l), //
+                                  0, 2.0f / (t - b), 0, -(t + b) / (t - b), //
+                                  0, 0, 1, 0,                               //
+                                  0, 0, 0, 1);
+            if (!ensureTargets(targets, tile.size())) {
+                ok = false;
+                break;
+            }
+            renderScene(targets, total == 1 ? fullProj : crop * fullProj);
 
-        QOpenGLFramebufferObject output(size); // RGBA8
-        output.bind();
-        gl->glViewport(0, 0, size.width(), size.height());
-        vao->bind();
-        renderer->renderPost(settings, targets.resolve->texture(), false);
+            QOpenGLFramebufferObjectFormat format;
+            format.setInternalTextureFormat(GL_RGBA16);
+            QOpenGLFramebufferObject output(tile.size(), format);
+            output.bind();
+            gl->glViewport(0, 0, tile.width(), tile.height());
+            vao->bind();
+            // y up, as the gradient runs.
+            const QRectF part(tile.left() / double(full.width()),
+                              1.0 - (tile.top() + tile.height()) / double(full.height()),
+                              tile.width() / double(full.width()),
+                              tile.height() / double(full.height()));
+            renderer->renderPost(settings, targets.resolve->texture(), false, part);
 
-        image = QImage(size, QImage::Format_RGBA8888);
-        gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        gl->glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE,
-                         image.bits());
-        image = image.mirrored();
-        output.release();
+            pixels.resize(qsizetype(tile.width()) * tile.height() * 4);
+            gl->glPixelStorei(GL_PACK_ALIGNMENT, 2);
+            gl->glReadPixels(0, 0, tile.width(), tile.height(), GL_RGBA, GL_UNSIGNED_SHORT,
+                             pixels.data());
+            output.release();
+            // Rows bottom-up: flip.
+            const int stride = tile.width() * 4;
+            for (int y = 0; y < tile.height() / 2; ++y)
+                std::swap_ranges(pixels.begin() + y * stride, pixels.begin() + (y + 1) * stride,
+                                 pixels.begin() + (tile.height() - 1 - y) * stride);
+            downsampleInto(pixels, tile.size(), supersampling, image,
+                           tile.topLeft() / supersampling);
+            ++renderTiles;
+            if (progress && !progress(renderTiles, total))
+                ok = false;
+        }
     }
     targets.release();
     settings = saved;
     doneCurrent();
-
-    if (!image.isNull() && supersampling > 1) {
-        // Average in premultiplied space so transparent edges don't darken.
-        image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied)
-                    .scaled(outSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                    .convertToFormat(QImage::Format_RGBA8888);
-    }
-    return image;
+    return ok ? image : QImage();
 }
 
 void Viewer3D::resizeGL(int, int)
@@ -400,8 +554,10 @@ void Viewer3D::mouseReleaseEvent(QMouseEvent* e)
                 const int light = helpersVisible ? lightAt(e->pos()) : -1;
                 if (light >= 0)
                     emit lightClicked(light);
-                else
-                    emit objectClicked(pickAt(e->pos()).object);
+                else {
+                    const Pick hit = pickAt(e->pos());
+                    emit objectClicked(hit.object, hit.index);
+                }
             }
         }
         altPress = false;
@@ -458,6 +614,8 @@ void Viewer3D::mouseMoveEvent(QMouseEvent* e)
         return;
     }
 
+    if (cameraLocked && (leftMouseDown || middleMouseDown))
+        return;
     if (leftMouseDown) {
         yaw += -diff.x() * dragSpeed;
         pitch = qBound(-89.0f, pitch + diff.y() * dragSpeed, 89.0f);
@@ -482,6 +640,8 @@ void Viewer3D::wheelEvent(QWheelEvent* e)
 {
     // Proportional, so it feels the same near and far; clamped so the
     // camera can't pass through the model or lose it.
+    if (cameraLocked)
+        return;
     const float steps = e->angleDelta().y() / 120.0f;
     zoom = qBound(meshRadius * 1.1f, zoom * std::pow(0.9f, steps), meshRadius * 40.0f);
     emit cameraChanged();
@@ -514,7 +674,9 @@ void Viewer3D::setCamera(const Camera& camera)
 
 void Viewer3D::frameModel()
 {
-    center = QVector3D(0, 0, 0);
+    if (cameraLocked)
+        return;
+    center = sceneCenter;
     // Fit the bounding sphere, with a little room.
     zoom = meshRadius / std::sin(qDegreesToRadians(fov) / 2.0f) * 1.1f;
     emit cameraChanged();
@@ -532,7 +694,8 @@ void Viewer3D::setLights(const QList<ViewLight>& lights)
     // The shader is built for the counts.
     if (lights.size() != renderer->lights.size() ||
         Renderer::countShadowCasters(lights) != Renderer::countShadowCasters(renderer->lights))
-        material->needsUpdate = true;
+        for (auto& slot : objects)
+            slot.material->needsUpdate = true;
     renderer->setLights(lights);
     shadowsDirty = true;
     update();
@@ -549,11 +712,10 @@ void Viewer3D::setFloor(const ViewFloor& newFloor)
 
 void Viewer3D::setModelVisible(bool visible)
 {
-    if (meshVisible == visible)
+    if (objects.first().desc.visible == visible)
         return;
-    meshVisible = visible;
-    shadowsDirty = true;
-    update();
+    objects.first().desc.visible = visible;
+    markObjectsChanged();
 }
 
 void Viewer3D::buildView()
@@ -731,48 +893,48 @@ GLuint Viewer3D::loadTextureId(const QString& path)
 void Viewer3D::assignMap(GLuint& slot, GLuint texId)
 {
     if ((slot != 0) != (texId != 0))
-        this->material->needsUpdate = true;
+        primaryMaterial()->needsUpdate = true;
     slot = texId;
 }
 
 void Viewer3D::setAlbedoTexture(GLuint texId)
 {
-    assignMap(this->material->albedoMapId, texId);
+    assignMap(primaryMaterial()->albedoMapId, texId);
 }
 
 void Viewer3D::clearAlbedoTexture()
 {
-    assignMap(this->material->albedoMapId, 0);
+    assignMap(primaryMaterial()->albedoMapId, 0);
 }
 
 void Viewer3D::setNormalTexture(GLuint texId)
 {
-    assignMap(this->material->normalMapId, texId);
+    assignMap(primaryMaterial()->normalMapId, texId);
 }
 
 void Viewer3D::clearNormalTexture()
 {
-    assignMap(this->material->normalMapId, 0);
+    assignMap(primaryMaterial()->normalMapId, 0);
 }
 
 void Viewer3D::setMetalnessTexture(GLuint texId)
 {
-    assignMap(this->material->metalnessMapId, texId);
+    assignMap(primaryMaterial()->metalnessMapId, texId);
 }
 
 void Viewer3D::clearMetalnessTexture()
 {
-    assignMap(this->material->metalnessMapId, 0);
+    assignMap(primaryMaterial()->metalnessMapId, 0);
 }
 
 void Viewer3D::setRoughnessTexture(GLuint texId)
 {
-    assignMap(this->material->roughnessMapId, texId);
+    assignMap(primaryMaterial()->roughnessMapId, texId);
 }
 
 void Viewer3D::clearRoughnessTexture()
 {
-    assignMap(this->material->roughnessMapId, 0);
+    assignMap(primaryMaterial()->roughnessMapId, 0);
 }
 
 void Viewer3D::setHeightTexture(GLuint texId)
@@ -780,42 +942,46 @@ void Viewer3D::setHeightTexture(GLuint texId)
     // Same id, new contents (every re-render of the height channel): the
     // silhouette may have moved.
     shadowsDirty = true;
-    assignMap(this->material->heightMapId, texId);
+    assignMap(primaryMaterial()->heightMapId, texId);
 }
 
 void Viewer3D::clearHeightTexture()
 {
-    if (material->heightMapId != 0)
+    if (primaryMaterial()->heightMapId != 0)
         shadowsDirty = true;
-    assignMap(this->material->heightMapId, 0);
+    assignMap(primaryMaterial()->heightMapId, 0);
 }
 
 void Viewer3D::setHeightScale(float scale)
 {
     // A uniform, read every frame; no shader rebuild needed.
-    if (material->heightScale != scale && material->heightMapId != 0)
+    ObjectSlot& slot = objects.first();
+    if (slot.desc.heightScale == scale)
+        return;
+    if (slot.material->heightMapId != 0)
         shadowsDirty = true;
-    this->material->heightScale = scale;
+    slot.desc.heightScale = scale;
+    updateBounds();
 }
 
 void Viewer3D::setAoTexture(GLuint texId)
 {
-    assignMap(this->material->aoMapId, texId);
+    assignMap(primaryMaterial()->aoMapId, texId);
 }
 
 void Viewer3D::clearAoTexture()
 {
-    assignMap(this->material->aoMapId, 0);
+    assignMap(primaryMaterial()->aoMapId, 0);
 }
 
 void Viewer3D::setAlphaTexture(GLuint texId)
 {
-    assignMap(this->material->alphaMapId, texId);
+    assignMap(primaryMaterial()->alphaMapId, texId);
 }
 
 void Viewer3D::clearAlphaTexture()
 {
-    assignMap(this->material->alphaMapId, 0);
+    assignMap(primaryMaterial()->alphaMapId, 0);
 }
 
 void Viewer3D::clearTextures()
@@ -839,7 +1005,7 @@ void Viewer3D::resetCamera()
     this->update();
 }
 
-void Viewer3D::loadEnvironment(const QString path, float rotation)
+void Viewer3D::loadEnvironment(const QString path, float rotation, const QByteArray& bytes)
 {
     // Filtering an environment takes a while: only when it changes.
     if (renderer && path == loadedEnvPath) {
@@ -849,11 +1015,12 @@ void Viewer3D::loadEnvironment(const QString path, float rotation)
     if (!renderer) {
         // Not initialised yet: initializeGL loads the default instead.
         setDefaultEnvironment(path, rotation);
+        defaultEnvBytes = bytes;
         return;
     }
     // IBL filtering issues GL calls; they must hit this widget's context.
     makeCurrent();
-    renderer->loadEnvironment(path, rotation);
+    renderer->loadEnvironment(path, rotation, bytes);
     loadedEnvPath = path;
     doneCurrent();
     this->update();
@@ -869,75 +1036,293 @@ void Viewer3D::setEnvironmentRotation(float rotation)
     }
 }
 
-void Viewer3D::setModel(const QString& requested)
+void Viewer3D::setModel(const QString& requested, std::shared_ptr<const MeshData> data)
 {
-    const QString modelType = requested.isEmpty() ? QStringLiteral("sphere") : requested;
-    if (modelType == currentModelType)
-        return;
-    currentModelType = modelType;
-    // Bounding radii, for framing and the zoom range.
-    if (modelType.startsWith("plane"))
-        meshRadius = 2.83f;
-    else if (modelType == "cube")
-        meshRadius = 1.74f;
-    else if (modelType == "cylinder")
-        meshRadius = 1.42f;
-    else
-        meshRadius = 2.0f;
-    // Before the first paint: initializeGL builds it.
-    if (!renderer)
-        return;
-
-    // Bind OpenGL context
-    makeCurrent();
-
-    // Build the new mesh into a local first; only swap in (and free the old
-    // one) once creation succeeds, so a failed allocation can't leave gltfMesh
-    // null or delete the current mesh prematurely.
-    Mesh* newMesh = nullptr;
-    if (modelType == "sphere") {
-        newMesh = createSphere(this->gl, 2, 1000, 1000);
-    }
-    else if (modelType == "plane_xy") {
-        // Create a subdivided plane in XY orientation
-        newMesh = createPlane(this->gl, 4, 4, 1000, 1000, PlaneOrientation::XY);
-    }
-    else if (modelType == "plane_yz") {
-        // Create a subdivided plane in YZ orientation
-        newMesh = createPlane(this->gl, 4, 4, 1000, 1000, PlaneOrientation::YZ);
-    }
-    else if (modelType == "plane_xz") {
-        // Create a subdivided plane in XZ orientation
-        newMesh = createPlane(this->gl, 4, 4, 1000, 1000, PlaneOrientation::XZ);
-    }
-    else if (modelType == "cylinder") {
-        // Create a cylinder with height subdivisions for displacement mapping
-        newMesh = createCylinder(this->gl, 1, 1, 2, 1000, 1000, 0.1f, 16);
-    }
-    else if (modelType == "cube") {
-        // Create a subdivided cube
-        newMesh = createCube(this->gl, 2, 2, 2, 1000, 1000, 1000);
-    }
-    else if (modelType == "cubesphere") {
-        // CubeSphere - a sphere with low segments for a more cubic look
-        newMesh = createSphere(this->gl, 2, 8, 8);
-    }
-    else {
-        // Default to sphere
-        newMesh = createSphere(this->gl, 2, 1000, 1000);
-    }
-
-    if (newMesh) {
-        delete gltfMesh;
-        gltfMesh = newMesh;
-        shadowsDirty = true;
-    }
-
-    // Release OpenGL context
-    doneCurrent();
-
-    this->update();
+    ViewObject object = objects.first().desc;
+    object.modelType = requested.isEmpty() ? QStringLiteral("sphere") : requested;
+    object.data = data;
+    QList<ViewObject> list;
+    for (const auto& slot : objects)
+        list.append(slot.desc);
+    list[0] = object;
+    setObjects(list);
 }
+
+float Viewer3D::radiusOf(const ViewObject& object)
+{
+    const QString& type = object.modelType;
+    if (object.data)
+        return qMax(0.01f, object.data->radius());
+    if (type.startsWith("plane"))
+        return 2.83f;
+    if (type == "cube")
+        return 1.74f;
+    if (type == "cylinder")
+        return 1.42f;
+    return 2.0f;
+}
+
+std::shared_ptr<Mesh> Viewer3D::meshFor(const ViewObject& object)
+{
+    QString type = object.modelType;
+    if (!object.data && type.startsWith(QLatin1String("asset:")))
+        type = QStringLiteral("sphere"); // a model that isn't available
+    if (auto cached = meshCache.value(type).lock())
+        return cached;
+
+    Mesh* mesh = nullptr;
+    if (object.data)
+        mesh = createMeshFromData(this->gl, *object.data);
+    else if (type == "plane_xy")
+        mesh = createPlane(this->gl, 4, 4, 1000, 1000, PlaneOrientation::XY);
+    else if (type == "plane_yz")
+        mesh = createPlane(this->gl, 4, 4, 1000, 1000, PlaneOrientation::YZ);
+    else if (type == "plane_xz")
+        mesh = createPlane(this->gl, 4, 4, 1000, 1000, PlaneOrientation::XZ);
+    else if (type == "cylinder")
+        // Height subdivisions for displacement mapping.
+        mesh = createCylinder(this->gl, 1, 1, 2, 1000, 1000, 0.1f, 16);
+    else if (type == "cube")
+        mesh = createCube(this->gl, 2, 2, 2, 1000, 1000, 1000);
+    else if (type == "cubesphere")
+        // A sphere with few segments, for a more cubic look.
+        mesh = createSphere(this->gl, 2, 8, 8);
+    else
+        mesh = createSphere(this->gl, 2, 1000, 1000);
+    if (!mesh)
+        return nullptr;
+    std::shared_ptr<Mesh> shared(mesh);
+    meshCache.insert(type, shared);
+    return shared;
+}
+
+void Viewer3D::buildMeshes()
+{
+    for (auto& slot : objects) {
+        const QString key = slot.desc.modelType + (slot.desc.data ? QString() : QString("#"));
+        if (slot.mesh && slot.builtType == key)
+            continue;
+        if (auto mesh = meshFor(slot.desc)) {
+            slot.mesh = mesh;
+            slot.builtType = key;
+            shadowsDirty = true;
+        }
+    }
+    // Meshes nothing uses anymore go now, with the context current.
+    for (auto it = meshCache.begin(); it != meshCache.end();) {
+        if (it.value().expired())
+            it = meshCache.erase(it);
+        else
+            ++it;
+    }
+}
+
+void Viewer3D::setObjects(const QList<ViewObject>& requested)
+{
+    QList<ViewObject> list = requested;
+    if (list.isEmpty()) {
+        // Always one object; with none, it's hidden.
+        ViewObject hidden = objects.first().desc;
+        hidden.visible = false;
+        list.append(hidden);
+    }
+    bool same = list.size() == objects.size();
+    for (int i = 0; same && i < list.size(); ++i)
+        same = objects[i].desc == list[i];
+    if (same)
+        return;
+
+    while (objects.size() > list.size()) {
+        ObjectSlot slot = objects.takeLast();
+        delete slot.material;
+        if (renderer) {
+            makeCurrent();
+            slot.mesh.reset();
+            doneCurrent();
+        }
+    }
+    while (objects.size() < list.size()) {
+        ObjectSlot slot;
+        slot.material = new Material();
+        objects.append(slot);
+    }
+    for (int i = 0; i < list.size(); ++i) {
+        ObjectSlot& slot = objects[i];
+        // A model that isn't loaded shows as the sphere.
+        ViewObject desc = list[i];
+        if (!desc.data && desc.modelType.startsWith(QLatin1String("asset:")))
+            desc.modelType = QStringLiteral("sphere");
+        slot.desc = desc;
+        slot.radius = radiusOf(desc);
+    }
+    if (renderer) {
+        makeCurrent();
+        // Release what changed first, so a mesh no object keeps is freed.
+        for (auto& slot : objects) {
+            const QString key = slot.desc.modelType + (slot.desc.data ? QString() : QString("#"));
+            if (slot.builtType != key) {
+                slot.mesh.reset();
+                slot.builtType.clear();
+            }
+        }
+        buildMeshes();
+        doneCurrent();
+    }
+    markObjectsChanged();
+}
+
+void Viewer3D::markObjectsChanged()
+{
+    shadowsDirty = true;
+    updateBounds();
+    update();
+}
+
+void Viewer3D::setObjectMaps(int index, const ViewMaps& maps)
+{
+    if (index < 0 || index >= objects.size())
+        return;
+    Material* m = objects[index].material;
+    if (m->heightMapId != maps.height)
+        shadowsDirty = true;
+    auto assign = [m](GLuint& slot, GLuint id) {
+        if ((slot != 0) != (id != 0))
+            m->needsUpdate = true;
+        slot = id;
+    };
+    assign(m->albedoMapId, maps.albedo);
+    assign(m->normalMapId, maps.normal);
+    assign(m->metalnessMapId, maps.metalness);
+    assign(m->roughnessMapId, maps.roughness);
+    assign(m->heightMapId, maps.height);
+    assign(m->aoMapId, maps.ao);
+    assign(m->alphaMapId, maps.alpha);
+    update();
+}
+
+ViewMaps Viewer3D::objectMaps(int index) const
+{
+    ViewMaps maps;
+    if (index < 0 || index >= objects.size())
+        return maps;
+    const Material* m = objects[index].material;
+    maps.albedo = m->albedoMapId;
+    maps.normal = m->normalMapId;
+    maps.metalness = m->metalnessMapId;
+    maps.roughness = m->roughnessMapId;
+    maps.height = m->heightMapId;
+    maps.ao = m->aoMapId;
+    maps.alpha = m->alphaMapId;
+    return maps;
+}
+
+void Viewer3D::invalidateShadows()
+{
+    shadowsDirty = true;
+    update();
+}
+
+Material* Viewer3D::primaryMaterial() const { return objects.first().material; }
+
+QList<DrawItem> Viewer3D::drawItems(bool visibleOnly) const
+{
+    QList<DrawItem> items;
+    for (const auto& slot : objects) {
+        if (visibleOnly && !slot.desc.visible)
+            continue;
+        DrawItem item;
+        item.mesh = slot.mesh.get();
+        item.material = slot.material;
+        item.world = slot.desc.transform;
+        item.castShadows = slot.desc.castShadows && slot.desc.visible;
+        slot.material->heightScale = slot.desc.heightScale;
+        slot.material->tiling = slot.desc.tiling;
+        items.append(item);
+    }
+    return items;
+}
+
+void Viewer3D::sceneBounds(QVector3D& center, float& radius) const
+{
+    // Each object's sphere, moved and scaled; then a sphere around those.
+    QVector3D lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+    QList<QPair<QVector3D, float>> spheres;
+    for (const auto& slot : objects) {
+        if (!slot.desc.visible)
+            continue;
+        const QMatrix4x4& m = slot.desc.transform;
+        const float scale = qMax(m.column(0).toVector3D().length(),
+                                 qMax(m.column(1).toVector3D().length(),
+                                      m.column(2).toVector3D().length()));
+        // Displacement only pushes outwards (heights are 0..1).
+        const float r = (slot.radius + qMax(0.0f, slot.desc.heightScale)) * scale;
+        const QVector3D c = m.map(QVector3D(0, 0, 0));
+        spheres.append({c, r});
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = qMin(lo[a], c[a] - r);
+            hi[a] = qMax(hi[a], c[a] + r);
+        }
+    }
+    if (spheres.isEmpty()) {
+        center = QVector3D();
+        radius = 2.0f;
+        return;
+    }
+    center = spheres.size() == 1 ? spheres.first().first : (lo + hi) * 0.5f;
+    radius = 0.01f;
+    for (const auto& sphere : spheres)
+        radius = qMax(radius, (sphere.first - center).length() + sphere.second);
+}
+
+void Viewer3D::updateBounds()
+{
+    float radius = 2.0f;
+    sceneBounds(sceneCenter, radius);
+    // Framing and the zoom range don't count the displacement.
+    float plain = 0.01f;
+    for (const auto& slot : objects) {
+        if (!slot.desc.visible)
+            continue;
+        const QMatrix4x4& m = slot.desc.transform;
+        const float scale = qMax(m.column(0).toVector3D().length(),
+                                 qMax(m.column(1).toVector3D().length(),
+                                      m.column(2).toVector3D().length()));
+        plain = qMax(plain, (m.map(QVector3D()) - sceneCenter).length() + slot.radius * scale);
+    }
+    meshRadius = plain;
+}
+
+void Viewer3D::setCameraLocked(bool locked)
+{
+    cameraLocked = locked;
+    if (locked) {
+        leftMouseDown = false;
+        middleMouseDown = false;
+    }
+}
+
+void Viewer3D::setFrameGuide(float aspect)
+{
+    if (frameGuideAspect == aspect)
+        return;
+    frameGuideAspect = aspect;
+    update();
+}
+
+QRectF Viewer3D::frameGuideRect() const
+{
+    const QRectF all(0, 0, width(), height());
+    if (frameGuideAspect <= 0.0f || all.isEmpty())
+        return all;
+    const double viewAspect = all.width() / all.height();
+    if (frameGuideAspect > viewAspect) {
+        const double h = all.width() / frameGuideAspect;
+        return QRectF(0, (all.height() - h) / 2, all.width(), h);
+    }
+    const double w = all.height() * frameGuideAspect;
+    return QRectF((all.width() - w) / 2, 0, w, all.height());
+}
+
 // ---------------------------------------------------------------------------
 // Light helpers, the move gizmo and picking (spec §C5.3)
 
@@ -1114,10 +1499,16 @@ Viewer3D::Pick Viewer3D::pickAt(const QPoint& pos)
     if (floor.enabled && !floorMesh)
         floorMesh = createPlane(gl, 1, 1, 1, 1, PlaneOrientation::XZ);
     buildView();
-    const auto hit = renderer->pick(gltfMesh, material, worldMatrix, meshVisible, floorMesh, floor,
-                                    projectionFor(size) * viewMatrix, size, pixel);
+    // Hidden objects keep their index, with nothing to pick.
+    QList<DrawItem> items = drawItems(false);
+    for (int i = 0; i < items.size(); ++i)
+        if (!objects[i].desc.visible)
+            items[i].mesh = nullptr;
+    const auto hit = renderer->pick(items, floorMesh, floor, projectionFor(size) * viewMatrix,
+                                    size, pixel);
     doneCurrent();
     pick.object = hit.object;
+    pick.index = hit.index;
     pick.position = hit.position;
     pick.normal = hit.normal;
     return pick;

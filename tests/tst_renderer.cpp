@@ -138,6 +138,7 @@ private slots:
     void publishesAFenceAfterEachRender();
     void switchingTexturesKeepsRenders();
     void removedTextureIsFreed();
+    void rendersBackgroundTexturesAfterTheActiveOne();
     void rendersAnImageAsset();
     void clearingAndRestoringAnImageRendersTheSame();
     void rendersAShaderInstance();
@@ -155,6 +156,7 @@ private slots:
     void rendersEveryOutputOfANode();
     void graphInputPreviewsByKind();
     void rendersAFourOutputShader();
+    void sixteenBitImagesKeepTheirPrecision();
     void libraryEditsRecompileTheirShaders();
 };
 
@@ -301,6 +303,59 @@ void TestRenderer::switchingTexturesKeepsRenders()
     QVERIFY(renderToCompletion(renderer));
 }
 
+// Spec §C3: a scene object bound to a texture that isn't the one being
+// edited still shows it, rendered once the active texture is done.
+void TestRenderer::rendersBackgroundTexturesAfterTheActiveOne()
+{
+    auto copper = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    auto sand = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Sand.texture");
+    QVERIFY(copper && sand);
+    copper->textureWidth = copper->textureHeight = 64;
+    sand->textureWidth = sand->textureHeight = 32;
+    TextureRenderer renderer;
+    renderer.setTextures({copper, sand});
+    renderer.setProject(copper);
+
+    QSignalSpy thumbs(&renderer, &TextureRenderer::thumbnailGenerated);
+    QSignalSpy background(&renderer, &TextureRenderer::backgroundTextureRendered);
+    renderer.setBackgroundTextures({sand});
+    QElapsedTimer t;
+    t.start();
+    while (!(renderer.isRenderComplete() && renderer.isTextureRenderComplete(sand)) &&
+           t.elapsed() < 30000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY(renderer.isTextureRenderComplete(sand));
+    QVERIFY(renderer.isRenderComplete());
+    QVERIFY(background.count() > 0);
+    QCOMPARE(background.first().first().value<TextureProjectPtr>(), sand);
+
+    // Thumbnails only for the active texture's nodes.
+    QSet<QString> thumbIds;
+    for (const auto& args : thumbs)
+        thumbIds.insert(args.first().toString());
+    for (const auto& id : thumbIds)
+        QVERIFY(copper->nodes.contains(id));
+
+    // At its own size, with the same pixels as rendering it actively.
+    auto albedo = sand->getNodeById(sand->textureChannels[TextureChannel::Albedo].node);
+    const QImage image = renderer.readNodeImage(albedo);
+    QCOMPARE(image.size(), QSize(32, 32));
+    TextureRenderer reference;
+    reference.setTextures({sand});
+    reference.setProject(sand);
+    QVERIFY(renderToCompletion(reference));
+    QCOMPARE(image, reference.readNodeImage(albedo));
+
+    // An edit to it renders again, in the background.
+    albedo->markDirty();
+    QVERIFY(!renderer.isTextureRenderComplete(sand));
+    renderer.update();
+    t.restart();
+    while (!renderer.isTextureRenderComplete(sand) && t.elapsed() < 30000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY(renderer.isTextureRenderComplete(sand));
+}
+
 void TestRenderer::removedTextureIsFreed()
 {
     auto copper = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
@@ -330,7 +385,6 @@ void TestRenderer::removedTextureIsFreed()
 void TestRenderer::rendersAnImageAsset()
 {
     // 16 bits per channel, as a scan or an ImageMagick gradient often is.
-    // Uploaded as 8-bit until the 16-bit path (spec §A7.6, phase 5).
     QImage source(32, 32, QImage::Format_RGBA64);
     source.fill(QColor(255, 128, 0));
     QByteArray png;
@@ -983,6 +1037,36 @@ void TestRenderer::libraryEditsRecompileTheirShaders()
     const auto problems = renderer.shaderProblems(s.shader->textureId);
     QVERIFY(!problems.isEmpty());
     QCOMPARE(problems.first().library, QStringLiteral("colors"));
+}
+
+// A 16-bit PNG (spec §A10 phase 5): values between two 8-bit steps reach
+// the node's output as they are.
+void TestRenderer::sixteenBitImagesKeepTheirPrecision()
+{
+    QImage source(8, 8, QImage::Format_RGBA64);
+    // 1000/65535 = 0.01526: 8-bit would make it 4/255 = 0.01569.
+    source.fill(QColor(QRgba64::fromRgba64(1000, 30000, 65535 - 77, 65535)));
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    QVERIFY(source.save(&buffer, "PNG"));
+    const QString id = AssetStore::instance().addImageBytes(png);
+    QCOMPARE(AssetStore::instance().info(id).bitDepth, 16);
+
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 32;
+    auto node = project->library->createNode("image");
+    project->addNode(node);
+    node->props["image"]->setValue(AssetStore::refForId(id));
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    const QByteArray pixels = renderer.readNodePixels(node);
+    QVERIFY(!pixels.isEmpty());
+    const float* px = reinterpret_cast<const float*>(pixels.constData()) + (16 * 32 + 16) * 4;
+    QVERIFY2(qAbs(px[0] - 1000.0f / 65535.0f) < 2e-5f, qPrintable(QString::number(px[0], 'g', 8)));
+    QVERIFY2(qAbs(px[1] - 30000.0f / 65535.0f) < 2e-5f, qPrintable(QString::number(px[1], 'g', 8)));
+    QVERIFY2(qAbs(px[2] - (65535.0f - 77) / 65535.0f) < 2e-5f, qPrintable(QString::number(px[2], 'g', 8)));
 }
 
 int main(int argc, char** argv)

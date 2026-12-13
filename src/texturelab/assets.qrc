@@ -102,6 +102,8 @@
     <file alias="icons/arrow-left.svg">../icons/arrow-left.svg</file>
     <file alias="icons/graph-input.svg">../icons/graph-input.svg</file>
     <file alias="icons/image.svg">../icons/image.svg</file>
+    <file alias="icons/model.svg">../icons/model.svg</file>
+    <file alias="icons/environment.svg">../icons/environment.svg</file>
     <file alias="icons/layers.svg">../icons/layers.svg</file>
     <file alias="icons/trash.svg">../icons/trash.svg</file>
     <file alias="icons/settings.svg">../icons/settings.svg</file>

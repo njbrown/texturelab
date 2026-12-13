@@ -14,6 +14,9 @@ uniform vec3 u_gradientTop;
 uniform vec3 u_gradientBottom;
 // Transparent, on screen: show a checkerboard behind instead of alpha.
 uniform bool u_checker;
+// The part of the whole image this pass draws (a render tile): offset in
+// xy, size in zw, in 0..1.
+uniform vec4 u_tile;
 
 vec3 tonemapped(vec3 c)
 {
@@ -36,7 +39,7 @@ void main()
         fragColor = vec4(mix(u_color, color, a), 1.0);
     }
     else if (u_background == 2) {
-        vec3 bg = mix(u_gradientBottom, u_gradientTop, v_texCoord.y);
+        vec3 bg = mix(u_gradientBottom, u_gradientTop, u_tile.y + v_texCoord.y * u_tile.w);
         fragColor = vec4(mix(bg, color, a), 1.0);
     }
     else if (u_background == 3) {

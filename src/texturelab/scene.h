@@ -4,10 +4,10 @@
 // A document holds a list of them, saved as <id>.scene.json in a .tlab; the
 // 3D view renders the active one in every layout.
 //
-// One object, an optional shadow-catcher floor, directional, spot and point
-// lights with shadows (C-2), an environment with a background mode, an orbit
-// camera and post settings. Keys this version doesn't know are kept and
-// written back.
+// Objects (up to 64, C-3), an optional shadow-catcher floor, directional,
+// spot and point lights with shadows (C-2), an environment with a background
+// mode, orbit cameras (bookmarks), post and render settings. Keys this
+// version doesn't know are kept and written back.
 
 #include "viewsettings.h"
 
@@ -15,6 +15,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
+#include <QMatrix4x4>
+#include <QVector2D>
 #include <QSharedPointer>
 #include <QString>
 #include <QVector3D>
@@ -74,18 +77,29 @@ struct SceneLight {
     bool operator!=(const SceneLight& o) const { return !(*this == o); }
 };
 
+// A camera (bookmark): the view through it, which orbiting the 3D view
+// moves unless it's locked.
 struct SceneCamera {
+    QString id = QStringLiteral("c1");
+    QString name = QStringLiteral("Default");
     // Orbit around `target`: yaw and pitch in degrees, at `distance`.
     float yaw = 0.0f;
     float pitch = 0.0f;
     float distance = 7.0f;
     QVector3D target = {0, 0, 0};
     float fov = 45.0f; // vertical, degrees
+    // Orbiting, panning and zooming leave it alone.
+    bool locked = false;
+    QJsonObject extra;
 
     QVector3D position() const;
     // Sets yaw, pitch and distance from an eye position.
     void lookFrom(const QVector3D& position);
+    // The same view (id, name and lock aside).
+    bool sameView(const SceneCamera& o) const;
 
+    QJsonObject toJson() const;
+    static SceneCamera fromJson(const QJsonObject& json);
     bool operator==(const SceneCamera& o) const;
     bool operator!=(const SceneCamera& o) const { return !(*this == o); }
 };
@@ -109,6 +123,70 @@ struct BuiltinMesh {
     // normal there points down), for snapping a floor under it.
     float bottom = -2.0f;
     bool displacedDown = true;
+    // Half its size on each axis, about the origin.
+    QVector3D halfExtents = {2, 2, 2};
+};
+
+// One object of a scene (spec §C3 "objects"): a mesh with a texture's
+// channels on it.
+struct SceneObject {
+    QString id = QStringLiteral("o1");
+    QString name = QStringLiteral("Object");
+    // "builtin:sphere", or "asset:sha256:…" for an embedded model.
+    QString mesh = QStringLiteral("builtin:sphere");
+    // The texture on it, by id; "" follows the texture being edited.
+    QString texture;
+    // Material slot ("albedo", …) -> the texture's channel that feeds it,
+    // "" for none. A slot that isn't listed takes the channel of its name.
+    QMap<QString, QString> channels;
+
+    QVector3D position = {0, 0, 0};
+    QVector3D rotation = {0, 0, 0}; // degrees, about X, Y then Z
+    QVector3D scale = {1, 1, 1};
+    QVector2D tiling = {1, 1};
+    float heightScale = 0.1f;
+    bool castShadows = true;
+    bool receiveShadows = true;
+    bool visible = true;
+    QJsonObject extra; // keys this version doesn't know
+
+    // The material slots, in order: albedo, normal, metalness, roughness,
+    // height, ao, alpha.
+    static const QStringList& materialSlots();
+    // The channel feeding a slot ("" for none).
+    QString channelFor(const QString& slot) const { return channels.value(slot, slot); }
+
+    QMatrix4x4 matrix() const;
+    bool hasTransform() const;
+    // Its mesh's bounds before the transform (built-in or embedded).
+    void localBounds(QVector3D& min, QVector3D& max) const;
+    // The lowest point of its (displaced) mesh in the scene.
+    float bottom() const;
+
+    QJsonObject toJson() const;
+    static SceneObject fromJson(const QJsonObject& json);
+    bool operator==(const SceneObject& o) const { return toJson() == o.toJson(); }
+    bool operator!=(const SceneObject& o) const { return !(*this == o); }
+};
+
+// The Render panel's settings (spec §C5.4).
+struct SceneRender {
+    int width = 1920;
+    int height = 1080;
+    bool transparentBackground = false;
+    QString format = QStringLiteral("png"); // png or jpg
+    int bitDepth = 8;                       // png: 8 or 16
+    // The 3D view shows the render's aspect ratio, the rest dimmed.
+    bool frameGuide = false;
+
+    static constexpr int MaxSize = 4096;
+    bool operator==(const SceneRender& o) const
+    {
+        return width == o.width && height == o.height &&
+               transparentBackground == o.transparentBackground && format == o.format &&
+               bitDepth == o.bitDepth && frameGuide == o.frameGuide;
+    }
+    bool operator!=(const SceneRender& o) const { return !(*this == o); }
 };
 
 // A shadow catcher (spec §C3): an invisible plane that only shows the
@@ -140,23 +218,23 @@ struct PresentationScene {
     // none, which looks like the 3D view always did.
     bool implicit = false;
 
-    // --- the object (one in C-1) -----------------------------------------
-    QString objectId = QStringLiteral("o1");
-    QString objectName = QStringLiteral("Object");
-    QString mesh = QStringLiteral("builtin:sphere");
-    // The texture on it, by id; "" follows the texture being edited.
-    QString texture;
-    float heightScale = 0.1f;
-    bool objectVisible = true;
-    QJsonObject objectExtra;
-    // Objects after the first and the floor, kept as read (multiple objects
-    // are C-3).
-    QJsonArray moreObjects;
+    // --- objects -----------------------------------------------------------
+    QList<SceneObject> objects{SceneObject()};
+    static constexpr int MaxObjects = 64;
+    int objectIndex(const QString& id) const;
+    const SceneObject* object(const QString& id) const;
+    SceneObject* object(const QString& id);
+    // An id no object, light or camera has yet, from `prefix`.
+    QString uniqueId(const QString& prefix) const;
+    // The ids of the textures objects show ("" for the edited one).
+    QStringList textureIds() const;
+    // Shadow catchers after the first, kept as read.
+    QJsonArray moreCatchers;
 
     // The shadow catcher, if the scene has one.
     bool hasFloor = false;
     SceneFloor floor;
-    // Where the floor is: snapped under the object, or as set.
+    // Where the floor is: snapped under the visible objects, or as set.
     float floorHeight() const;
 
     QList<SceneLight> lights;
@@ -171,10 +249,19 @@ struct PresentationScene {
     // Background, intensity, lighting, exposure, tonemapper.
     ViewSettings view;
 
-    SceneCamera camera;
+    // At least one; the 3D view looks through the active one.
+    QList<SceneCamera> cameras{SceneCamera()};
+    int activeCamera = 0;
+    SceneCamera& camera() { return cameras[qBound(0, activeCamera, int(cameras.size()) - 1)]; }
+    const SceneCamera& camera() const
+    {
+        return cameras[qBound(0, activeCamera, int(cameras.size()) - 1)];
+    }
 
-    // Captures: drawn at this many times the size, then downsampled.
+    // Captures and renders: drawn at this many times the size, then
+    // downsampled.
     int supersampling = 2;
+    SceneRender render;
 
     QJsonObject extra; // top-level keys this version doesn't know
     // Its manifest "scenes" entry keys other than id/name/path.

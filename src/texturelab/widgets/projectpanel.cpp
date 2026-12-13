@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLocale>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
@@ -39,7 +40,7 @@ constexpr int kIconSize = 32;
 bool isImagePath(const QString& path)
 {
     static const QStringList exts = {"png", "jpg", "jpeg", "webp", "tga", "tif",
-                                     "tiff", "bmp"};
+                                     "tiff", "bmp", "glb", "hdr"};
     return exts.contains(QFileInfo(path).suffix().toLower());
 }
 
@@ -121,7 +122,7 @@ ProjectPanel::ProjectPanel(QWidget* parent) : QWidget(parent)
     connect(newTexture, &QToolButton::clicked, this, &ProjectPanel::newTextureRequested);
     bar->addWidget(newTexture);
 
-    auto* import = toolButton(":/icons/image.svg", "Import Images...", this);
+    auto* import = toolButton(":/icons/image.svg", "Import Images, Models or Environments...", this);
     connect(import, &QToolButton::clicked, this,
             [this]() { emit importImagesRequested({}); });
     bar->addWidget(import);
@@ -154,6 +155,13 @@ ProjectPanel::ProjectPanel(QWidget* parent) : QWidget(parent)
             emit textureActivated(t);
         else if (const QString lib = libraryFor(item); !lib.isEmpty())
             emit shaderLibraryActivated(lib);
+    });
+    // Double-click a model or environment: show it in the 3D view.
+    connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item) {
+        const QString id = assetFor(item);
+        const QString kind = AssetStore::instance().info(id).kind;
+        if (kind == QLatin1String("model") || kind == QLatin1String("environment"))
+            emit useInSceneRequested(id);
     });
     connect(tree, &QTreeWidget::itemExpanded, this, [this]() { saveCollapsed(); });
     connect(tree, &QTreeWidget::itemCollapsed, this, [this]() { saveCollapsed(); });
@@ -246,6 +254,8 @@ void ProjectPanel::refresh()
     texturesSection = nullptr;
     imagesSection = nullptr;
     librariesSection = nullptr;
+    modelsSection = nullptr;
+    environmentsSection = nullptr;
     if (!document) {
         rebuilding = false;
         return;
@@ -314,17 +324,52 @@ void ProjectPanel::refresh()
     const QSet<QString> used = document->usedAssetIds();
     AssetStore& store = AssetStore::instance();
     bool anyUnused = false;
+    const auto activeScene = document->activeScene;
     for (const QString& id : document->assetIds()) {
         const auto info = store.info(id);
         const bool unused = !used.contains(id);
         anyUnused = anyUnused || unused;
-        auto* item = new QTreeWidgetItem(imagesSection, {document->assetName(id)});
+        // Models and environments: their own sections (spec §A8).
+        QTreeWidgetItem* parent = imagesSection;
+        if (info.kind == QLatin1String("model")) {
+            if (!modelsSection)
+                modelsSection = section("Models", "models");
+            parent = modelsSection;
+        }
+        else if (info.kind == QLatin1String("environment")) {
+            if (!environmentsSection)
+                environmentsSection = section("Environments", "environments");
+            parent = environmentsSection;
+        }
+        auto* item = new QTreeWidgetItem(parent, {document->assetName(id)});
         item->setData(0, KindRole, "image");
         item->setData(0, IdRole, id);
         item->setData(0, UnusedRole, unused);
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable |
                        Qt::ItemIsDragEnabled);
-        if (store.contains(id)) {
+        if (store.contains(id) && info.kind == QLatin1String("model")) {
+            item->setIcon(0, themedToolIcon(":/icons/model.svg"));
+            bool shown = false;
+            if (activeScene)
+                for (const auto& o : activeScene->objects)
+                    shown |= o.mesh == AssetStore::refForId(id);
+            item->setToolTip(0, QStringLiteral("%1\n%2 vertices, %3 triangles, %4 KB%5%6")
+                                    .arg(document->assetName(id))
+                                    .arg(QLocale().toString(info.vertexCount))
+                                    .arg(QLocale().toString(info.triangleCount))
+                                    .arg(QLocale().toString((info.size + 1023) / 1024))
+                                    .arg(shown ? "\nIn the 3D view" : "")
+                                    .arg(unused ? "\nUnused" : ""));
+        }
+        else if (store.contains(id) && info.kind == QLatin1String("environment")) {
+            item->setIcon(0, themedToolIcon(":/icons/environment.svg"));
+            item->setToolTip(0, QStringLiteral("%1\n%2 x %3 HDR%4")
+                                    .arg(document->assetName(id))
+                                    .arg(info.width)
+                                    .arg(info.height)
+                                    .arg(unused ? "\nUnused" : ""));
+        }
+        else if (store.contains(id)) {
             item->setIcon(0, squareIcon(store.image(id)));
             item->setToolTip(0, QStringLiteral("%1\n%2 x %3, %4-bit%5")
                                     .arg(document->assetName(id))
@@ -408,7 +453,8 @@ void ProjectPanel::editTextureName(const TextureProjectPtr& texture)
 void ProjectPanel::applyFilter()
 {
     const QString text = search->text().trimmed();
-    for (auto* section : {texturesSection, imagesSection, librariesSection}) {
+    for (auto* section : {texturesSection, imagesSection, librariesSection, modelsSection,
+                          environmentsSection}) {
         if (!section)
             continue;
         for (int i = 0; i < section->childCount(); ++i) {
@@ -424,7 +470,8 @@ void ProjectPanel::saveCollapsed()
     if (rebuilding)
         return;
     QStringList collapsed;
-    for (auto* section : {texturesSection, imagesSection, librariesSection})
+    for (auto* section : {texturesSection, imagesSection, librariesSection, modelsSection,
+                          environmentsSection})
         if (section && !section->isExpanded())
             collapsed << section->data(0, IdRole).toString();
     QSettings().setValue("projectPanel/collapsed", collapsed);
@@ -532,6 +579,11 @@ void ProjectPanel::showContextMenu(const QPoint& pos)
         QStringList ids = selectedAssetIds();
         if (!ids.contains(id))
             ids = {id};
+        const QString kind = AssetStore::instance().info(id).kind;
+        if (ids.size() == 1 && kind == QLatin1String("model"))
+            menu.addAction("Show in 3D View", [this, id]() { emit useInSceneRequested(id); });
+        if (ids.size() == 1 && kind == QLatin1String("environment"))
+            menu.addAction("Use as Environment", [this, id]() { emit useInSceneRequested(id); });
         if (ids.size() == 1) {
             menu.addAction("Rename", [this, item]() {
                 QSignalBlocker block(tree);
@@ -543,12 +595,12 @@ void ProjectPanel::showContextMenu(const QPoint& pos)
             menu.addAction("Export File...", [this, id]() { emit exportImageRequested(id); });
             menu.addSeparator();
         }
-        menu.addAction(ids.size() == 1 ? "Delete" : QString("Delete %1 Images").arg(ids.size()),
+        menu.addAction(ids.size() == 1 ? "Delete" : QString("Delete %1 Items").arg(ids.size()),
                        [this, ids]() { emit deleteImagesRequested(ids); });
     }
     else {
         menu.addAction("New Texture", [this]() { emit newTextureRequested(); });
-        menu.addAction("Import Images...", [this]() { emit importImagesRequested({}); });
+        menu.addAction("Import...", [this]() { emit importImagesRequested({}); });
         menu.addAction("New Shader Library", [this]() { emit newShaderLibraryRequested(); });
         auto* unused = menu.addAction("Remove Unused Images",
                                       [this]() { emit removeUnusedRequested(); });

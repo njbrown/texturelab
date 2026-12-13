@@ -16,6 +16,8 @@ set(SRCS
     iblsampler.cpp
     shadercache.cpp
     gltf/gltf.cpp
+    meshdata.cpp
+    geometry/meshfromdata.cpp
     geometry/sphere.cpp
     geometry/plane.cpp
     geometry/cylinder.cpp
@@ -26,6 +28,7 @@ set(SRCS
 set(HEADERS
     viewer3d.h
     viewsettings.h
+    meshdata.h
     iblsampler.h
     shadercache.h
     geometry/geometry.h
@@ -40,7 +43,7 @@ set(RESOURCES
 
 # library
 add_library(viewer3d STATIC ${SRCS} ${HEADERS} ${RESOURCES})
-target_link_libraries(viewer3d PUBLIC rendersync)
+target_link_libraries(viewer3d PUBLIC rendersync mikktspace)
 target_link_libraries(viewer3d PRIVATE Qt${QT_VERSION_MAJOR}::Core
                                         Qt${QT_VERSION_MAJOR}::Gui
                                         Qt${QT_VERSION_MAJOR}::OpenGLWidgets
@@ -77,7 +80,7 @@ add_executable(viewer3d_app
             main.cpp
             ${RESOURCES}
         )
-target_link_libraries(viewer3d_app PRIVATE rendersync)
+target_link_libraries(viewer3d_app PRIVATE rendersync mikktspace)
 target_link_libraries(viewer3d_app PRIVATE Qt${QT_VERSION_MAJOR}::Core
                                             Qt${QT_VERSION_MAJOR}::Gui
                                             Qt${QT_VERSION_MAJOR}::OpenGLWidgets

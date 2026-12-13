@@ -74,9 +74,11 @@ target_sources(tst_variables PRIVATE
     ${CMAKE_SOURCE_DIR}/src/colorpicker/gradient.cpp)
 target_include_directories(tst_variables PRIVATE
     ${CMAKE_SOURCE_DIR}/src/texturelab
+    ${CMAKE_SOURCE_DIR}/src/viewer3d
     ${CMAKE_SOURCE_DIR}/src/colorpicker)
+# The asset store loads models (viewer3d's meshdata).
 target_link_libraries(tst_variables PRIVATE
-    Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::OpenGL)
+    Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::OpenGL viewer3d)
 
 # Load/save round trips over the fixture corpus, and keeping what a newer
 # version wrote (unknown nodes, props and keys). Links the app's core library.
@@ -93,9 +95,18 @@ target_compile_definitions(tst_package PRIVATE
     TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     TEXTURELAB_ASSETS_DIR="${CMAKE_SOURCE_DIR}/public/assets")
 
+# The GLB loader (M7): node transforms, merged primitives, MikkTSpace.
+texturelab_add_test(tst_meshdata)
+target_link_libraries(tst_meshdata PRIVATE viewer3d Qt${QT_VERSION_MAJOR}::Gui)
+target_include_directories(tst_meshdata PRIVATE ${CMAKE_SOURCE_DIR}/src/viewer3d)
+target_compile_definitions(tst_meshdata PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
 # Multi-texture documents (M2): commands, assets, saving N textures, export names.
 texturelab_add_test(tst_document)
 target_link_libraries(tst_document PRIVATE texturelab_core)
+target_compile_definitions(tst_document PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # Shader textures (spec Part B): interface, diagnostics, @texture nodes.
 texturelab_add_test(tst_shadertexture)

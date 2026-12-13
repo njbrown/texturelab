@@ -46,3 +46,6 @@ Mesh* createSkydome(QOpenGLFunctions* gl, float radius = 100,
 // https://github.com/caosdoar/spheres/blob/master/src/spheres.cpp
 // VERY GOOD:
 // http://www.songho.ca/opengl/gl_sphere.html
+// A mesh from CPU geometry (a loaded model), in the generated meshes' layout.
+struct MeshData;
+Mesh* createMeshFromData(QOpenGLFunctions* gl, const MeshData& data);

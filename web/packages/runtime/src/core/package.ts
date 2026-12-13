@@ -22,7 +22,7 @@ export const PACKAGE_FORMAT_VERSION = 1;
  * the `@texture` node; it can only refer to shader textures until graph
  * instancing (A-4w).
  */
-export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances", "multiOutput", "graphInputs", "shaderLibraries"];
+export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances", "multiOutput", "graphInputs", "shaderLibraries", "assetModels", "hdrAssets"];
 
 const KNOWN_LIBRARY_VERSIONS = new Set(["v1", "v2", "v3"]);
 const MAX_IMAGE_SIDE = 16384;
@@ -153,6 +153,20 @@ function parseJsonEntry(bytes: Uint8Array | undefined, what: string): Record<str
     }
     if (!isObject(json)) throw damaged(`unreadable ${what}`);
     return json;
+}
+
+/** "glTF", version 2, and a length the bytes have (spec §A3). */
+export function isGlb(b: Uint8Array): boolean {
+    if (b.length < 20 || b[0] !== 0x67 || b[1] !== 0x6c || b[2] !== 0x54 || b[3] !== 0x46) return false;
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const length = view.getUint32(8, true);
+    return view.getUint32(4, true) === 2 && length >= 20 && length <= b.length;
+}
+
+/** A Radiance .hdr header. */
+export function isRadiance(b: Uint8Array): boolean {
+    const head = new TextDecoder("latin1").decode(b.subarray(0, 10));
+    return head.startsWith("#?RADIANCE") || head.startsWith("#?RGBE");
 }
 
 export function sniffImageMime(b: Uint8Array): string {
@@ -302,10 +316,19 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
             const path = typeof a.path === "string" ? a.path : "";
             const kind = typeof a.kind === "string" ? a.kind : "";
             const mime = typeof a.mime === "string" ? a.mime : "";
-            if (kind !== "image") throw newer(`${kind} assets`);
+            if (kind !== "image" && kind !== "model" && kind !== "environment") throw newer(`${kind} assets`);
             const data = isSafeEntryName(path) ? files[path] : undefined;
             if (!data) throw damaged(`missing asset ${path}`);
             if (`sha256:${await sha256Hex(data)}` !== id) throw damaged(`asset ${path} doesn't match its hash`);
+            if (kind !== "image") {
+                // Models and HDRs are for scenes (spec §A10 phase 5): checked
+                // and kept, not decoded. Textures never use them.
+                const ok = kind === "model" ? mime === "model/gltf-binary" && isGlb(data) : mime === "image/vnd.radiance" && isRadiance(data);
+                if (!ok) throw damaged(`asset ${path} isn't a ${mime}`);
+                const url = URL.createObjectURL(new Blob([data as Uint8Array<ArrayBuffer>], { type: mime }));
+                assets.set(id, { id, mime, bytes: data, url });
+                continue;
+            }
             if (sniffImageMime(data) !== mime) throw damaged(`asset ${path} isn't a ${mime}`);
             const size = imageSize(data, mime);
             if (!size || size.width < 1 || size.height < 1) throw damaged(`asset ${path}: the image can't be read`);
