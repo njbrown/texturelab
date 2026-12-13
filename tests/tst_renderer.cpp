@@ -155,6 +155,7 @@ private slots:
     void rendersEveryOutputOfANode();
     void graphInputPreviewsByKind();
     void rendersAFourOutputShader();
+    void sixteenBitImagesKeepTheirPrecision();
     void libraryEditsRecompileTheirShaders();
 };
 
@@ -330,7 +331,6 @@ void TestRenderer::removedTextureIsFreed()
 void TestRenderer::rendersAnImageAsset()
 {
     // 16 bits per channel, as a scan or an ImageMagick gradient often is.
-    // Uploaded as 8-bit until the 16-bit path (spec §A7.6, phase 5).
     QImage source(32, 32, QImage::Format_RGBA64);
     source.fill(QColor(255, 128, 0));
     QByteArray png;
@@ -983,6 +983,36 @@ void TestRenderer::libraryEditsRecompileTheirShaders()
     const auto problems = renderer.shaderProblems(s.shader->textureId);
     QVERIFY(!problems.isEmpty());
     QCOMPARE(problems.first().library, QStringLiteral("colors"));
+}
+
+// A 16-bit PNG (spec §A10 phase 5): values between two 8-bit steps reach
+// the node's output as they are.
+void TestRenderer::sixteenBitImagesKeepTheirPrecision()
+{
+    QImage source(8, 8, QImage::Format_RGBA64);
+    // 1000/65535 = 0.01526: 8-bit would make it 4/255 = 0.01569.
+    source.fill(QColor(QRgba64::fromRgba64(1000, 30000, 65535 - 77, 65535)));
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    QVERIFY(source.save(&buffer, "PNG"));
+    const QString id = AssetStore::instance().addImageBytes(png);
+    QCOMPARE(AssetStore::instance().info(id).bitDepth, 16);
+
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = 32;
+    auto node = project->library->createNode("image");
+    project->addNode(node);
+    node->props["image"]->setValue(AssetStore::refForId(id));
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    const QByteArray pixels = renderer.readNodePixels(node);
+    QVERIFY(!pixels.isEmpty());
+    const float* px = reinterpret_cast<const float*>(pixels.constData()) + (16 * 32 + 16) * 4;
+    QVERIFY2(qAbs(px[0] - 1000.0f / 65535.0f) < 2e-5f, qPrintable(QString::number(px[0], 'g', 8)));
+    QVERIFY2(qAbs(px[1] - 30000.0f / 65535.0f) < 2e-5f, qPrintable(QString::number(px[1], 'g', 8)));
+    QVERIFY2(qAbs(px[2] - (65535.0f - 77) / 65535.0f) < 2e-5f, qPrintable(QString::number(px[2], 'g', 8)));
 }
 
 int main(int argc, char** argv)

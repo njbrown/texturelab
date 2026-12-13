@@ -1,5 +1,8 @@
 #include "scene.h"
 
+#include "meshdata.h"
+#include "package/assetstore.h"
+
 #include <QQuaternion>
 #include <QtMath>
 #include <cmath>
@@ -436,8 +439,12 @@ float PresentationScene::floorHeight() const
     if (!floor.snapToObject)
         return floor.height;
     const BuiltinMesh* m = findMesh(mesh);
-    const float bottom = m ? m->bottom : -2.0f;
+    float bottom = m ? m->bottom : -2.0f;
     const bool down = m ? m->displacedDown : true;
+    // An embedded model: its bounds, as fitted to the built-in size.
+    if (!m)
+        if (auto model = AssetStore::instance().model(AssetStore::idFromRef(mesh)))
+            bottom = model->boundsMin.y();
     // A hair under the bounds, so it doesn't fight a flat bottom for depth.
     return bottom - (down ? qMax(0.0f, heightScale) : 0.0f) - 0.005f;
 }

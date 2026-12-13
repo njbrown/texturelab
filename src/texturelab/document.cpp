@@ -361,6 +361,9 @@ QSet<QString> TextureDocument::usedAssetIds() const
         }
         tlab::collectAssetRefs(Project::saveTextureJson(t), ids);
     }
+    // Scenes: their models and environments.
+    for (const auto& scene : savedScenes())
+        tlab::collectAssetRefs(scene->toJson(), ids);
     return ids;
 }
 
@@ -435,6 +438,12 @@ QList<AssetRefSite> TextureDocument::findAssetRefs(const QString& assetId) const
             if (it.value().toString() == ref)
                 sites.append({t, AssetRefSite::SavedValue, it.key(), QString()});
     }
+    for (const auto& scene : scenes) {
+        if (scene->mesh == ref)
+            sites.append({nullptr, AssetRefSite::SceneMesh, scene->id, QString()});
+        if (scene->environment == ref)
+            sites.append({nullptr, AssetRefSite::SceneEnvironment, scene->id, QString()});
+    }
     return sites;
 }
 
@@ -442,6 +451,13 @@ QString TextureDocument::refAt(const AssetRefSite& site) const
 {
     const auto& t = site.texture;
     switch (site.kind) {
+    case AssetRefSite::SceneMesh:
+    case AssetRefSite::SceneEnvironment: {
+        auto scene = sceneById(site.owner);
+        if (!scene)
+            return QString();
+        return site.kind == AssetRefSite::SceneMesh ? scene->mesh : scene->environment;
+    }
     case AssetRefSite::NodeProp: {
         auto node = t->nodes.value(site.owner);
         auto prop = node ? node->props.value(site.key) : nullptr;
@@ -471,6 +487,19 @@ void TextureDocument::setRefs(const QList<AssetRefSite>& sites, const QStringLis
         const auto& site = sites[i];
         const auto& t = site.texture;
         const QString& ref = refs[i];
+        if (site.kind == AssetRefSite::SceneMesh || site.kind == AssetRefSite::SceneEnvironment) {
+            // Cleared: back to the scene's built-in default.
+            if (auto scene = sceneById(site.owner)) {
+                PresentationScene data = *scene;
+                const PresentationScene defaults;
+                if (site.kind == AssetRefSite::SceneMesh)
+                    data.mesh = ref.isEmpty() ? defaults.mesh : ref;
+                else
+                    data.environment = ref.isEmpty() ? defaults.environment : ref;
+                setSceneData(scene, data);
+            }
+            continue;
+        }
         switch (site.kind) {
         case AssetRefSite::NodeProp: {
             auto node = t->nodes.value(site.owner);
@@ -498,6 +527,8 @@ void TextureDocument::setRefs(const QList<AssetRefSite>& sites, const QStringLis
         case AssetRefSite::SavedValue:
             t->savedVariableValues.insert(site.owner, ref);
             break;
+        default:
+            continue;
         }
         if (!touched.contains(t))
             touched.append(t);

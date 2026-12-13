@@ -2,6 +2,9 @@
 // refusals, asset handling, and keeping what this version doesn't edit.
 
 #include "clipboard.h"
+#include "document.h"
+#include "meshdata.h"
+#include "undo/documentcommands.h"
 #include "graphinputnode.h"
 #include "libraries/library.h"
 #include "variables.h"
@@ -226,6 +229,7 @@ private slots:
     void legacyExportInlinesImages();
     void clipboardCarriesAssetBytes();
     void outputsGraphInputsAndInterfaceRoundTrip();
+    void modelsAndEnvironmentsRoundTrip();
 };
 
 void TestPackage::sniffsFileKind()
@@ -362,13 +366,21 @@ void TestPackage::refuses_data()
                setAsset(p, a);
            })
         << "isn't a image/jpeg";
-    QTest::newRow("model asset")
+    QTest::newRow("unknown asset kind")
+        << with([&](Package& p) {
+               auto a = asset(p);
+               a["kind"] = "volume";
+               setAsset(p, a);
+           })
+        << "volume assets";
+    QTest::newRow("image labelled a model")
         << with([&](Package& p) {
                auto a = asset(p);
                a["kind"] = "model";
+               a["mime"] = "model/gltf-binary";
                setAsset(p, a);
            })
-        << "model assets";
+        << "isn't a model/gltf-binary";
     QTest::newRow("missing asset")
         << with([&](Package& p) {
                auto a = asset(p);
@@ -712,6 +724,103 @@ void TestPackage::outputsGraphInputsAndInterfaceRoundTrip()
         pastedOutputs << con->leftNodeOutputName;
     pastedOutputs.sort();
     QCOMPARE(pastedOutputs, QStringList({"alt", "output"}));
+}
+
+// Embedded models and HDR environments (spec §A10 phase 5): flat
+// content-addressed entries, the features they need, scene references that
+// keep them, and the checks a reader makes before trusting the bytes.
+void TestPackage::modelsAndEnvironmentsRoundTrip()
+{
+    QFile glbFile(QStringLiteral(TEXTURELAB_FIXTURES_DIR "/models/two-quads.glb"));
+    QVERIFY(glbFile.open(QIODevice::ReadOnly));
+    const QByteArray glb = glbFile.readAll();
+    // A 2 x 1 Radiance image, flat (not run-length) RGBE.
+    const QByteArray hdr = QByteArray("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n") +
+                           QByteArray("\x80\x80\x80\x81\x40\x40\x40\x81", 8);
+
+    AssetStore& store = AssetStore::instance();
+    QString error;
+    const QString modelId = store.addModelBytes(glb, &error);
+    QVERIFY2(!modelId.isEmpty(), qPrintable(error));
+    QCOMPARE(store.info(modelId).kind, QStringLiteral("model"));
+    QCOMPARE(store.info(modelId).triangleCount, 4);
+    QVERIFY(store.model(modelId));
+    QVERIFY(qAbs(store.model(modelId)->radius() - 2.0f) < 1e-4f); // fitted
+    const QString envId = store.addEnvironmentBytes(hdr, &error);
+    QVERIFY2(!envId.isEmpty(), qPrintable(error));
+    QCOMPARE(store.info(envId).width, 2);
+    QVERIFY(store.addModelBytes("glTF but not really", &error).isEmpty());
+    QVERIFY(store.addEnvironmentBytes("#?RADIANCE\nno size", &error).isEmpty());
+
+    auto doc = TextureDocument::wrap(TextureProject::createEmpty());
+    doc->ensureScene();
+    auto scene = doc->activeScene;
+    PresentationScene data = *scene;
+    data.implicit = false;
+    data.mesh = AssetStore::refForId(modelId);
+    data.environment = AssetStore::refForId(envId);
+    doc->setSceneData(scene, data);
+    QVERIFY(doc->usedAssetIds().contains(modelId));
+    QCOMPARE(doc->findAssetRefs(modelId).size(), 1);
+    QCOMPARE(doc->findAssetRefs(modelId).first().kind, AssetRefSite::SceneMesh);
+    // The floor snaps under the fitted model.
+    QVERIFY(qAbs(scene->floorHeight() - (store.model(modelId)->boundsMin.y() - 0.005f)) < 1e-3f ||
+            scene->floorHeight() < store.model(modelId)->boundsMin.y());
+
+    auto written = tlab::write(*doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY2(written.ok, qPrintable(written.error));
+    const auto files = unzip(written.bytes);
+    const QString glbName = modelId.mid(7) + ".glb";
+    const QString hdrName = envId.mid(7) + ".hdr";
+    QVERIFY(files.contains(glbName) && files.contains(hdrName));
+    QCOMPARE(files[glbName].first, glb); // byte for byte
+    const auto manifest = QJsonDocument::fromJson(files["manifest.json"].first).object();
+    const auto required = manifest["requiredFeatures"].toArray();
+    QVERIFY(required.contains(QJsonValue("assetModels")));
+    QVERIFY(required.contains(QJsonValue("hdrAssets")));
+    for (const auto& a : manifest["assets"].toArray()) {
+        const auto o = a.toObject();
+        if (o["id"].toString() == modelId) {
+            QCOMPARE(o["mime"].toString(), QStringLiteral("model/gltf-binary"));
+            QCOMPARE(o["kind"].toString(), QStringLiteral("model"));
+            QCOMPARE(o["triangles"].toInt(), 4);
+            QVERIFY(!o.contains("width"));
+        }
+    }
+
+    // Read back: the scene still uses both.
+    auto r = tlab::readBytes(written.bytes);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    auto loaded = Project::loadDocument(r);
+    QCOMPARE(loaded->activeScene->mesh, AssetStore::refForId(modelId));
+    QCOMPARE(loaded->activeScene->environment, AssetStore::refForId(envId));
+
+    // Deleting the model clears the scene back to the sphere; undo restores.
+    QUndoStack stack;
+    stack.push(new RemoveAssetsCommand(doc, {modelId}, "Delete Model"));
+    QCOMPARE(scene->mesh, PresentationScene().mesh);
+    stack.undo();
+    QCOMPARE(scene->mesh, AssetStore::refForId(modelId));
+
+    // Unused and "auto": dropped on save, and the features with it.
+    data = *scene;
+    data.mesh = PresentationScene().mesh;
+    data.environment = PresentationScene().environment;
+    doc->setSceneData(scene, data);
+    written = tlab::write(*doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(!unzip(written.bytes).contains(glbName));
+    const auto m2 = QJsonDocument::fromJson(unzip(written.bytes)["manifest.json"].first).object();
+    QVERIFY(!m2["requiredFeatures"].toArray().contains(QJsonValue("assetModels")));
+
+    // A reader checks the bytes against the declared kind.
+    Package p;
+    auto assets = p.manifest["assets"].toArray();
+    assets.append(QJsonObject{{"id", sha(glb)}, {"path", sha(glb).mid(7) + ".glb"},
+                              {"mime", "image/vnd.radiance"}, {"kind", "environment"},
+                              {"origin", "project"}});
+    p.manifest["assets"] = assets;
+    p.extra << ZipEntry{sha(glb).mid(7).toLatin1() + ".glb", glb, false};
+    QVERIFY(!tlab::readBytes(p.bytes()).ok);
 }
 
 QTEST_MAIN(TestPackage)

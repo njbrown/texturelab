@@ -54,6 +54,8 @@ signals:
     void removeUnusedRequested();
     void exportImageRequested(const QString& assetId);
     void revealUsagesRequested(const QString& assetId);
+    // A model or environment: use it in the active scene's 3D view.
+    void useInSceneRequested(const QString& assetId);
 
     // Shared shader libraries (§B3.4), by name.
     void shaderLibraryActivated(const QString& name);
@@ -86,6 +88,8 @@ private:
     QTreeWidgetItem* texturesSection = nullptr;
     QTreeWidgetItem* imagesSection = nullptr;
     QTreeWidgetItem* librariesSection = nullptr;
+    QTreeWidgetItem* modelsSection = nullptr;
+    QTreeWidgetItem* environmentsSection = nullptr;
     QToolButton* removeUnusedButton;
     bool rebuilding = false;
 };

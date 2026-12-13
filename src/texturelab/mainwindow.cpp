@@ -2189,6 +2189,39 @@ MainWindow::~MainWindow()
 }
 // --- Project panel ----------------------------------------------------------
 
+// Where an asset is used, for Usages and the delete warning.
+static QString describeAssetSite(const TextureDocument& doc, const AssetRefSite& site)
+{
+    QString where;
+    switch (site.kind) {
+    case AssetRefSite::SceneMesh:
+    case AssetRefSite::SceneEnvironment: {
+        auto scene = doc.sceneById(site.owner);
+        return QString::fromUtf8("Scene %1 › %2")
+            .arg(scene ? scene->name : site.owner,
+                 site.kind == AssetRefSite::SceneMesh ? QStringLiteral("model")
+                                                      : QStringLiteral("environment"));
+    }
+    case AssetRefSite::NodeProp: {
+        auto node = site.texture->nodes.value(site.owner);
+        where = node ? node->title : site.owner;
+        break;
+    }
+    case AssetRefSite::Variable:
+        if (auto var = site.texture->getVariableById(site.owner))
+            where = "Variable " + var->displayName();
+        break;
+    case AssetRefSite::Preset:
+        if (auto preset = site.texture->presetById(site.owner))
+            where = "Preset " + preset->name;
+        break;
+    case AssetRefSite::SavedValue:
+        where = "a saved variable value";
+        break;
+    }
+    return QString::fromUtf8("%1 › %2").arg(site.texture->name, where);
+}
+
 void MainWindow::connectProjectPanel()
 {
     auto* p = projectPanel;
@@ -2255,33 +2288,30 @@ void MainWindow::connectProjectPanel()
                 documentStack->push(new RenameAssetCommand(document, id, name));
             });
     connect(p, &ProjectPanel::replaceImageRequested, this, &MainWindow::replaceImage);
+    connect(p, &ProjectPanel::useInSceneRequested, this, [this](const QString& id) {
+        if (!document || !document->activeScene)
+            return;
+        const auto scene = document->activeScene;
+        PresentationScene after = *scene;
+        const bool model = AssetStore::instance().info(id).kind == QLatin1String("model");
+        if (model)
+            after.mesh = AssetStore::refForId(id);
+        else
+            after.environment = AssetStore::refForId(id);
+        if (after != *scene)
+            documentStack->push(new SceneEditCommand(document, scene, *scene, after,
+                                                     model ? "Show Model" : "Use Environment",
+                                                     QString()));
+    });
     connect(p, &ProjectPanel::deleteImagesRequested, this, &MainWindow::deleteImages);
     connect(p, &ProjectPanel::removeUnusedRequested, this,
             &MainWindow::removeUnusedImages);
     connect(p, &ProjectPanel::exportImageRequested, this, &MainWindow::exportImage);
     connect(p, &ProjectPanel::revealUsagesRequested, this, [this](const QString& id) {
         QStringList lines;
-        for (const auto& site : document->findAssetRefs(id)) {
-            QString where;
-            switch (site.kind) {
-            case AssetRefSite::NodeProp: {
-                auto node = site.texture->nodes.value(site.owner);
-                where = node ? node->title : site.owner;
-                break;
-            }
-            case AssetRefSite::Variable:
-                if (auto var = site.texture->getVariableById(site.owner))
-                    where = "Variable " + var->displayName();
-                break;
-            case AssetRefSite::Preset:
-                if (auto preset = site.texture->presetById(site.owner))
-                    where = "Preset " + preset->name;
-                break;
-            case AssetRefSite::SavedValue:
-                continue; // the saved copy of a variable, not a use of its own
-            }
-            lines << QString::fromUtf8("%1 › %2").arg(site.texture->name, where);
-        }
+        for (const auto& site : document->findAssetRefs(id))
+            if (site.kind != AssetRefSite::SavedValue) // a variable's saved copy
+                lines << describeAssetSite(*document, site);
         lines.removeDuplicates();
         QMessageBox::information(
             this, "Usages",
@@ -2391,6 +2421,25 @@ void MainWindow::deleteTexture(const TextureProjectPtr& texture)
     documentStack->push(new RemoveTextureCommand(document, texture));
 }
 
+namespace {
+// "Image", "Model" or "Environment": what the assets are, for messages.
+QString assetNoun(const QStringList& ids)
+{
+    QString kind;
+    for (const auto& id : ids) {
+        const QString k = AssetStore::instance().info(id).kind;
+        if (!kind.isEmpty() && k != kind)
+            return QStringLiteral("Asset");
+        kind = k;
+    }
+    if (kind == QLatin1String("model"))
+        return QStringLiteral("Model");
+    if (kind == QLatin1String("environment"))
+        return QStringLiteral("Environment");
+    return QStringLiteral("Image");
+}
+} // namespace
+
 void MainWindow::importImages(const QStringList& requested)
 {
     if (!document)
@@ -2398,8 +2447,10 @@ void MainWindow::importImages(const QStringList& requested)
     QStringList paths = requested;
     if (paths.isEmpty()) {
         paths = QFileDialog::getOpenFileNames(
-            this, "Import Images", QString(),
-            "Images (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff *.bmp);;All Files (*)");
+            this, "Import", QString(),
+            "Images, Models and Environments (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff "
+            "*.bmp *.glb *.hdr);;Images (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff *.bmp);;"
+            "Models (*.glb);;Environments (*.hdr);;All Files (*)");
         if (paths.isEmpty())
             return;
     }
@@ -2407,7 +2458,7 @@ void MainWindow::importImages(const QStringList& requested)
     QStringList failures;
     for (const QString& path : paths) {
         QString error;
-        const QString id = AssetStore::instance().addImageFile(path, &error);
+        const QString id = AssetStore::instance().addFile(path, &error);
         if (id.isEmpty())
             failures << QString("%1: %2").arg(QFileInfo(path).fileName(), error);
         else
@@ -2416,7 +2467,7 @@ void MainWindow::importImages(const QStringList& requested)
     if (!assets.isEmpty())
         documentStack->push(new ImportAssetsCommand(document, assets));
     if (!failures.isEmpty())
-        QMessageBox::warning(this, "Import Images",
+        QMessageBox::warning(this, "Import",
                              "These files couldn't be imported:\n\n" + failures.join("\n"));
 }
 
@@ -2424,15 +2475,23 @@ void MainWindow::replaceImage(const QString& assetId)
 {
     if (!document)
         return;
+    const QString kind = AssetStore::instance().info(assetId).kind;
+    const QString filter = kind == QLatin1String("model")         ? "Models (*.glb)"
+                           : kind == QLatin1String("environment") ? "Environments (*.hdr)"
+                                                                  : "Images (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff *.bmp)";
     const QString path = QFileDialog::getOpenFileName(
         this, QString("Replace \"%1\"").arg(document->assetName(assetId)), QString(),
-        "Images (*.png *.jpg *.jpeg *.webp *.tga *.tif *.tiff *.bmp);;All Files (*)");
+        filter + ";;All Files (*)");
     if (path.isEmpty())
         return;
     QString error;
-    const QString newId = AssetStore::instance().addImageFile(path, &error);
+    QString newId = AssetStore::instance().addFile(path, &error);
+    if (!newId.isEmpty() && AssetStore::instance().info(newId).kind != kind) {
+        newId.clear();
+        error = QStringLiteral("it isn't the same kind of file");
+    }
     if (newId.isEmpty()) {
-        QMessageBox::warning(this, "Replace Image",
+        QMessageBox::warning(this, "Replace " + assetNoun({assetId}),
                              QString("%1 couldn't be read: %2")
                                  .arg(QFileInfo(path).fileName(), error));
         return;
@@ -2452,17 +2511,14 @@ void MainWindow::deleteImages(const QStringList& assetIds)
     for (const auto& id : assetIds)
         for (const auto& site : document->findAssetRefs(id))
             if (site.kind != AssetRefSite::SavedValue)
-                where << QString::fromUtf8("%1 › %2")
-                             .arg(site.texture->name,
-                                  site.kind == AssetRefSite::NodeProp &&
-                                          site.texture->nodes.value(site.owner)
-                                      ? site.texture->nodes.value(site.owner)->title
-                                      : QString("a variable or preset"));
+                where << describeAssetSite(*document, site);
     where.removeDuplicates();
     if (!where.isEmpty()) {
-        QMessageBox box(QMessageBox::Warning, "Delete Image",
+        const QString noun = assetNoun(assetIds);
+        QMessageBox box(QMessageBox::Warning, "Delete " + noun,
                         QString("%1 in use:\n\n%2\n\nDeleting clears these uses.")
-                            .arg(assetIds.size() == 1 ? "This image is" : "These images are",
+                            .arg(assetIds.size() == 1 ? "This " + noun.toLower() + " is"
+                                                      : "These " + noun.toLower() + "s are",
                                  where.join("\n")),
                         QMessageBox::Cancel, this);
         auto* del = box.addButton("Delete and Clear Uses", QMessageBox::DestructiveRole);
@@ -2472,7 +2528,8 @@ void MainWindow::deleteImages(const QStringList& assetIds)
             return;
     }
     documentStack->push(new RemoveAssetsCommand(
-        document, assetIds, assetIds.size() == 1 ? "Delete Image" : "Delete Images"));
+        document, assetIds,
+        assetIds.size() == 1 ? "Delete " + assetNoun(assetIds) : "Delete " + assetNoun(assetIds) + "s"));
 }
 
 void MainWindow::removeUnusedImages()
@@ -2518,13 +2575,24 @@ void MainWindow::applySceneToViewer()
     auto* viewer = view3DWidget->viewer;
 
     viewer->setViewSettings(scene.view);
-    const auto* env = PresentationScene::findEnvironment(scene.environment);
-    if (!env)
-        env = PresentationScene::findEnvironment(PresentationScene().environment);
-    if (env)
-        viewer->loadEnvironment(env->resourcePath, scene.environmentRotation);
-    const auto* mesh = PresentationScene::findMesh(scene.mesh);
-    viewer->setModel(mesh ? mesh->modelType : QStringLiteral("sphere"));
+    const QString envAsset = AssetStore::idFromRef(scene.environment);
+    if (!envAsset.isEmpty() && AssetStore::instance().contains(envAsset)) {
+        // An embedded HDR (spec §A10 phase 5).
+        viewer->loadEnvironment(scene.environment, scene.environmentRotation,
+                                AssetStore::instance().bytes(envAsset));
+    }
+    else {
+        const auto* env = PresentationScene::findEnvironment(scene.environment);
+        if (!env)
+            env = PresentationScene::findEnvironment(PresentationScene().environment);
+        if (env)
+            viewer->loadEnvironment(env->resourcePath, scene.environmentRotation);
+    }
+    if (const auto* mesh = PresentationScene::findMesh(scene.mesh))
+        viewer->setModel(mesh->modelType);
+    else // an embedded model (spec §A10 phase 5)
+        viewer->setModel(scene.mesh,
+                         AssetStore::instance().model(AssetStore::idFromRef(scene.mesh)));
     viewer->setModelVisible(scene.objectVisible);
     viewer->setHeightScale(scene.heightScale);
 

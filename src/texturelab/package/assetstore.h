@@ -5,6 +5,9 @@
 #include <QImage>
 #include <QMutex>
 #include <QString>
+#include <memory>
+
+struct MeshData;
 
 // Embedded asset bytes, content-addressed by sha256 (spec §A3, §A7.6).
 //
@@ -23,18 +26,41 @@ class AssetStore
 public:
     struct Info {
         QString id;   // "sha256:…"
-        QString mime; // "image/png", "image/jpeg", "image/webp"
-        QString kind; // "image"
+        // "image/png", "image/jpeg", "image/webp", "model/gltf-binary",
+        // "image/vnd.radiance"
+        QString mime;
+        QString kind; // "image", "model" or "environment"
         qint64 size = 0;
         int width = 0;
         int height = 0;
         int bitDepth = 8; // per channel
+        // Models.
+        int vertexCount = 0;
+        int triangleCount = 0;
     };
 
     static AssetStore& instance();
 
     // Largest image side accepted (spec §A3).
     static constexpr int kMaxImageSide = 16384;
+    // Largest model or environment file accepted.
+    static constexpr qint64 kMaxModelBytes = qint64(512) << 20;
+
+    // A binary glTF model (spec §A10 phase 5), kept as it is. It must load:
+    // triangles, within the vertex and triangle limits.
+    QString addModelBytes(const QByteArray& bytes, QString* error = nullptr);
+    // A Radiance .hdr environment, kept as it is.
+    QString addEnvironmentBytes(const QByteArray& bytes, QString* error = nullptr);
+    // Any file the Project panel imports: an image, a .glb or a .hdr.
+    QString addFile(const QString& path, QString* error = nullptr);
+
+    // A model's geometry, loaded once and fitted to the built-in meshes'
+    // size (a radius of 2 about the origin). Null for anything else.
+    std::shared_ptr<const MeshData> model(const QString& id) const;
+
+    // `#?RADIANCE` / `#?RGBE` and a readable resolution line: its size, or
+    // an invalid size.
+    static QSize radianceSize(const QByteArray& bytes);
 
     // Adds image bytes as they are. PNG, JPEG and WebP only: what every
     // reader of the file (including browsers) can decode. Returns the id, or
@@ -89,6 +115,7 @@ private:
         QByteArray bytes;
         mutable QImage decoded;
         mutable bool decodeTried = false;
+        mutable std::shared_ptr<const MeshData> mesh;
     };
 
     QString insert(const QByteArray& bytes, const QString& mime, QString* error);

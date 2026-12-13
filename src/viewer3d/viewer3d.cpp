@@ -1,4 +1,5 @@
 #include "viewer3d.h"
+#include "meshdata.h"
 #include "rendersync.h"
 #include <QMatrix4x4>
 #include <QOpenGLWindow>
@@ -158,12 +159,13 @@ void Viewer3D::initializeGL()
         const QString type = currentModelType;
         currentModelType.clear();
         doneCurrent();
-        setModel(type);
+        setModel(type, currentModelData);
         makeCurrent();
     }
     loadedEnvPath = defaultEnvPath.isEmpty() ? QString(kFallbackEnvPath) : defaultEnvPath;
     renderer->loadEnvironment(loadedEnvPath,
-                              defaultEnvPath.isEmpty() ? kFallbackEnvRotation : defaultEnvRotation);
+                              defaultEnvPath.isEmpty() ? kFallbackEnvRotation : defaultEnvRotation,
+                              defaultEnvBytes);
 }
 
 void Viewer3D::setDefaultEnvironment(const QString path, float rotation)
@@ -839,7 +841,7 @@ void Viewer3D::resetCamera()
     this->update();
 }
 
-void Viewer3D::loadEnvironment(const QString path, float rotation)
+void Viewer3D::loadEnvironment(const QString path, float rotation, const QByteArray& bytes)
 {
     // Filtering an environment takes a while: only when it changes.
     if (renderer && path == loadedEnvPath) {
@@ -849,11 +851,12 @@ void Viewer3D::loadEnvironment(const QString path, float rotation)
     if (!renderer) {
         // Not initialised yet: initializeGL loads the default instead.
         setDefaultEnvironment(path, rotation);
+        defaultEnvBytes = bytes;
         return;
     }
     // IBL filtering issues GL calls; they must hit this widget's context.
     makeCurrent();
-    renderer->loadEnvironment(path, rotation);
+    renderer->loadEnvironment(path, rotation, bytes);
     loadedEnvPath = path;
     doneCurrent();
     this->update();
@@ -869,14 +872,19 @@ void Viewer3D::setEnvironmentRotation(float rotation)
     }
 }
 
-void Viewer3D::setModel(const QString& requested)
+void Viewer3D::setModel(const QString& requested, std::shared_ptr<const MeshData> data)
 {
-    const QString modelType = requested.isEmpty() ? QStringLiteral("sphere") : requested;
+    QString modelType = requested.isEmpty() ? QStringLiteral("sphere") : requested;
+    if (!data && modelType.startsWith(QLatin1String("asset:")))
+        modelType = QStringLiteral("sphere"); // a model that isn't available
     if (modelType == currentModelType)
         return;
     currentModelType = modelType;
+    currentModelData = data;
     // Bounding radii, for framing and the zoom range.
-    if (modelType.startsWith("plane"))
+    if (data)
+        meshRadius = qMax(0.01f, data->radius());
+    else if (modelType.startsWith("plane"))
         meshRadius = 2.83f;
     else if (modelType == "cube")
         meshRadius = 1.74f;
@@ -895,7 +903,10 @@ void Viewer3D::setModel(const QString& requested)
     // one) once creation succeeds, so a failed allocation can't leave gltfMesh
     // null or delete the current mesh prematurely.
     Mesh* newMesh = nullptr;
-    if (modelType == "sphere") {
+    if (data) {
+        newMesh = createMeshFromData(this->gl, *data);
+    }
+    else if (modelType == "sphere") {
         newMesh = createSphere(this->gl, 2, 1000, 1000);
     }
     else if (modelType == "plane_xy") {

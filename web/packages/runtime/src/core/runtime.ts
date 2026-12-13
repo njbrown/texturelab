@@ -7,6 +7,7 @@
 // - Intermediate textures are released as soon as their last consumer has
 //   rendered, so peak GPU memory follows graph width instead of node count.
 
+import { decodePng16 } from "./png16.js";
 import { TEXTURE_CHANNELS, type ChannelRef, type TextureChannel, type TextureDocument } from "./document.js";
 import { GlContext, setSampling, type PooledTexture, type RenderTargetFormat } from "./gl/context.js";
 import { NodeRenderContext, RenderResourceCache, type NodeInputBinding } from "./gl/noderenderer.js";
@@ -609,8 +610,24 @@ export class TextureRuntime {
             p = (async () => {
                 try {
                     const blob = await (await fetch(dataUrl)).blob();
-                    const bitmap = await createImageBitmap(blob, { imageOrientation: "flipY", premultiplyAlpha: "none" });
                     const gl = this.gl;
+                    // 16 bits per channel: decoded here at full precision
+                    // (the browser would make it 8-bit), as float.
+                    const png16 = decodePng16(new Uint8Array(await blob.arrayBuffer()));
+                    if (png16) {
+                        const { width, height, data } = png16;
+                        const flipped = new Float32Array(data.length);
+                        const row = width * 4;
+                        for (let y = 0; y < height; y++) flipped.set(data.subarray(y * row, (y + 1) * row), (height - 1 - y) * row);
+                        const tex = gl.createTexture()!;
+                        gl.bindTexture(gl.TEXTURE_2D, tex);
+                        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+                        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, flipped);
+                        setSampling(gl, gl.NEAREST, gl.REPEAT);
+                        return tex;
+                    }
+                    const bitmap = await createImageBitmap(blob, { imageOrientation: "flipY", premultiplyAlpha: "none" });
                     const tex = gl.createTexture()!;
                     gl.bindTexture(gl.TEXTURE_2D, tex);
                     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);

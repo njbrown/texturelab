@@ -34,6 +34,10 @@ inline const char kMultiOutputFeature[] = "multiOutput";
 inline const char kGraphInputsFeature[] = "graphInputs";
 // Shared shader libraries (§B3.4): an older app would drop them on save.
 inline const char kShaderLibrariesFeature[] = "shaderLibraries";
+// Embedded models and HDR environments (§A4.1): an older reader would refuse
+// the asset kinds, or drop them on save.
+inline const char kAssetModelsFeature[] = "assetModels";
+inline const char kHdrAssetsFeature[] = "hdrAssets";
 
 // The features a graph texture uses, in knownFeatures() order. A file (or
 // a clipboard copy) lists every feature of what it holds.

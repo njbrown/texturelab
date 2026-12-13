@@ -143,7 +143,8 @@ public:
     float envIntensity = 1.0f;
 
     void init(QOpenGLFunctions* gl);
-    void loadEnvironment(const QString& path, float rotationDegrees = 0.0f);
+    void loadEnvironment(const QString& path, float rotationDegrees = 0.0f,
+                         const QByteArray& bytes = QByteArray());
     void setEnvironmentRotation(float degrees);
     // Yaw matrix handed to both the skybox and the IBL lookups so the
     // background and the lighting always agree.

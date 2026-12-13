@@ -77,10 +77,10 @@ void Renderer::init(QOpenGLFunctions* gl)
     iblSampler->gl = gl;
 }
 
-void Renderer::loadEnvironment(const QString& path, float rotationDegrees)
+void Renderer::loadEnvironment(const QString& path, float rotationDegrees, const QByteArray& bytes)
 {
     this->envRotation = rotationDegrees;
-    iblSampler->init(path);
+    iblSampler->init(path, bytes);
     iblSampler->filterAll();
 }
 

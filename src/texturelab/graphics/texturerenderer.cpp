@@ -17,6 +17,7 @@
 #include <QOpenGLFunctions_3_2_Core>
 #include <QOpenGLShader>
 #include <QOpenGLTexture>
+#include <QOpenGLPixelTransferOptions>
 #include <QOpenGLVertexArrayObject>
 #include <QTimer>
 #include <QCryptographicHash>
@@ -653,13 +654,28 @@ GLuint TextureRenderer::imageTexture(ImageProp* prop, bool* uploaded)
     if (auto* texture = imageTextures.value(key))
         return texture->textureId();
 
-    // Always as 8-bit RGBA, as before the asset store (the import used to
-    // convert), and as the web runtime does: the true 16-bit path is spec
-    // §A7.6, phase 5.
-    const QImage upload = prop->value.format() == QImage::Format_RGBA8888
-                              ? prop->value
-                              : prop->value.convertToFormat(QImage::Format_RGBA8888);
-    auto* texture = new QOpenGLTexture(upload.mirrored(false, true));
+    // 16-bit images (spec §A10 phase 5) keep their precision: RGBA16, which
+    // the node FBOs (float) carry through. Everything else as 8-bit RGBA.
+    QOpenGLTexture* texture = nullptr;
+    if (prop->value.depth() == 64 || prop->value.format() == QImage::Format_Grayscale16) {
+        const QImage upload =
+            prop->value.convertToFormat(QImage::Format_RGBA64).mirrored(false, true);
+        texture = new QOpenGLTexture(QOpenGLTexture::Target2D);
+        texture->setSize(upload.width(), upload.height());
+        texture->setFormat(QOpenGLTexture::RGBA16_UNorm);
+        texture->setMipLevels(1);
+        texture->allocateStorage(QOpenGLTexture::RGBA, QOpenGLTexture::UInt16);
+        QOpenGLPixelTransferOptions options;
+        options.setAlignment(8);
+        options.setRowLength(int(upload.bytesPerLine() / 8));
+        texture->setData(QOpenGLTexture::RGBA, QOpenGLTexture::UInt16, upload.constBits(), &options);
+    }
+    else {
+        const QImage upload = prop->value.format() == QImage::Format_RGBA8888
+                                  ? prop->value
+                                  : prop->value.convertToFormat(QImage::Format_RGBA8888);
+        texture = new QOpenGLTexture(upload.mirrored(false, true));
+    }
     texture->setMinificationFilter(QOpenGLTexture::Nearest);
     texture->setMagnificationFilter(QOpenGLTexture::Nearest);
     texture->setWrapMode(QOpenGLTexture::Repeat);

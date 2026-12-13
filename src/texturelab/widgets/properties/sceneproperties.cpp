@@ -17,6 +17,19 @@
 #include <QVBoxLayout>
 #include <QtMath>
 #include <cmath>
+#include "package/assetstore.h"
+
+namespace {
+// The document's assets of one kind ("model", "environment"), in panel order.
+QStringList assetsOfKind(const TextureDocument& doc, const QString& kind)
+{
+    QStringList ids;
+    for (const auto& id : doc.assetIds())
+        if (AssetStore::instance().info(id).kind == kind)
+            ids << id;
+    return ids;
+}
+} // namespace
 
 namespace {
 
@@ -227,7 +240,19 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
             if (envs[i].id == s.environment)
                 current = i;
         }
-        addEnum("Environment", names, current, [](PresentationScene& x, int i) {
+        // The file's own HDRs (Project panel › Environments).
+        const QStringList embedded = assetsOfKind(*document, QStringLiteral("environment"));
+        for (const auto& id : embedded) {
+            if (AssetStore::refForId(id) == s.environment)
+                current = int(names.size());
+            names << document->assetName(id);
+        }
+        const int builtins = int(envs.size());
+        addEnum("Environment", names, current, [embedded, builtins](PresentationScene& x, int i) {
+            if (i >= builtins) {
+                x.environment = AssetStore::refForId(embedded.value(i - builtins));
+                return;
+            }
             const auto& env = PresentationScene::builtinEnvironments().value(i);
             x.environment = env.id;
             x.environmentRotation = env.rotation; // its best side to the camera
@@ -422,8 +447,17 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
             if (meshes[i].id == s.mesh)
                 meshIndex = i;
         }
-        addEnum("Mesh", meshNames, meshIndex, [](PresentationScene& x, int i) {
-            x.mesh = PresentationScene::builtinMeshes().value(i).id;
+        // The file's own models (Project panel › Models).
+        const QStringList models = assetsOfKind(*document, QStringLiteral("model"));
+        for (const auto& id : models) {
+            if (AssetStore::refForId(id) == s.mesh)
+                meshIndex = int(meshNames.size());
+            meshNames << document->assetName(id);
+        }
+        const int builtinCount = int(meshes.size());
+        addEnum("Mesh", meshNames, meshIndex, [models, builtinCount](PresentationScene& x, int i) {
+            x.mesh = i >= builtinCount ? AssetStore::refForId(models.value(i - builtinCount))
+                                       : PresentationScene::builtinMeshes().value(i).id;
         });
 
         // Which texture it shows: the one being edited, or a fixed one.

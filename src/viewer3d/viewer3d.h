@@ -18,6 +18,8 @@
 
 #include "viewsettings.h"
 
+#include <memory>
+
 class QOpenGLFramebufferObject;
 class QOpenGLTexture;
 class QOpenGLShaderProgram;
@@ -25,6 +27,7 @@ class QOpenGLBuffer;
 class QOpenGLVertexArrayObject;
 class Mesh;
 class ShaderCache;
+struct MeshData;
 
 class IblSampler;
 class Material;
@@ -116,7 +119,9 @@ class Viewer3D : public QOpenGLWidget {
     QVector3D gizmoStart;
     QVector3D gizmoPosition;
     QString currentModelType = QStringLiteral("sphere");
+    std::shared_ptr<const MeshData> currentModelData;
     QString loadedEnvPath;
+    QByteArray defaultEnvBytes;
 
     bool leftMouseDown = false;
     bool middleMouseDown = false;
@@ -233,9 +238,14 @@ public:
     void setModelVisible(bool visible);
     // rotation is a yaw in degrees about the up axis, used to turn the lit
     // side of the HDRI towards the camera.
-    void loadEnvironment(const QString path, float rotation = 0.0f);
+    // `path` names it (a resource, or "asset:…" for an embedded HDR whose
+    // `bytes` are given).
+    void loadEnvironment(const QString path, float rotation = 0.0f,
+                         const QByteArray& bytes = QByteArray());
     void setEnvironmentRotation(float rotation);
-    void setModel(const QString& modelType);
+    // A built-in mesh by type ("sphere", "cube", …), or a loaded model:
+    // `modelType` names it ("asset:sha256:…") and `data` is its geometry.
+    void setModel(const QString& modelType, std::shared_ptr<const MeshData> data = nullptr);
 
     // sets env to use on load
     void setDefaultEnvironment(const QString path, float rotation = 0.0f);
