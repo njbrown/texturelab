@@ -287,7 +287,7 @@ public:
     // longer has it): drawn as missing, not rendered.
     virtual bool isInputMissing(const QString&) const { return false; }
     // A @texture node using a shader texture.
-    virtual bool isShaderInstance() const { return false; }
+    virtual bool isTextureInstance() const { return false; }
 
     void addInput(const QString& inputName);
 

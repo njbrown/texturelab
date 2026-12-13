@@ -1,5 +1,5 @@
 #include "clipboard.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "document.h"
 #include "jsonutils.h"
 #include "libraries/library.h"
@@ -239,10 +239,17 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
                 prop->fromJsonValue(propObj[key]);
         }
         node->readJson(obj);
-        // A shader instance takes its ports from its shader now, so the
-        // connections below land on them.
-        if (node->isShaderInstance() && project->document)
+        if (node->isTextureInstance() && project->document) {
+            // A graph texture that would use itself here is refused (spec
+            // §A6.3): the node isn't pasted, nor its connections.
+            const auto used = project->document->textureById(
+                static_cast<TextureInstanceNode*>(node.data())->refTextureId);
+            if (used && !project->document->instanceProblem(project, used).isEmpty())
+                continue;
+            // An instance takes its ports from its texture now, so the
+            // connections below land on them.
             project->document->bindInstance(project, node);
+        }
 
         if (outLinks) {
             auto links = obj["variableLinks"].toObject();

@@ -268,6 +268,17 @@ private:
 
     // The active texture of `document`.
     TextureProjectPtr project;
+    // The textures opened through graph-texture nodes, from the first one
+    // opened directly (spec §A8 breadcrumb); each with the node opened
+    // through.
+    struct NavStep {
+        QWeakPointer<TextureProject> texture;
+        QString nodeId;
+    };
+    QList<NavStep> navTrail;
+    bool navigating = false;
+    void openThrough(const TextureProjectPtr& texture, const QString& nodeId);
+    void updateBreadcrumb();
 
     // channel→node mapping last pushed to the 3D viewer and the graph's node
     // labels, so undo-stack moves that didn't touch it can skip the re-sync

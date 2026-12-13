@@ -4,7 +4,7 @@
 // instead of a node graph. `ShaderDefinition` is `<id>.shader.json`, the
 // interface (inputs, parameters, outputs) the user builds in the Interface
 // panel; the code is `<id>.shader.glsl`. Graphs use a shader through a
-// `@texture` node (shaderinstancenode.h).
+// `@texture` node (textureinstancenode.h).
 
 #include "props.h"
 

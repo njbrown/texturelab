@@ -81,8 +81,8 @@ protected:
     }
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
     {
-        // A shader texture: a node using it.
-        if (items.size() == 1 && items.first()->data(0, ShaderRole).toBool()) {
+        // A texture (a shader or a graph): a node using it.
+        if (items.size() == 1 && items.first()->data(0, KindRole).toString() == "texture") {
             auto* data = new QMimeData();
             data->setData(ProjectPanel::kShaderMime,
                           items.first()->data(0, IdRole).toString().toUtf8());
@@ -285,7 +285,7 @@ void ProjectPanel::refresh()
             item->setData(0, ShaderRole, true);
             item->setFlags(item->flags() | Qt::ItemIsDragEnabled);
             item->setIcon(0, themedToolIcon(":/icons/code.svg"));
-            const int uses = int(document->shaderInstances(t->textureId).size());
+            const int uses = int(document->textureInstances(t->textureId).size());
             item->setToolTip(0, QStringLiteral("%1\nShader texture, used by %2 node%3")
                                     .arg(t->name)
                                     .arg(uses)
@@ -296,6 +296,8 @@ void ProjectPanel::refresh()
                 restoreCurrent = item;
             continue;
         }
+        // Dragged into a graph, a node using it (spec §A8).
+        item->setFlags(item->flags() | Qt::ItemIsDragEnabled);
         const QImage thumb = thumbnails.value(t->textureId);
         item->setIcon(0, thumb.isNull() ? themedToolIcon(":/icons/layers.svg")
                                         : squareIcon(thumb));
@@ -303,6 +305,8 @@ void ProjectPanel::refresh()
                           .arg(t->name)
                           .arg(t->textureWidth)
                           .arg(t->libraryVersion);
+        if (const int uses = int(document->textureInstances(t->textureId).size()))
+            tip += QStringLiteral("\nUsed as a node %1 time%2").arg(uses).arg(uses == 1 ? "" : "s");
         if (t == entry && document->textures.size() > 1)
             tip += "\nOpens first, and is the file's thumbnail";
         item->setToolTip(0, tip);

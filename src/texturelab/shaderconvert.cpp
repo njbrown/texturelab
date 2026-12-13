@@ -1,7 +1,7 @@
 #include "shaderconvert.h"
 
 #include "props.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 
 #include <algorithm>
 
@@ -11,7 +11,7 @@ QString unsupportedReason(const TextureNodePtr& node)
 {
     if (!node)
         return QStringLiteral("No node.");
-    if (node->isShaderInstance() || node->typeName.startsWith(QLatin1Char('@')))
+    if (node->isTextureInstance() || node->typeName.startsWith(QLatin1Char('@')))
         return QStringLiteral("This node already uses a shader texture.");
     if (node->usesCpuProcessing)
         return QStringLiteral("This node is processed on the CPU, not by a shader.");
@@ -142,9 +142,9 @@ QJsonObject overridesFor(const Conversion& conversion, const TextureNodePtr& nod
 TextureNodePtr makeInstance(const Conversion& conversion, const TextureNodePtr& node,
                             const QString& shaderTextureId)
 {
-    auto* instance = new ShaderInstanceNode();
+    auto* instance = new TextureInstanceNode();
     TextureNodePtr result(instance);
-    instance->typeName = QLatin1String(ShaderInstanceNode::kTypeName);
+    instance->typeName = QLatin1String(TextureInstanceNode::kTypeName);
     instance->refTextureId = shaderTextureId;
     if (node) {
         instance->id = node->id;

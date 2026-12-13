@@ -1,4 +1,6 @@
 #include "graphwidget.h"
+#include "../undo/cleanupinstancecommand.h"
+#include <QToolTip>
 #include "../graphinputnode.h"
 #include "projectpanel.h"
 #include "../package/assetstore.h"
@@ -9,7 +11,7 @@
 #include "../graphnodes.h"
 #include "../document.h"
 #include "../project.h"
-#include "../shaderinstancenode.h"
+#include "../textureinstancenode.h"
 #include "../shadertexture.h"
 #include "../shaderconvert.h"
 #include "../undo/convertshadercommand.h"
@@ -150,6 +152,11 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
 
                     if (!!project) {
                         auto texNode = project->getNodeById(node->id());
+                        // A graph texture used as a node opens (spec §A8).
+                        if (auto used = usedGraphOf(texNode)) {
+                            emit openTextureRequested(used, texNode->id);
+                            return;
+                        }
                         emit nodeDoubleClicked(texNode);
                     }
                 }
@@ -262,6 +269,15 @@ void GraphWidget::setupToolbar()
 {
     auto toolbar = this->addToolBar("Graph");
     toolbar->setMovable(false);
+
+    // Where the texture was opened from (spec §A8): "Wall › Brick".
+    breadcrumb = new QLabel();
+    breadcrumb->setTextFormat(Qt::RichText);
+    breadcrumb->setContentsMargins(4, 0, 8, 0);
+    connect(breadcrumb, &QLabel::linkActivated, this,
+            [this](const QString& link) { emit breadcrumbClicked(link.toInt()); });
+    breadcrumbAction = toolbar->addWidget(breadcrumb);
+    breadcrumbAction->setVisible(false);
 
     toolbar->addWidget(new QLabel("Resolution: "));
 
@@ -532,10 +548,9 @@ void GraphWidget::dropEvent(QDropEvent* evt)
     // A shader texture from the Project panel: a node using it.
     if (mimeData->hasFormat(ProjectPanel::kShaderMime) && project && project->document) {
         const QString id = QString::fromUtf8(mimeData->data(ProjectPanel::kShaderMime));
-        auto shader = project->document->textureById(id);
-        if (shader && shader->isShader()) {
-            addShaderNode(shader, false,
-                          graph->mapToScene(evt->position().toPoint()));
+        auto texture = project->document->textureById(id);
+        if (texture) {
+            addShaderNode(texture, false, graph->mapToScene(evt->position().toPoint()));
             evt->acceptProposedAction();
         }
         return;
@@ -752,6 +767,13 @@ void GraphWidget::keyPressEvent(QKeyEvent* event)
                 if (t->isShader())
                     shaders.append({t->textureId, t->name});
         searchPopup->setShaderTextures(shaders);
+        // Graph textures this one can use: not itself, nor one using it.
+        QList<QPair<QString, QString>> graphs;
+        if (project && project->document)
+            for (const auto& t : project->document->textures)
+                if (!t->isShader() && project->document->instanceProblem(project, t).isEmpty())
+                    graphs.append({t->textureId, t->name});
+        searchPopup->setGraphTextures(graphs);
         searchPopup->show(globalPos);
         event->accept();
     }
@@ -933,7 +955,7 @@ void GraphWidget::addItemFromSearch(const QString& name, PopupItemType type,
         addCustomShader(scenePos);
         return;
     }
-    if (type == PopupItemType::Shader) {
+    if (type == PopupItemType::Shader || type == PopupItemType::Texture) {
         if (project && project->document)
             if (auto shader = project->document->textureById(name))
                 addShaderNode(shader, false, scenePos);
@@ -998,13 +1020,62 @@ void GraphWidget::syncShaderNodes(const QString& shaderId, bool error)
         if (!cached)
             continue;
         for (const auto& node : texture->nodes) {
-            if (!node->isShaderInstance() ||
-                static_cast<ShaderInstanceNode*>(node.data())->refTextureId != shaderId)
+            if (!node->isTextureInstance() ||
+                static_cast<TextureInstanceNode*>(node.data())->refTextureId != shaderId)
                 continue;
             if (auto gnode = cached->getNodeById(node->id))
-                syncGraphNode(gnode, node, error);
+                syncGraphNode(gnode, node, nodeError(node, error));
         }
     }
+}
+
+bool GraphWidget::nodeError(const TextureNodePtr& node, bool shaderError) const
+{
+    if (!node || !node->isTextureInstance())
+        return false;
+    auto* instance = static_cast<TextureInstanceNode*>(node.data());
+    if (!instance->isBound())
+        return true;
+    if (instance->refersToGraph())
+        return renderer && !renderer->instanceError(node).isEmpty();
+    return shaderError;
+}
+
+TextureProjectPtr GraphWidget::usedGraphOf(const TextureNodePtr& node) const
+{
+    if (!node || !node->isTextureInstance())
+        return {};
+    auto* instance = static_cast<TextureInstanceNode*>(node.data());
+    auto used = instance->boundTexture.toStrongRef();
+    return used && !used->isShader() ? used : TextureProjectPtr();
+}
+
+void GraphWidget::syncInstanceNode(const QString& nodeId)
+{
+    if (!project || !scene)
+        return;
+    auto node = project->getNodeById(nodeId);
+    if (auto gnode = node ? scene->getNodeById(nodeId) : nodegraph::NodePtr())
+        syncGraphNode(gnode, node,
+                      nodeError(node, renderer && node->isTextureInstance() &&
+                                          !renderer->shaderCompiledOk(
+                                              static_cast<TextureInstanceNode*>(node.data())
+                                                  ->refTextureId)));
+}
+
+void GraphWidget::setBreadcrumb(const QStringList& names)
+{
+    if (!breadcrumb)
+        return;
+    QStringList parts;
+    for (int i = 0; i < names.size(); ++i) {
+        const QString name = names[i].toHtmlEscaped();
+        parts << (i + 1 < names.size()
+                      ? QStringLiteral("<a href=\"%1\">%2</a>").arg(i).arg(name)
+                      : QStringLiteral("<b>%1</b>").arg(name));
+    }
+    breadcrumb->setText(parts.join(QStringLiteral(" › ")));
+    breadcrumbAction->setVisible(names.size() > 1);
 }
 
 // The keys an action triggers elsewhere, shown in a context menu (the menu
@@ -1035,9 +1106,16 @@ void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& gl
     QMenu menu(this);
     menu.setToolTipsVisible(true);
 
+    // A graph texture used as a node.
+    if (auto used = usedGraphOf(node)) {
+        menu.addAction("Open Texture", this, later([this](const TextureNodePtr& n) {
+                           if (auto t = usedGraphOf(n))
+                               emit openTextureRequested(t, n->id);
+                       }));
+    }
     // Shader
-    if (node->isShaderInstance()) {
-        const bool bound = static_cast<ShaderInstanceNode*>(node.data())->isBound();
+    else if (node->isTextureInstance()) {
+        const bool bound = static_cast<TextureInstanceNode*>(node.data())->isBound();
         menu.addAction("Edit Code", this,
                        later([this](const TextureNodePtr& n) { emit editShaderRequested(n); }))
             ->setEnabled(bound);
@@ -1055,6 +1133,12 @@ void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& gl
         convert->setToolTip(reason.isEmpty() ? "Make a shader texture from this node's "
                                                "code and use it here instead."
                                              : reason);
+    }
+    if (node->isTextureInstance()) {
+        auto* clean = menu.addAction("Clean Up", this, [this, nodeId]() { cleanUpInstance(nodeId); });
+        clean->setEnabled(static_cast<TextureInstanceNode*>(node.data())->hasDrift());
+        clean->setToolTip("Remove the connections and values kept for ports and "
+                          "parameters the texture no longer has.");
     }
     menu.addSeparator();
 
@@ -1183,9 +1267,9 @@ void GraphWidget::duplicateAsNewShader(const QString& nodeId)
     if (!project || !project->document || !undoStack)
         return;
     auto node = project->getNodeById(nodeId);
-    if (!node || !node->isShaderInstance())
+    if (!node || !node->isTextureInstance())
         return;
-    auto source = static_cast<ShaderInstanceNode*>(node.data())->shaderTexture.toStrongRef();
+    auto source = static_cast<TextureInstanceNode*>(node.data())->boundTexture.toStrongRef();
     if (!source || !source->shader)
         return;
     auto copy = Project::createShaderTexture(source->shader->definition.toJson(),
@@ -1206,6 +1290,23 @@ void GraphWidget::duplicateAsNewShader(const QString& nodeId)
     emit shaderNodeAdded(copy, nodeId, true);
 }
 
+void GraphWidget::cleanUpInstance(const QString& nodeId)
+{
+    if (!project || !undoStack)
+        return;
+    auto texture = project;
+    auto sync = [this, texture, nodeId]() {
+        auto cached = scenes.value(texture).scene;
+        auto n = texture->getNodeById(nodeId);
+        if (cached && n)
+            if (auto gnode = cached->getNodeById(nodeId))
+                syncGraphNode(gnode, n, nodeError(n, false));
+        emit instanceCleanedUp(nodeId);
+    };
+    undoStack->push(new CleanUpInstanceCommand(project->document, project, scene, renderer,
+                                               nodeId, sync));
+}
+
 void GraphWidget::centerOnNode(const QString& nodeId)
 {
     if (!scene)
@@ -1224,8 +1325,14 @@ void GraphWidget::addShaderNode(const TextureProjectPtr& shader, bool isNew,
 {
     if (!project || !project->document || !shader || !undoStack)
         return;
+    // A graph texture that would use itself, or nest too deep (spec §A6.3).
+    const QString problem = project->document->instanceProblem(project, shader);
+    if (!problem.isEmpty()) {
+        QToolTip::showText(graph->mapToGlobal(graph->mapFromScene(scenePos)), problem, graph);
+        return;
+    }
     auto* add = new AddNodeCommand(project, scene, renderer,
-                                   QLatin1String(ShaderInstanceNode::kTypeName),
+                                   QLatin1String(TextureInstanceNode::kTypeName),
                                    QVector2D(scenePos));
     add->useShader(project->document, shader, isNew);
     const QString nodeId = add->nodeId();

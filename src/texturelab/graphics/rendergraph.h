@@ -7,6 +7,8 @@
 // id, so a node recreated with the same id (undo of a delete) keeps its
 // textures.
 
+#include <QHash>
+#include <QJsonObject>
 #include <QList>
 #include <QMap>
 #include <QSharedPointer>
@@ -14,10 +16,13 @@
 #include <QStringList>
 #include <QWeakPointer>
 
+#include <memory>
+
 class QOpenGLFramebufferObject;
 class QOpenGLShaderProgram;
 class TextureNode;
 class TextureProject;
+struct InstanceExpansion;
 
 // One connected input as it was when the node last rendered.
 struct RenderInputState {
@@ -66,12 +71,37 @@ struct RenderNode {
     int renderedHeight = 0;
     quint64 generation = 0;
 
+    // A graph texture used as a node (spec §A6.2): the copy of the texture
+    // it renders from, and what the outputs were rendered from — the used
+    // texture's signature (its nodes' revisions and connections, through
+    // every texture it uses in turn) and the memo key shared by identical
+    // instances.
+    std::shared_ptr<InstanceExpansion> expansion;
+    QByteArray renderedSignature;
+    QByteArray memoKey;
+
     // A port's texture; the first port's for an empty name.
     QOpenGLFramebufferObject* output(const QString& port = QString()) const
     {
         return outputs.value(port.isEmpty() ? ports.value(0) : port);
     }
     bool hasResources() const { return output() && program; }
+};
+
+// A graph texture used as a node, ready to render (spec §A6.2): a copy of
+// the texture holding the node's values in its exposed variables and the
+// host's seed, the programs its nodes use, and the same for every graph
+// texture it uses in turn.
+struct InstanceExpansion {
+    QSharedPointer<TextureProject> copy;
+    // The used texture's signature when copied.
+    QByteArray signature;
+    // The values last written into the copy's variables, by variable id.
+    QJsonObject appliedValues;
+    // Program holders, by inner node id.
+    QHash<QString, RenderNode> programs;
+    // Nested graph instances, by inner node id.
+    QHash<QString, std::shared_ptr<InstanceExpansion>> nested;
 };
 
 struct RenderGraph {

@@ -1,4 +1,5 @@
 #include "graphnodes.h"
+#include "textureinstancenode.h"
 
 static QList<nodegraph::PortSpec> portSpecs(const TextureNodePtr& node)
 {
@@ -56,6 +57,10 @@ void syncGraphNode(const nodegraph::NodePtr& gnode, const TextureNodePtr& node,
     gnode->setName(node->title);
     gnode->setInPorts(portSpecs(node));
     gnode->setOutPorts(outputSpecs(node));
-    if (node->isShaderInstance())
-        gnode->setBadge(QStringLiteral("</>"), error);
+    // A shader is "</>", a graph texture "▣".
+    if (node->isTextureInstance())
+        gnode->setBadge(static_cast<const TextureInstanceNode*>(node.data())->refersToGraph()
+                            ? QStringLiteral("▣")
+                            : QStringLiteral("</>"),
+                        error);
 }

@@ -15,7 +15,7 @@
 #include "package/assetstore.h"
 #include "props.h"
 #include "undo/documentcommands.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "shadertexture.h"
 #include <QUndoStack>
 #include "rendersync.h"
@@ -82,7 +82,7 @@ ShaderScene makeShaderScene(const QString& code)
     s.shader->name = "Tint";
     s.doc->insertTexture(1, s.shader);
 
-    auto* inst = new ShaderInstanceNode();
+    auto* inst = new TextureInstanceNode();
     inst->refTextureId = s.shader->textureId;
     s.node = TextureNodePtr(inst);
     s.graph->addNode(s.node);
@@ -125,8 +125,83 @@ struct TwoOutputNode : TextureNode {
     }
 };
 
-} // namespace
 
+// A document with a host graph and a graph texture "Tile" used in it
+// (spec §A6): Tile's outputs, top to bottom, are "albedo" (a colour node
+// driven by the exposed variable "tint", red), "noise" (gradient noise) and
+// "mask" (its graph input "mask", a colour input). The host holds one
+// @texture node using Tile.
+struct GraphScene {
+    TextureDocumentPtr doc;
+    TextureProjectPtr host;
+    TextureProjectPtr child;
+    TextureNodePtr instance;
+    TextureVariablePtr tint;
+};
+
+TextureNodePtr addNode(const TextureProjectPtr& t, const QString& type, const QString& id,
+                       float y = 0)
+{
+    auto node = t->library->createNode(type);
+    node->id = id;
+    node->pos = QVector2D(0, y);
+    t->addNode(node);
+    return node;
+}
+
+TextureNodePtr addInstance(const TextureProjectPtr& host, const TextureProjectPtr& used,
+                           const QString& id)
+{
+    auto* inst = new TextureInstanceNode();
+    inst->refTextureId = used->textureId;
+    inst->id = id;
+    TextureNodePtr node(inst);
+    host->addNode(node);
+    return node;
+}
+
+GraphScene makeGraphScene()
+{
+    GraphScene s;
+    s.host = TextureProject::createEmpty();
+    s.host->name = "Host";
+    s.host->textureWidth = s.host->textureHeight = 64;
+    s.doc = TextureDocument::wrap(s.host);
+    s.child = TextureProject::createEmpty();
+    s.child->name = "Tile";
+    s.child->textureWidth = s.child->textureHeight = 64;
+    s.doc->insertTexture(1, s.child);
+
+    auto color = addNode(s.child, "color", "c_color");
+    color->setProp("color", QColor(255, 0, 0));
+    auto albedo = addNode(s.child, "output", "o_albedo", 0);
+    albedo->setProp("name", "albedo");
+    s.child->addConnection(color, albedo, "image");
+
+    auto noise = addNode(s.child, "gradientnoise", "c_noise");
+    auto noiseOut = addNode(s.child, "output", "o_noise", 100);
+    noiseOut->setProp("name", "noise");
+    s.child->addConnection(noise, noiseOut, "image");
+
+    auto input = addNode(s.child, "@graphinput", "i_mask", 200);
+    input->setProp("name", "mask");
+    auto maskOut = addNode(s.child, "output", "o_mask", 200);
+    maskOut->setProp("name", "mask");
+    s.child->addConnection(input, maskOut, "image");
+
+    s.tint = TextureVariable::createFromProp(color->props.value("color"), "tint", "Tint");
+    s.tint->links.append(VariableLink{"c_color", "color"});
+    s.child->variables.append(s.tint);
+
+    s.instance = addInstance(s.host, s.child, "inst");
+    return s;
+}
+
+QColor at(TextureRenderer& r, const TextureNodePtr& node, const QString& port = QString())
+{
+    return r.readNodeImage(node, port).pixelColor(20, 20);
+}
+} // namespace
 
 class TestRenderer : public QObject {
     Q_OBJECT
@@ -158,6 +233,12 @@ private slots:
     void rendersAFourOutputShader();
     void sixteenBitImagesKeepTheirPrecision();
     void libraryEditsRecompileTheirShaders();
+    void graphInstanceRendersItsTexture();
+    void graphInstanceOverridesAndSeedOffset();
+    void identicalGraphInstancesRenderOnce();
+    void childEditsReachTheHost();
+    void nestedGraphInstancesRender();
+    void expansionBombsAreRefused();
 };
 
 void TestRenderer::initTestCase()
@@ -451,7 +532,7 @@ void TestRenderer::rendersAShaderInstance()
     QCOMPARE(renderer.readNodeImage(s.node).pixelColor(32, 32), QColor(0, 0, 255));
 
     // Two nodes share one compiled program.
-    auto* second = new ShaderInstanceNode();
+    auto* second = new TextureInstanceNode();
     second->refTextureId = s.shader->textureId;
     TextureNodePtr node2(second);
     s.graph->addNode(node2);
@@ -598,7 +679,7 @@ void TestRenderer::convertedNodesMatchPixelForPixel()
         QStringList failures;
         for (const auto& [node, instance] : pairs) {
             if (!renderer.shaderCompiledOk(
-                    static_cast<ShaderInstanceNode*>(instance.data())->refTextureId)) {
+                    static_cast<TextureInstanceNode*>(instance.data())->refTextureId)) {
                 failures << node->typeName + ": didn't compile";
                 continue;
             }
@@ -635,7 +716,7 @@ void TestRenderer::standalonePreviewUsesPreviewSources()
     auto preview = shaderpreview::build(shader, lib.data(), 64);
     QVERIFY(preview.graph);
     QCOMPARE(preview.graph->nodes.size(), 2);
-    QVERIFY(static_cast<ShaderInstanceNode*>(preview.node.data())->isBound());
+    QVERIFY(static_cast<TextureInstanceNode*>(preview.node.data())->isBound());
 
     TextureRenderer renderer;
     renderer.setProject(preview.graph);
@@ -1068,6 +1149,182 @@ void TestRenderer::sixteenBitImagesKeepTheirPrecision()
     QVERIFY2(qAbs(px[1] - 30000.0f / 65535.0f) < 2e-5f, qPrintable(QString::number(px[1], 'g', 8)));
     QVERIFY2(qAbs(px[2] - (65535.0f - 77) / 65535.0f) < 2e-5f, qPrintable(QString::number(px[2], 'g', 8)));
 }
+
+// A graph texture used as a node renders what the texture renders on its
+// own (spec §A6.2, at seed offset 0), port by port; its graph input reads
+// what the host wires into the port, else the input's default.
+void TestRenderer::graphInstanceRendersItsTexture()
+{
+    auto s = makeGraphScene();
+    QCOMPARE(s.instance->title, QString("Tile"));
+    QCOMPARE(s.instance->outputs, QStringList({"o_albedo", "o_noise", "o_mask"}));
+    QCOMPARE(s.instance->inputs, QStringList({"i_mask"}));
+    QCOMPARE(s.instance->props.keys(), QStringList({s.tint->id}));
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.child);
+    QVERIFY(renderToCompletion(renderer));
+    const QImage childNoise = renderer.readNodeImage(s.child->nodes.value("o_noise"));
+
+    renderer.setProject(s.host);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.instanceError(s.instance), QString());
+    QCOMPARE(at(renderer, s.instance, "o_albedo"), QColor(255, 0, 0));
+    QCOMPARE(renderer.readNodeImage(s.instance, "o_noise"), childNoise);
+    // "output" means the first output.
+    QCOMPARE(at(renderer, s.instance, "output"), QColor(255, 0, 0));
+    QCOMPARE(at(renderer, s.instance, "o_mask"), QColor(0, 0, 0));
+
+    auto green = addNode(s.host, "color", "h_green");
+    green->setProp("color", QColor(0, 255, 0));
+    s.host->addConnection(green, s.instance, "i_mask");
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(renderer, s.instance, "o_mask"), QColor(0, 255, 0));
+
+    // Downstream of an instance port, like any node.
+    auto out = addNode(s.host, "output", "h_out");
+    s.host->addConnection(s.instance, "o_mask", out, "image");
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(renderer, out), QColor(0, 255, 0));
+}
+
+// Overrides drive the exposed variable inside the instance only; the seed
+// offset reseeds it (spec §A6.1, §A6.2).
+void TestRenderer::graphInstanceOverridesAndSeedOffset()
+{
+    auto s = makeGraphScene();
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.host);
+    QVERIFY(renderToCompletion(renderer));
+    const QImage noise = renderer.readNodeImage(s.instance, "o_noise");
+
+    s.instance->props.value(s.tint->id)->setValue(QColor(0, 0, 255));
+    s.instance->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(renderer, s.instance, "o_albedo"), QColor(0, 0, 255));
+    QVERIFY(static_cast<TextureInstanceNode*>(s.instance.data())->overrides().contains(s.tint->id));
+    QCOMPARE(s.tint->value().value<QColor>(), QColor(255, 0, 0)); // the child's is its own
+
+    s.instance->randomSeed = 3;
+    s.instance->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.readNodeImage(s.instance, "o_noise") != noise);
+    s.instance->randomSeed = 0;
+    s.instance->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(s.instance, "o_noise"), noise);
+}
+
+// N identical instances render once and share the result (spec §A6.2).
+void TestRenderer::identicalGraphInstancesRenderOnce()
+{
+    auto s = makeGraphScene();
+    auto second = addInstance(s.host, s.child, "inst2");
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.host);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.instanceRenders, 1);
+    QCOMPARE(renderer.instanceMemoHits, 1);
+    for (const QString& port : {"o_albedo", "o_noise", "o_mask"})
+        QCOMPARE(renderer.readNodeImage(second, port), renderer.readNodeImage(s.instance, port));
+
+    // Different values: a render of its own.
+    second->props.value(s.tint->id)->setValue(QColor(0, 0, 255));
+    second->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.instanceRenders, 2);
+    QCOMPARE(at(renderer, second, "o_albedo"), QColor(0, 0, 255));
+    QCOMPARE(at(renderer, s.instance, "o_albedo"), QColor(255, 0, 0));
+}
+
+// Editing the used texture re-renders every instance of it; a default
+// changed in the texture reaches instances that don't override it.
+void TestRenderer::childEditsReachTheHost()
+{
+    auto s = makeGraphScene();
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.host);
+    QVERIFY(renderToCompletion(renderer));
+    const QImage noise = renderer.readNodeImage(s.instance, "o_noise");
+
+    auto childNoise = s.child->nodes.value("c_noise");
+    auto* scale = childNoise->props.value("scale");
+    QVERIFY(scale);
+    scale->setValue(scale->getValue().toDouble() * 2 + 1);
+    s.child->markNodeAsDirty(childNoise);
+    renderer.update();
+    QVERIFY(!renderer.isNodeClean(s.instance));
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.readNodeImage(s.instance, "o_noise") != noise);
+
+    s.tint->setValue(QColor(0, 255, 0));
+    s.child->applyVariable(s.tint);
+    s.doc->graphEdited(s.child);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(at(renderer, s.instance, "o_albedo"), QColor(0, 255, 0));
+}
+
+// A graph texture using another: flattened into one render, the middle
+// texture's graph input feeding the inner one's.
+void TestRenderer::nestedGraphInstancesRender()
+{
+    auto s = makeGraphScene();
+    auto middle = TextureProject::createEmpty();
+    middle->name = "Middle";
+    s.doc->insertTexture(2, middle);
+    auto input = addNode(middle, "@graphinput", "m_in");
+    input->setProp("name", "tint in");
+    auto inner = addInstance(middle, s.child, "m_tile");
+    middle->addConnection(input, inner, "i_mask");
+    auto out = addNode(middle, "output", "m_out");
+    out->setProp("name", "out");
+    middle->addConnection(inner, "o_mask", out, "image");
+
+    auto blue = addNode(s.host, "color", "h_blue");
+    blue->setProp("color", QColor(0, 0, 255));
+    auto outer = addInstance(s.host, middle, "outer");
+    s.host->addConnection(blue, outer, "m_in");
+    QCOMPARE(s.doc->nestingDepth(middle), 1);
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.host);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.instanceError(outer), QString());
+    QCOMPARE(at(renderer, outer, "m_out"), QColor(0, 0, 255));
+}
+
+// 10 instances per texture, 4 levels deep, is 10,000 nodes: refused with a
+// message, without rendering any of it (spec §A6.2).
+void TestRenderer::expansionBombsAreRefused()
+{
+    auto s = makeGraphScene();
+    TextureProjectPtr previous = s.child;
+    for (int level = 0; level < 4; ++level) {
+        auto t = TextureProject::createEmpty();
+        t->name = QString("Level %1").arg(level);
+        s.doc->insertTexture(int(s.doc->textures.size()), t);
+        for (int i = 0; i < 10; ++i)
+            addInstance(t, previous, QString("n%1").arg(i));
+        auto out = addNode(t, "output", "out");
+        t->addConnection(t->nodes.value("n0"), out, "image");
+        previous = t;
+    }
+    auto bomb = addInstance(s.host, previous, "bomb");
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.host);
+    QSignalSpy errors(&renderer, &TextureRenderer::instanceErrorChanged);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY2(renderer.instanceError(bomb).contains("5000"), qPrintable(renderer.instanceError(bomb)));
+    QCOMPARE(errors.size(), 1);
+    QCOMPARE(renderer.instanceRenders, 1); // only the plain instance
+}
+
 
 int main(int argc, char** argv)
 {

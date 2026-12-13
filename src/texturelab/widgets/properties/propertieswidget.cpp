@@ -1,5 +1,5 @@
 #include "propertieswidget.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include <QHBoxLayout>
 #include <QPushButton>
 #include "../../models.h"
@@ -387,25 +387,46 @@ void PropertiesWidget::setSelectedNode(const TextureNodePtr& node)
 
     // A shader node: its shader, a way into its code, and why any of its
     // ports or values are being ignored (interface drift).
-    if (node->isShaderInstance()) {
-        auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+    // A graph texture used as a node: the same, with a way into the texture.
+    if (node->isTextureInstance()) {
+        auto* instance = static_cast<TextureInstanceNode*>(node.data());
+        const bool graph = instance->refersToGraph();
         auto* row = new QWidget(this);
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
-        auto* name = new QLabel(QStringLiteral("</>  %1").arg(node->title), row);
+        auto* name = new QLabel(QStringLiteral("%1  %2")
+                                    .arg(graph ? QStringLiteral("▣") : QStringLiteral("</>"),
+                                         node->title),
+                                row);
         name->setObjectName("PropSectionTitle");
         rowLayout->addWidget(name, 1);
-        auto* edit = new QPushButton("Edit Code", row);
+        auto* edit = new QPushButton(graph ? "Open Texture" : "Edit Code", row);
         edit->setEnabled(instance->isBound());
-        connect(edit, &QPushButton::clicked, this,
-                [this, node]() { emit editShaderRequested(node); });
+        connect(edit, &QPushButton::clicked, this, [this, node, graph]() {
+            if (graph)
+                emit openTextureRequested(node);
+            else
+                emit editShaderRequested(node);
+        });
         rowLayout->addWidget(edit);
         layout->addWidget(row);
-        for (const auto& warning : instance->driftWarnings()) {
+        QStringList warnings = instance->driftWarnings();
+        if (instanceErrorFor)
+            if (const QString error = instanceErrorFor(node); !error.isEmpty())
+                warnings.prepend(error);
+        for (const auto& warning : warnings) {
             auto* w = new QLabel(QStringLiteral("⚠ ") + warning, this);
             w->setObjectName("PropWarning");
             w->setWordWrap(true);
             layout->addWidget(w);
+        }
+        if (instance->hasDrift()) {
+            auto* clean = new QPushButton("Clean Up", this);
+            clean->setToolTip("Remove the connections and values kept for ports and "
+                              "parameters the texture no longer has.");
+            connect(clean, &QPushButton::clicked, this,
+                    [this, node]() { emit cleanUpRequested(node); });
+            layout->addWidget(clean);
         }
     }
 
@@ -482,6 +503,9 @@ void PropertiesWidget::addBasePropsToLayout()
     }
 
     randomSeedProp->setValue((int)this->selectedNode->randomSeed);
+    // On a @texture node it's added to every seed inside (spec §A6.1).
+    randomSeedProp->displayName =
+        selectedNode->isTextureInstance() ? "Seed Offset" : "Random Seed";
 
     auto seedWidget = new IntPropWidget();
     seedWidget->setProp(randomSeedProp);

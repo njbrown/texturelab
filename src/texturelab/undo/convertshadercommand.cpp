@@ -4,7 +4,7 @@
 #include "../graphics/texturerenderer.h"
 #include "../graphnodes.h"
 #include "../libraries/library.h"
-#include "../shaderinstancenode.h"
+#include "../textureinstancenode.h"
 #include "../variables.h"
 #include "graph/scene.h"
 
@@ -89,7 +89,7 @@ void ConvertShaderCommand::placeNode(const TextureNodePtr& node,
     }
     // A @texture node binds before its connections exist; bind again so
     // the wired inputs are known.
-    if (node->isShaderInstance() && _document)
+    if (node->isTextureInstance() && _document)
         _document->bindInstance(_project, node);
 
     for (const auto& v : varLinks) {
@@ -116,7 +116,7 @@ void ConvertShaderCommand::redo()
     node->pos = _pos;
     node->exportName = _exportName;
     node->randomSeed = _randomSeed;
-    static_cast<ShaderInstanceNode*>(node.data())->setOverrides(_overrides);
+    static_cast<TextureInstanceNode*>(node.data())->setOverrides(_overrides);
 
     QList<Link> links = _links;
     for (auto& l : links) {
@@ -167,16 +167,16 @@ RetargetShaderCommand::RetargetShaderCommand(TextureDocument* document,
 {
     setText(QStringLiteral("Duplicate as New Shader"));
     auto node = _project->getNodeById(nodeId);
-    if (node && node->isShaderInstance())
-        _fromId = static_cast<ShaderInstanceNode*>(node.data())->refTextureId;
+    if (node && node->isTextureInstance())
+        _fromId = static_cast<TextureInstanceNode*>(node.data())->refTextureId;
 }
 
 void RetargetShaderCommand::point(const QString& shaderId)
 {
     auto node = _project->getNodeById(_nodeId);
-    if (!node || !node->isShaderInstance())
+    if (!node || !node->isTextureInstance())
         return;
-    auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+    auto* instance = static_cast<TextureInstanceNode*>(node.data());
     // The props hold the node's values; carry them over as overrides (the
     // copy has the same parameter ids).
     instance->setOverrides(instance->overrides());

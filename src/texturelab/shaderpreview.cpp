@@ -3,7 +3,7 @@
 #include "libraries/library.h"
 #include "project.h"
 #include "props.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "shadertexture.h"
 
 namespace shaderpreview {
@@ -17,7 +17,7 @@ Preview build(const TextureProjectPtr& shader, Library* library, int resolution)
     p.graph->name = shader->name + QStringLiteral(" (preview)");
     p.graph->textureWidth = p.graph->textureHeight = resolution;
 
-    auto* instance = new ShaderInstanceNode();
+    auto* instance = new TextureInstanceNode();
     instance->id = QStringLiteral("preview_") + shader->textureId;
     instance->refTextureId = shader->textureId;
     p.node = TextureNodePtr(instance);

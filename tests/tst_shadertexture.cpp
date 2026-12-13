@@ -10,7 +10,7 @@
 #include "package/assetstore.h"
 #include "project.h"
 #include "props.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "shadertexture.h"
 #include "shaderconvert.h"
 #include "libraries/libversion.h"
@@ -32,9 +32,9 @@ struct Fixture {
     TextureNodePtr instance;
     TextureNodePtr color;
 
-    ShaderInstanceNode* node() const
+    TextureInstanceNode* node() const
     {
-        return static_cast<ShaderInstanceNode*>(instance.data());
+        return static_cast<TextureInstanceNode*>(instance.data());
     }
 };
 
@@ -53,7 +53,7 @@ Fixture makeFixture()
 
     f.color = f.graph->library->createNode(QStringLiteral("color"));
     f.graph->addNode(f.color);
-    auto* inst = new ShaderInstanceNode();
+    auto* inst = new TextureInstanceNode();
     inst->refTextureId = f.shader->textureId;
     f.instance = TextureNodePtr(inst);
     f.graph->addNode(f.instance);
@@ -446,7 +446,7 @@ void TestShaderTexture::instanceTakesPortsAndPropsFromTheShader()
     QCOMPARE(f.instance->propUniformName("p_scale"), QStringLiteral("scale"));
     QCOMPARE(static_cast<FloatProp*>(f.instance->props["p_scale"])->value, 8.0);
     QCOMPARE(f.instance->props["p_scale"]->displayName, QStringLiteral("Scale"));
-    QCOMPARE(f.doc->shaderInstances(f.shader->textureId).size(), 1);
+    QCOMPARE(f.doc->textureInstances(f.shader->textureId).size(), 1);
 }
 
 void TestShaderTexture::onlyOverridesAreSaved()
@@ -563,8 +563,8 @@ void TestShaderTexture::packageRoundTripKeepsCodeAndOverrides()
 
     auto graph = doc->entryTexture();
     auto node = graph->getNodeById(f.instance->id);
-    QVERIFY(node && node->isShaderInstance());
-    auto* inst = static_cast<ShaderInstanceNode*>(node.data());
+    QVERIFY(node && node->isTextureInstance());
+    auto* inst = static_cast<TextureInstanceNode*>(node.data());
     QVERIFY(inst->isBound());
     QCOMPARE(node->randomSeed, 7L);
     QCOMPARE(static_cast<FloatProp*>(node->props["p_scale"])->value, 4.0);

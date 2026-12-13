@@ -33,6 +33,8 @@ typedef QSharedPointer<TextureNode> TextureNodePtr;
 typedef QSharedPointer<Comment> CommentPtr;
 typedef QSharedPointer<Frame> FramePtr;
 
+class QLabel;
+
 class GraphWidget : public QMainWindow {
     Q_OBJECT
 
@@ -68,9 +70,17 @@ public:
     // Centre the view on a node without changing the selection.
     void centerOnNode(const QString& nodeId);
 
-    // Brings the graph nodes using shader `shaderId`, in every texture's
-    // scene, in line with their shader: ports, labels, the error badge.
+    // Brings the graph nodes using texture `shaderId` (a shader or a
+    // graph), in every texture's scene, in line with it: ports, labels, the
+    // error badge (`error`: the shader didn't compile).
     void syncShaderNodes(const QString& shaderId, bool error);
+    // The same for one node of the shown texture.
+    void syncInstanceNode(const QString& nodeId);
+    // "Clean Up" on a @texture node (one undo step).
+    void cleanUpInstance(const QString& nodeId);
+    // The textures the shown one was opened through, ending with it. Hidden
+    // with fewer than two.
+    void setBreadcrumb(const QStringList& names);
     // Adds a @texture node using `shader` at `scenePos` (one undo step).
     // `isNew`: the shader texture is new and goes into the document with it.
     void addShaderNode(const TextureProjectPtr& shader, bool isNew,
@@ -115,6 +125,13 @@ protected:
 
 private:
     void setupToolbar();
+    // The badge shows an error: a missing texture, a failed compile, an
+    // instance that can't render.
+    bool nodeError(const TextureNodePtr& node, bool shaderError) const;
+    // The graph texture a @texture node uses, or null.
+    TextureProjectPtr usedGraphOf(const TextureNodePtr& node) const;
+    QLabel* breadcrumb = nullptr;
+    QAction* breadcrumbAction = nullptr;
 
     struct CachedScene {
         nodegraph::ScenePtr scene;
@@ -160,4 +177,11 @@ signals:
     void textureChannelRequested(TextureChannel channel, const TextureNodePtr& node);
     void saveImageRequested(const TextureNodePtr& node);
     void copyImageRequested(const TextureNodePtr& node);
+    // Double-click or "Open Texture" on a graph texture used as node
+    // `nodeId` of the shown texture.
+    void openTextureRequested(const TextureProjectPtr& texture, const QString& nodeId);
+    // A breadcrumb entry was clicked (its index in setBreadcrumb's list).
+    void breadcrumbClicked(int index);
+    // "Clean Up" (or its undo) changed a node's ports and values.
+    void instanceCleanedUp(const QString& nodeId);
 };

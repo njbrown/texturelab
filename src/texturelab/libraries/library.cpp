@@ -1,5 +1,5 @@
 #include "../graphinputnode.h"
-#include "../shaderinstancenode.h"
+#include "../textureinstancenode.h"
 #include "library.h"
 #include "../models.h"
 #include "libv1.h"
@@ -11,8 +11,8 @@
 TextureNodePtr Library::createNode(QString name)
 {
     // The format's own node (spec §A4.1): in every library version.
-    if (name == QLatin1String(ShaderInstanceNode::kTypeName))
-        return TextureNodePtr(new ShaderInstanceNode());
+    if (name == QLatin1String(TextureInstanceNode::kTypeName))
+        return TextureNodePtr(new TextureInstanceNode());
     if (name == QLatin1String(GraphInputNode::kTypeName))
         return TextureNodePtr(new GraphInputNode());
 

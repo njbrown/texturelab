@@ -86,6 +86,13 @@ void NodeSearchPopup::setLibrary(Library* lib)
         item->setToolTip("Shader texture");
         itemList->addItem(item);
     }
+    for (const auto& [id, name] : graphs) {
+        auto item = new QListWidgetItem(themedToolIcon(":/icons/layers.svg"), name);
+        item->setData(Qt::UserRole, (int)PopupItemType::Texture);
+        item->setData((int)Roles::LibraryItemName, id);
+        item->setToolTip("Texture of this file, used as a node");
+        itemList->addItem(item);
+    }
 
     if (lib) {
         for (auto& libraryItem : lib->items) {
@@ -110,6 +117,14 @@ void NodeSearchPopup::setShaderTextures(const QList<QPair<QString, QString>>& li
     if (list == shaders)
         return;
     shaders = list;
+    setLibrary(library);
+}
+
+void NodeSearchPopup::setGraphTextures(const QList<QPair<QString, QString>>& list)
+{
+    if (list == graphs)
+        return;
+    graphs = list;
     setLibrary(library);
 }
 

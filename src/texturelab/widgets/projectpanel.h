@@ -23,6 +23,7 @@ public:
     // Drag payload of an image item: its asset id.
     static constexpr const char* kAssetMime = "application/x-texturelab-asset";
     // A shader texture dragged into a graph: its texture id.
+    // A texture dragged to a graph to use as a node: its id.
     static constexpr const char* kShaderMime = "application/x-texturelab-shader";
 
     explicit ProjectPanel(QWidget* parent = nullptr);

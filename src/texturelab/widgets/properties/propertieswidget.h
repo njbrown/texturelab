@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QHash>
 #include <QSharedPointer>
 #include <QUndoStack>
@@ -124,6 +126,13 @@ private:
     // as the baseline for the next one.
     QVariant takePropBaseline(Prop* prop, const QVariant& newValue);
 
+public:
+    // The node shown, if any.
+    TextureNodePtr selectedNodePtr() const { return selectedNode; }
+    // Why a @texture node can't render ("" when it can), shown with its
+    // drift warnings.
+    std::function<QString(const TextureNodePtr&)> instanceErrorFor;
+
 signals:
     void propertyUpdated(const QString& name, const QVariant& value);
     // `port`: which of the node's outputs goes to the channel.
@@ -137,4 +146,8 @@ signals:
     void variableActivated(const QString& variableId);
     // "Edit Code" on a shader node.
     void editShaderRequested(const TextureNodePtr& node);
+    // "Open Texture" on a graph texture used as a node.
+    void openTextureRequested(const TextureNodePtr& node);
+    // "Clean Up" on a @texture node.
+    void cleanUpRequested(const TextureNodePtr& node);
 };
