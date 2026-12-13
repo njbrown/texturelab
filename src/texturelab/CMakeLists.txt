@@ -184,6 +184,8 @@ set(CORE_SOURCES
     ./shadertexture.cpp
     ./shaderconvert.h
     ./shaderconvert.cpp
+    ./shaderpreview.h
+    ./shaderpreview.cpp
     ./shaderinstancenode.h
     ./shaderinstancenode.cpp
     ./exportnames.h

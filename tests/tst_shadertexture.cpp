@@ -7,6 +7,7 @@
 #include "libraries/library.h"
 #include "models.h"
 #include "package/tlab.h"
+#include "package/assetstore.h"
 #include "project.h"
 #include "props.h"
 #include "shaderinstancenode.h"
@@ -134,6 +135,7 @@ private slots:
     void apiReferenceComesFromThePreamble();
     void typosGetASuggestion();
     void usagesSkipComments();
+    void previewSourcesRoundTripAndKeepImages();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -712,6 +714,34 @@ void TestShaderTexture::usagesSkipComments()
     QCOMPARE(shadersource::codeNamesFor(def, "i_image"),
              QStringList({"image", "image_connected"}));
     QCOMPARE(shadersource::codeNamesFor(def, "p_scale"), QStringList({"prop_scale"}));
+}
+
+void TestShaderTexture::previewSourcesRoundTripAndKeepImages()
+{
+    auto def = shadersource::filterTemplateDefinition();
+    QCOMPARE(def.previewSource("i_image").kind, PreviewSource::None);
+    PreviewSource color;
+    color.kind = PreviewSource::Color;
+    color.color = QColor(255, 0, 0);
+    def.setPreviewSource("i_image", color);
+    auto back = ShaderDefinition::fromJson(def.toJson());
+    QCOMPARE(back.previewSource("i_image"), color);
+    QVERIFY(back.validate().isEmpty());
+
+    // An image only a shader uses (here its preview) isn't "unused".
+    const QString assetId = AssetStore::instance().addImage(QImage(4, 4, QImage::Format_RGBA8888));
+    PreviewSource image;
+    image.kind = PreviewSource::Image;
+    image.image = AssetStore::refForId(assetId);
+    def.setPreviewSource("i_image", image);
+    auto graph = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(graph);
+    auto shader = Project::createShaderTexture(def.toJson(), shadersource::filterTemplateCode());
+    doc->insertTexture(1, shader);
+    QVERIFY(doc->usedAssetIds().contains(assetId));
+
+    def.setPreviewSource("i_image", PreviewSource());
+    QVERIFY(!def.preview.contains("inputs"));
 }
 
 QTEST_MAIN(TestShaderTexture)

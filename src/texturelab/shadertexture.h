@@ -8,6 +8,7 @@
 
 #include "props.h"
 
+#include <QColor>
 #include <QJsonObject>
 #include <QMetaType>
 #include <QJsonValue>
@@ -85,6 +86,19 @@ struct ShaderParam {
     bool operator==(const ShaderParam& o) const;
 };
 
+// What feeds an input in a standalone preview (spec §B4.3): the shader
+// shown with no graph using it. Stored in shader.json's "preview".
+struct PreviewSource {
+    enum Kind { None, Color, Image };
+    Kind kind = None;
+    QColor color = QColor(128, 128, 128);
+    QString image; // "asset:…"
+    bool operator==(const PreviewSource& o) const
+    {
+        return kind == o.kind && color == o.color && image == o.image;
+    }
+};
+
 struct ShaderDefinition {
     int version = 1;
     QList<ShaderPort> inputs;
@@ -96,6 +110,10 @@ struct ShaderDefinition {
     QJsonObject extra;
 
     const ShaderPort* input(const QString& id) const;
+
+    // The standalone preview's source for an input; None when unset.
+    PreviewSource previewSource(const QString& inputId) const;
+    void setPreviewSource(const QString& inputId, const PreviewSource& source);
     const ShaderParam* param(const QString& id) const;
 
     QJsonObject toJson() const;

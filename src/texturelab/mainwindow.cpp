@@ -307,6 +307,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                 else
                     openShader(shader, nodeId, false);
             });
+    connect(shaderEditor, &ShaderEditorWidget::probeRequested, this,
+            [this](const TextureProjectPtr& graph, const QString& nodeId,
+                   const QString& itemId) {
+                if (graph != project)
+                    return;
+                auto node = graph->nodes.value(nodeId);
+                if (!node)
+                    return;
+                // An input: whatever is wired into it. Anything else: the
+                // node's own output.
+                TextureNodePtr shown = node;
+                for (const auto& con : std::as_const(graph->connections))
+                    if (con->rightNode == node && con->rightNodeInputName == itemId)
+                        shown = con->leftNode;
+                view2DWidget->setSelectedNode(shown);
+            });
     connect(shaderEditor, &ShaderEditorWidget::backToGraphRequested, this,
             [this]() { layouts->switchTo("graph"); });
     connect(shaderEditor, &ShaderEditorWidget::addToGraphRequested, this,
@@ -583,6 +599,9 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
         delete this->renderer;
         this->renderer = nullptr;
     }
+    clearShaderPreview();
+    delete previewRenderer;
+    previewRenderer = nullptr;
 
     // A new history. The old texture stacks go with their textures.
     this->project.reset();
@@ -759,6 +778,8 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
                 if (t == shaderEditor->shader()) {
                     shaderEditor->clear();
                 }
+                if (t == previewShader)
+                    clearShaderPreview();
                 resyncShader(t);
             });
     shaderEditor->clear();
@@ -2501,6 +2522,11 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
                 break;
             }
     shaderEditor->showShader(shader, project, nodeId);
+    // No node here uses it: show it on its own, fed by its preview inputs.
+    if (nodeId.isEmpty())
+        showShaderPreview(shader);
+    else
+        clearShaderPreview();
     if (renderer)
         renderer->compileShader(shader); // the first time it's shown
     showShaderProblems(shader->textureId);
@@ -2517,9 +2543,60 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
     }
 }
 
+void MainWindow::showShaderPreview(const TextureProjectPtr& shader)
+{
+    if (!shader || !document)
+        return;
+    Library* library = project ? project->library : nullptr;
+    if (!library && document->entryTexture())
+        library = document->entryTexture()->library;
+    const int resolution = project ? std::min(project->textureWidth, 1024) : 512;
+    auto preview = shaderpreview::build(shader, library, resolution);
+    if (!preview.graph)
+        return;
+    if (!previewRenderer) {
+        previewRenderer = new TextureRenderer();
+        view2DWidget->followRenderer(previewRenderer);
+    }
+    previewShader = shader;
+    shaderPreview = preview;
+    previewRenderer->setProject(preview.graph);
+    previewRenderer->compileShader(shader);
+    previewRenderer->update();
+    view2DWidget->setSelectedNode(preview.node);
+}
+
+void MainWindow::clearShaderPreview()
+{
+    if (!previewShader)
+        return;
+    if (view2DWidget->selectedNode() == shaderPreview.node)
+        view2DWidget->clearSelection();
+    previewShader.reset();
+    shaderPreview = {};
+    if (previewRenderer) {
+        // Frees the preview graph's textures.
+        previewRenderer->setProject(TextureProjectPtr());
+        previewRenderer->update();
+    }
+}
+
 void MainWindow::compilePendingShaders()
 {
     const auto pending = std::exchange(pendingShaderCompiles, {});
+    // The standalone preview follows its shader: a new interface rebuilds its
+    // graph (inputs and preview sources), new code recompiles it.
+    if (previewShader && pending.contains(previewShader)) {
+        if (!document || !document->textures.contains(previewShader))
+            clearShaderPreview();
+        else if (pending.value(previewShader))
+            showShaderPreview(previewShader);
+        else if (previewRenderer && shaderPreview.graph) {
+            previewRenderer->compileShader(previewShader);
+            shaderPreview.graph->markNodeAsDirty(shaderPreview.node);
+            previewRenderer->update();
+        }
+    }
     if (!renderer || !document)
         return;
     for (auto it = pending.begin(); it != pending.end(); ++it) {

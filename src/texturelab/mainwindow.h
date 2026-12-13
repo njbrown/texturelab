@@ -3,6 +3,7 @@
 
 #include "DockManager.h"
 #include "document.h"
+#include "shaderpreview.h"
 #include "models.h"
 #include <QCloseEvent>
 #include <QMap>
@@ -212,6 +213,13 @@ private:
     ads::CDockWidget* shaderEditorDock = nullptr;
     // Shaders edited in this event, and whether their interface changed.
     QHash<TextureProjectPtr, bool> pendingShaderCompiles;
+    // Standalone preview (spec §B4.3): a shader no node in the edited graph
+    // uses renders through a hidden graph on its own renderer.
+    TextureRenderer* previewRenderer = nullptr;
+    shaderpreview::Preview shaderPreview;
+    TextureProjectPtr previewShader;
+    void showShaderPreview(const TextureProjectPtr& shader);
+    void clearShaderPreview();
     // The texture whose channels the 3D view has bound.
     TextureProjectPtr boundSceneTexture;
     // After the saved layout was put back at startup.

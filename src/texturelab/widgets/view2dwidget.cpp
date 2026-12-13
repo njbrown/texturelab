@@ -116,6 +116,17 @@ void View2DWidget::setTextureRenderer(TextureRenderer* renderer)
             });
 }
 
+void View2DWidget::followRenderer(TextureRenderer* other)
+{
+    if (!other)
+        return;
+    connect(other, &TextureRenderer::thumbnailGenerated, this,
+            [=](const QString& nodeId, GLint, const QPixmap&) {
+                if (!!node && node->id == nodeId)
+                    this->graph->updatePreview();
+            });
+}
+
 void View2DWidget::saveTextureAsImage()
 {
     if (!node) {

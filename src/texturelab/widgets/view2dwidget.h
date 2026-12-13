@@ -45,6 +45,8 @@ public:
     TextureNodePtr selectedNode() const { return node; }
 
     void setTextureRenderer(TextureRenderer* renderer);
+    // Also refresh on another renderer's renders (the shader preview's).
+    void followRenderer(TextureRenderer* renderer);
 
     void reRenderNode();
 

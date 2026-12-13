@@ -333,6 +333,54 @@ bool isReservedShaderName(const QString& name)
     return name.startsWith(QLatin1Char('_')) || reserved.contains(name);
 }
 
+PreviewSource ShaderDefinition::previewSource(const QString& inputId) const
+{
+    PreviewSource source;
+    const QJsonObject obj =
+        preview.value(QStringLiteral("inputs")).toObject().value(inputId).toObject();
+    const QString kind = obj.value(QStringLiteral("source")).toString();
+    if (kind == QLatin1String("color")) {
+        source.kind = PreviewSource::Color;
+        const QJsonObject c = obj.value(QStringLiteral("color")).toObject();
+        source.color = QColor::fromRgbF(float(c.value("r").toDouble(0.5)),
+                                        float(c.value("g").toDouble(0.5)),
+                                        float(c.value("b").toDouble(0.5)),
+                                        float(c.value("a").toDouble(1)));
+    }
+    else if (kind == QLatin1String("image")) {
+        source.kind = PreviewSource::Image;
+        source.image = obj.value(QStringLiteral("image")).toString();
+    }
+    return source;
+}
+
+void ShaderDefinition::setPreviewSource(const QString& inputId, const PreviewSource& source)
+{
+    QJsonObject inputsObj = preview.value(QStringLiteral("inputs")).toObject();
+    if (source.kind == PreviewSource::None) {
+        inputsObj.remove(inputId);
+    }
+    else {
+        QJsonObject obj;
+        if (source.kind == PreviewSource::Color) {
+            obj.insert("source", "color");
+            obj.insert("color", QJsonObject{{"r", source.color.redF()},
+                                            {"g", source.color.greenF()},
+                                            {"b", source.color.blueF()},
+                                            {"a", source.color.alphaF()}});
+        }
+        else {
+            obj.insert("source", "image");
+            obj.insert("image", source.image);
+        }
+        inputsObj.insert(inputId, obj);
+    }
+    if (inputsObj.isEmpty())
+        preview.remove(QStringLiteral("inputs"));
+    else
+        preview.insert(QStringLiteral("inputs"), inputsObj);
+}
+
 QList<ShaderProblem> ShaderDefinition::validate() const
 {
     QList<ShaderProblem> problems;

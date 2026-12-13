@@ -60,6 +60,10 @@ signals:
     void backToGraphRequested();
     // The shader isn't used in the graph being edited: add a node for it.
     void addToGraphRequested(const TextureProjectPtr& shader);
+    // Probe (spec §B4.3): an Interface item was picked; the 2D view shows
+    // what feeds that input of the context node, or its output.
+    void probeRequested(const TextureProjectPtr& graph, const QString& nodeId,
+                        const QString& itemId);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

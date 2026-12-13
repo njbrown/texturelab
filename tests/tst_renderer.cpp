@@ -27,6 +27,7 @@
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
 #include "shaderconvert.h"
+#include "shaderpreview.h"
 #include "libraries/libversion.h"
 #include <QtTest>
 
@@ -107,6 +108,7 @@ private slots:
     void brokenShaderRendersTheErrorChecker();
     void everyParamTypeRendersOnTheDriver();
     void convertedNodesMatchPixelForPixel();
+    void standalonePreviewUsesPreviewSources();
 };
 
 void TestRenderer::initTestCase()
@@ -515,6 +517,39 @@ void TestRenderer::convertedNodesMatchPixelForPixel()
         QVERIFY2(failures.isEmpty(),
                  qPrintable(QString("v%1\n").arg(int(version)) + failures.join("\n")));
     }
+}
+
+// Standalone preview (spec §B4.3): with no graph using the shader, its
+// inputs are fed from the preview sources in shader.json.
+void TestRenderer::standalonePreviewUsesPreviewSources()
+{
+    auto def = shadersource::filterTemplateDefinition();
+    PreviewSource blue;
+    blue.kind = PreviewSource::Color;
+    blue.color = QColor(0, 0, 255);
+    def.setPreviewSource("i_image", blue);
+    auto shader = Project::createShaderTexture(
+        def.toJson(), "vec4 process(vec2 uv)\n{\n    return image_connected ? texture(image, uv) : vec4(1.0, 0.0, 0.0, 1.0);\n}\n");
+    QScopedPointer<Library> lib(createLibraryForVersion(LibVersion::V3));
+    auto preview = shaderpreview::build(shader, lib.data(), 64);
+    QVERIFY(preview.graph);
+    QCOMPARE(preview.graph->nodes.size(), 2);
+    QVERIFY(static_cast<ShaderInstanceNode*>(preview.node.data())->isBound());
+
+    TextureRenderer renderer;
+    renderer.setProject(preview.graph);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(preview.node).pixelColor(32, 32), QColor(0, 0, 255));
+
+    // No source: the input isn't connected.
+    def.setPreviewSource("i_image", PreviewSource());
+    shader->shader->definition = def;
+    auto bare = shaderpreview::build(shader, lib.data(), 64);
+    QCOMPARE(bare.graph->nodes.size(), 1);
+    TextureRenderer renderer2;
+    renderer2.setProject(bare.graph);
+    QVERIFY(renderToCompletion(renderer2));
+    QCOMPARE(renderer2.readNodeImage(bare.node).pixelColor(32, 32), QColor(255, 0, 0));
 }
 
 void TestRenderer::brokenShaderRendersTheErrorChecker()

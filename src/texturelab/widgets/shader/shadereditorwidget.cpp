@@ -203,6 +203,8 @@ ShaderEditorWidget::ShaderEditorWidget(QWidget* parent) : QWidget(parent)
                         ranges += shadersource::findIdentifier(code, name);
                 }
                 editor->setUsageRanges(ranges);
+                if (graph && !nodeId.isEmpty() && !itemId.isEmpty())
+                    emit probeRequested(graph, nodeId, itemId);
             });
     connect(problemsSection, &ProblemsWidget::interfaceItemActivated, interfacePanel,
             &ShaderInterfaceWidget::selectItem);
