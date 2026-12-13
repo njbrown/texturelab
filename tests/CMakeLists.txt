@@ -100,6 +100,8 @@ target_link_libraries(tst_document PRIVATE texturelab_core)
 # Shader textures (spec Part B): interface, diagnostics, @texture nodes.
 texturelab_add_test(tst_shadertexture)
 target_link_libraries(tst_shadertexture PRIVATE texturelab_core)
+target_compile_definitions(tst_shadertexture PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # M0 dependencies (miniz, mikktspace, glslang): built, linked, and working.
 texturelab_add_test(tst_dependencies)

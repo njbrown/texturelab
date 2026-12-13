@@ -136,6 +136,7 @@ private slots:
     void typosGetASuggestion();
     void usagesSkipComments();
     void previewSourcesRoundTripAndKeepImages();
+    void sharedFixturesMatch();
 };
 
 void TestShaderTexture::definitionRoundTripsAndKeepsUnknownKeys()
@@ -742,6 +743,48 @@ void TestShaderTexture::previewSourcesRoundTripAndKeepImages()
 
     def.setPreviewSource("i_image", PreviewSource());
     QVERIFY(!def.preview.contains("inputs"));
+}
+
+// tests/fixtures/shaders: shader.json files with the declarations and the
+// problems they must produce. The web runtime checks the same files
+// (web/tests/shaders.ts), so the two generators can't drift apart. Run with
+// TEXTURELAB_UPDATE_FIXTURES=1 to rewrite the expected files.
+void TestShaderTexture::sharedFixturesMatch()
+{
+    const QDir dir(QStringLiteral(TEXTURELAB_FIXTURES_DIR "/shaders"));
+    const QStringList files = dir.entryList({"*.shader.json"}, QDir::Files, QDir::Name);
+    QVERIFY(files.size() >= 4);
+    const bool update = qEnvironmentVariableIsSet("TEXTURELAB_UPDATE_FIXTURES");
+    for (const QString& file : files) {
+        const QString base = dir.filePath(file.chopped(QStringLiteral(".shader.json").size()));
+        QFile in(dir.filePath(file));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QList<ShaderProblem> problems;
+        const ShaderDefinition def =
+            ShaderDefinition::fromJson(QJsonDocument::fromJson(in.readAll()).object(), &problems);
+        problems += def.validate();
+        QStringList messages;
+        for (const auto& p : problems)
+            messages << (p.itemId.isEmpty() ? QString() : p.itemId + QStringLiteral(": ")) + p.message;
+        const QByteArray decl = def.declarations().toUtf8();
+        const QByteArray probs = (messages.join('\n') + (messages.isEmpty() ? "" : "\n")).toUtf8();
+
+        if (update) {
+            QFile d(base + QStringLiteral(".decl.glsl"));
+            QVERIFY(d.open(QIODevice::WriteOnly));
+            d.write(decl);
+            QFile pr(base + QStringLiteral(".problems.txt"));
+            QVERIFY(pr.open(QIODevice::WriteOnly));
+            pr.write(probs);
+            continue;
+        }
+        QFile d(base + QStringLiteral(".decl.glsl"));
+        QVERIFY2(d.open(QIODevice::ReadOnly), qPrintable(file));
+        QCOMPARE(QString::fromUtf8(decl), QString::fromUtf8(d.readAll()));
+        QFile pr(base + QStringLiteral(".problems.txt"));
+        QVERIFY2(pr.open(QIODevice::ReadOnly), qPrintable(file));
+        QCOMPARE(QString::fromUtf8(probs), QString::fromUtf8(pr.readAll()));
+    }
 }
 
 QTEST_MAIN(TestShaderTexture)

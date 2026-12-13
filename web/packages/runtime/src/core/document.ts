@@ -8,6 +8,7 @@ import { getInt, getLong, isObject } from "./json.js";
 import type { Library } from "./libraries/library.js";
 import { createLibraryV2, createLibraryV3 } from "./libraries/registry.js";
 import type { TextureNode } from "./node.js";
+import { SHADER_INSTANCE_TYPE, ShaderInstanceNode, type ShaderTexture } from "./shader.js";
 import {
     applyVariable,
     clampValue,
@@ -58,6 +59,11 @@ export interface TextureDocument {
 export interface ParseOptions {
     /** Reject files with more nodes than this. Default 2000. */
     maxNodes?: number;
+    /**
+     * Shader textures `@texture` nodes can use, by texture id. parseProject
+     * fills this in from the package.
+     */
+    shaders?: ReadonlyMap<string, ShaderTexture>;
 }
 
 // v2 typeNames that were removed or renamed in v3 (oldTypeName != newTypeName
@@ -128,6 +134,17 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
     for (const item of json.nodes) {
         if (!isObject(item)) continue;
         const typeName = typeof item.typeName === "string" ? item.typeName : "";
+        if (typeName === SHADER_INSTANCE_TYPE) {
+            // Ports and props come from the shader texture (spec §B3.2).
+            const node = new ShaderInstanceNode();
+            node.id = typeof item.id === "string" ? item.id : "";
+            node.exportName = typeof item.exportName === "string" ? item.exportName : "";
+            node.refTextureId = isObject(item.ref) && typeof item.ref.texture === "string" ? item.ref.texture : "";
+            node.randomSeed = getLong(item.seedOffset);
+            node.bind(options.shaders?.get(node.refTextureId) ?? null, isObject(item.overrides) ? item.overrides : {});
+            nodes.set(node.id, node);
+            continue;
+        }
         const node = lib.createNode(typeName);
         // Unknown/legacy typeName the resolved library can't build: skip it.
         if (!node) {

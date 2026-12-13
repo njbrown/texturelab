@@ -350,9 +350,9 @@ void ShaderEditorWidget::refreshHeader()
     if (graph && node)
         context = QStringLiteral("— editing in %1 › node '%2'").arg(graph->name, node->title);
     else if (graph)
-        context = QStringLiteral("— not used in %1").arg(graph->name);
+        context = QStringLiteral("— standalone preview, not used in %1").arg(graph->name);
     else
-        context = QStringLiteral("— no graph open");
+        context = QStringLiteral("— standalone preview");
     contextLabel->setText(context);
     addButton->setVisible(graph && !node);
 }

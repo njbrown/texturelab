@@ -57,6 +57,18 @@ jobs:
         working-directory: web
         run: yarn install --frozen-lockfile
 
+      # Shader textures without a GPU: the declaration fixtures shared with
+      # the desktop's tst_shadertexture, the ES lint and the @texture node.
+      - name: Web shader tests
+        working-directory: web
+        run: node --import ./tests/ts-resolve.mjs tests/shaders.ts
+
+      # The custom-shader Run gate (the infinite-loop fixture never runs on
+      # its own) and recovery from a lost WebGL context.
+      - name: Web shader gate
+        working-directory: web
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" node tests/smoke.ts --shaders
+
       # The runner image ships Google Chrome (used headless, SwiftShader).
       - name: Desktop/web render parity
         run: xvfb-run -a -s "-screen 0 1280x1024x24" scripts/parity.sh build

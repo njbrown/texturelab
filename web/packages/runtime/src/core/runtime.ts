@@ -13,6 +13,7 @@ import { NodeRenderContext, RenderResourceCache, type NodeInputBinding } from ".
 import { assembleFragmentShader, ProgramCache, ShaderCompileError, uniformLocation, type Program } from "./gl/program.js";
 import type { TextureNode } from "./node.js";
 import type { ImageProp } from "./props.js";
+import { ShaderInstanceNode } from "./shader.js";
 
 export interface RuntimeOptions {
     /**
@@ -22,6 +23,34 @@ export interface RuntimeOptions {
     canvas?: HTMLCanvasElement | OffscreenCanvas;
     /** Upper bound on evaluation resolution. Default 2048. */
     maxResolution?: number;
+    /**
+     * The GPU dropped the context (a reset, often a shader that ran too
+     * long). An evaluation in flight rejects with ContextLostError.
+     */
+    onContextLost?: (info: ContextLossInfo) => void;
+    /** GPU resources were rebuilt; evaluate again to get a picture back. */
+    onContextRestored?: () => void;
+}
+
+export interface ContextLossInfo {
+    /** The node most likely to blame: the custom shader drawn last, else the node being drawn. */
+    nodeId?: string;
+    typeName?: string;
+    title?: string;
+}
+
+/** The WebGL context was lost during an evaluation. */
+export class ContextLostError extends Error {
+    override name = "ContextLostError";
+    readonly suspect: ContextLossInfo;
+    constructor(suspect: ContextLossInfo) {
+        super(
+            suspect.title
+                ? `The GPU stopped responding while rendering "${suspect.title}"`
+                : "The GPU stopped responding",
+        );
+        this.suspect = suspect;
+    }
 }
 
 export interface EvaluateOptions {
@@ -29,6 +58,12 @@ export interface EvaluateOptions {
     resolution?: number;
     onProgress?: (progress: EvaluateProgress) => void;
     signal?: AbortSignal;
+    /**
+     * "block" doesn't run custom shader code: `@texture` nodes render black
+     * with a "blocked-shader" warning. For files from someone else, until
+     * the viewer chooses to run them (spec §B6). Default "run".
+     */
+    customShaders?: "run" | "block";
 }
 
 export interface EvaluateProgress {
@@ -44,7 +79,9 @@ export type WarningKind =
     | "shader-error"
     | "render-error"
     | "missing-channel"
-    | "image-decode";
+    | "image-decode"
+    | "missing-shader"
+    | "blocked-shader";
 
 export interface EvaluationWarning {
     kind: WarningKind;
@@ -144,13 +181,22 @@ const nextFrame = (): Promise<void> =>
 
 export class TextureRuntime {
     readonly gl: WebGL2RenderingContext;
-    private readonly ctx: GlContext;
-    private readonly programs: ProgramCache;
-    private readonly cache: RenderResourceCache;
+    private ctx: GlContext;
+    private programs: ProgramCache;
+    private cache: RenderResourceCache;
     private readonly maxResolution: number;
     private readonly imageCache = new Map<string, Promise<WebGLTexture | null>>();
     private copyProgram: Program | null = null;
     private uint8Target: { tex: PooledTexture; texture8: WebGLTexture } | null = null;
+    private readonly options: RuntimeOptions;
+    /** What the evaluation in flight is drawing, for blame on a context loss. */
+    private drawing: ContextLossInfo = {};
+    private lastCustomShader: ContextLossInfo | null = null;
+    /**
+     * Custom-shader nodes that were rendering when the context was lost.
+     * They're blocked until clearSuspects(), so a reload doesn't hang again.
+     */
+    readonly suspects = new Set<string>();
 
     constructor(options: RuntimeOptions = {}) {
         const canvas =
@@ -166,10 +212,46 @@ export class TextureRuntime {
         }) as WebGL2RenderingContext | null;
         if (!gl) throw new Error("WebGL2 is not available");
         this.gl = gl;
+        this.options = options;
+        canvas.addEventListener("webglcontextlost", this.onLost as EventListener);
+        canvas.addEventListener("webglcontextrestored", this.onRestored);
         this.ctx = new GlContext(gl);
         this.programs = new ProgramCache(gl);
         this.cache = new RenderResourceCache(this.ctx);
         this.maxResolution = Math.min(options.maxResolution ?? 2048, this.ctx.maxTextureSize);
+    }
+
+    private readonly onLost = (e: Event): void => {
+        // preventDefault asks the browser to restore the context.
+        e.preventDefault();
+        const suspect = this.lastCustomShader ?? this.drawing;
+        if (suspect.nodeId && this.lastCustomShader) this.suspects.add(suspect.nodeId);
+        this.options.onContextLost?.({ ...suspect });
+    };
+
+    private readonly onRestored = (): void => {
+        // Everything GPU-side is gone: start over with fresh objects.
+        this.ctx = new GlContext(this.gl);
+        this.programs = new ProgramCache(this.gl);
+        this.cache = new RenderResourceCache(this.ctx);
+        this.imageCache.clear();
+        this.copyProgram = null;
+        this.uint8Target = null;
+        this.options.onContextRestored?.();
+    };
+
+    /** The context is gone; evaluate() rejects until it's restored. */
+    get isContextLost(): boolean {
+        return this.gl.isContextLost();
+    }
+
+    /** Let custom shaders that were blamed for a context loss run again. */
+    clearSuspects(): void {
+        this.suspects.clear();
+    }
+
+    private checkContext(): void {
+        if (this.gl.isContextLost()) throw new ContextLostError({ ...(this.lastCustomShader ?? this.drawing) });
     }
 
     /** Precision of intermediate render targets on this GPU. */
@@ -181,6 +263,9 @@ export class TextureRuntime {
         const start = performance.now();
         const gl = this.gl;
         const warnings: EvaluationWarning[] = [];
+        this.drawing = {};
+        this.lastCustomShader = null;
+        this.checkContext();
 
         for (const typeName of new Set(doc.skippedTypes)) {
             warnings.push({
@@ -235,10 +320,11 @@ export class TextureRuntime {
         const imageTextures = new Map<string, WebGLTexture | null>();
         const imageLoads: Promise<void>[] = [];
         for (const node of order) {
+            if (node instanceof ShaderInstanceNode) node.blocked = options.customShaders === "block" || this.suspects.has(node.id);
             const reason = node.unsupportedReason;
             if (reason) {
                 warnings.push({
-                    kind: "unsupported-node",
+                    kind: shaderWarningKind(node),
                     nodeId: node.id,
                     typeName: node.typeName,
                     message: `"${node.title}" (${node.typeName}): ${reason}; it renders black`,
@@ -265,6 +351,7 @@ export class TextureRuntime {
             }
         }
         await Promise.all([this.programs.settle(nextFrame), ...imageLoads]);
+        this.checkContext();
 
         const outputs = new Map<string, PooledTexture>();
         let lastYield = performance.now();
@@ -274,6 +361,8 @@ export class TextureRuntime {
             for (const node of order) {
                 options.signal?.throwIfAborted();
 
+                this.drawing = { nodeId: node.id, typeName: node.typeName, title: node.title };
+                if (node instanceof ShaderInstanceNode && !node.unsupportedReason) this.lastCustomShader = this.drawing;
                 const target = this.ctx.acquire(size, size);
                 outputs.set(node.id, target);
                 this.ctx.bindTarget(target);
@@ -318,14 +407,23 @@ export class TextureRuntime {
                 if (performance.now() - lastYield > 12) {
                     await nextFrame();
                     lastYield = performance.now();
+                    this.checkContext();
                 }
             }
         } catch (e) {
             for (const tex of outputs.values()) this.ctx.release(tex);
+            if (gl.isContextLost() && !(e instanceof ContextLostError)) throw new ContextLostError({ ...(this.lastCustomShader ?? this.drawing) });
             throw e;
         }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (gl.isContextLost()) {
+            for (const tex of outputs.values()) this.ctx.release(tex);
+            this.checkContext();
+        }
+        // A loss from here on isn't this evaluation's doing.
+        this.drawing = {};
+        this.lastCustomShader = null;
 
         const channelTextures = new Map<TextureChannel, PooledTexture>();
         for (const [channel, id] of targets) channelTextures.set(channel, outputs.get(id)!);
@@ -404,16 +502,17 @@ export class TextureRuntime {
             const tex = leftId ? outputs.get(leftId) : undefined;
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, tex ? tex.texture : this.ctx.blackTexture);
-            gl.uniform1i(loc(inputName), unit);
-            gl.uniform1i(loc(`${inputName}_connected`), tex ? 1 : 0);
+            const uniform = node.inputUniformName(inputName);
+            gl.uniform1i(loc(uniform), unit);
+            gl.uniform1i(loc(`${uniform}_connected`), tex ? 1 : 0);
             unit++;
         }
 
         gl.uniform1f(loc("_seed"), doc.randomSeed + node.randomSeed);
         gl.uniform2f(loc("_textureSize"), size, size);
 
-        for (const prop of node.props.values()) {
-            const name = `prop_${prop.name}`;
+        for (const [key, prop] of node.props) {
+            const name = `prop_${node.propUniformName(key)}`;
             switch (prop.type) {
                 case "int":
                     gl.uniform1i(loc(name), prop.value);
@@ -572,8 +671,17 @@ void main() { fragColor = texture(src, v_texCoord); }
         if (this.uint8Target) gl.deleteTexture(this.uint8Target.texture8);
         for (const p of this.imageCache.values()) p.then((t) => t && gl.deleteTexture(t));
         this.imageCache.clear();
+        const canvas = gl.canvas;
+        canvas.removeEventListener("webglcontextlost", this.onLost as EventListener);
+        canvas.removeEventListener("webglcontextrestored", this.onRestored);
         gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
+}
+
+function shaderWarningKind(node: TextureNode): WarningKind {
+    if (!(node instanceof ShaderInstanceNode)) return "unsupported-node";
+    if (!node.shader) return "missing-shader";
+    return node.blocked ? "blocked-shader" : "shader-error";
 }
 
 function usesCustomRenderer(node: TextureNode): boolean {

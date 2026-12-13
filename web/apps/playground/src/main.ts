@@ -1,5 +1,6 @@
 import {
     applyPreset,
+    ContextLostError,
     createRuntime,
     isPackage,
     parseProject,
@@ -16,6 +17,7 @@ import {
     type TextureChannel,
     type TextureDocument,
     type TextureMaps,
+    type TextureProject,
     type TextureVariable,
     type VariableValue,
 } from "@njbrown/texturelab-runtime";
@@ -66,11 +68,21 @@ const ui = {
     variables: $("variables"),
     preset: $<HTMLSelectElement>("preset"),
     presetModified: $("preset-modified"),
+    askShaders: $<HTMLInputElement>("ask-shaders"),
+    gate: $("gate"),
+    gateThumb: $<HTMLImageElement>("gate-thumb"),
+    gateTitle: $("gate-title"),
+    gateText: $("gate-text"),
+    gateNotes: $("gate-notes"),
+    gateRun: $<HTMLButtonElement>("gate-run"),
 };
 
 // State exposed for the smoke test (tests/smoke.ts).
 interface PlaygroundStatus {
-    state: "idle" | "rendering" | "done" | "error";
+    /** "gated": the file runs custom shaders and waits for Run. */
+    state: "idle" | "rendering" | "done" | "error" | "gated";
+    /** The last context loss: who was blamed. */
+    contextLost?: { nodeId?: string; title?: string };
     file?: string;
     error?: string;
     warnings: { kind: string; message: string }[];
@@ -101,6 +113,25 @@ const status: PlaygroundStatus = { state: "idle", warnings: [], channels: [] };
         await requestRender({ preview: false, showProgress: false });
     },
     presetModified: () => ui.presetModified.textContent === "•",
+    /** Press the gate's Run button and wait for the render (smoke test). */
+    runShaders: () => {
+        ui.gateRun.click();
+        return pumping ?? Promise.resolve();
+    },
+    /** Treat opened files as untrusted (the gallery's behaviour). */
+    setAskShaders: (on: boolean) => {
+        ui.askShaders.checked = on;
+    },
+    /** Lose the WebGL context and get it back, as a GPU reset would (smoke test). */
+    simulateContextLoss: async () => {
+        const ext = runtime.gl.getExtension("WEBGL_lose_context");
+        if (!ext) throw new Error("WEBGL_lose_context isn't available");
+        const restored = new Promise<void>((resolve) => (afterRestore = resolve));
+        ext.loseContext();
+        await new Promise((r) => setTimeout(r, 50));
+        ext.restoreContext();
+        await restored;
+    },
     /** A channel's RGBA8 pixels as base64, GL row order (desktop/web parity check). */
     channelPixels: (channel: TextureChannel) => {
         const px = result?.readUint8(channel);
@@ -122,7 +153,22 @@ const status: PlaygroundStatus = { state: "idle", warnings: [], channels: [] };
 
 // --- Runtime + viewer ---------------------------------------------------------
 
-const runtime = createRuntime({ maxResolution: 2048 });
+let afterRestore: (() => void) | null = null;
+const runtime = createRuntime({
+    maxResolution: 2048,
+    onContextLost: (info) => {
+        status.contextLost = { nodeId: info.nodeId, title: info.title };
+        abort?.abort();
+    },
+    onContextRestored: () => {
+        // Shaders blamed for the loss stay off (the runtime blocks them)
+        // until the user asks to try again.
+        const done = requestRender({ preview: false, showProgress: true });
+        const resolve = afterRestore;
+        afterRestore = null;
+        if (resolve) void done.then(resolve);
+    },
+});
 const viewer = createViewer($("viewer"), { mesh: "sphere" });
 // The open package's blob URLs, revoked when the next file loads.
 let disposePackage: (() => void) | null = null;
@@ -134,6 +180,9 @@ viewer.on("environmentError", (err) => {
 });
 
 let currentDoc: TextureDocument | null = null;
+let currentProject: TextureProject | null = null;
+// Whether the open file's custom shaders may run (the gallery gate).
+let shadersAllowed = true;
 // Bumped when a new file loads; renders of an older document are discarded.
 let generation = 0;
 
@@ -152,6 +201,8 @@ async function render(name: string, source: string | Uint8Array): Promise<void> 
     try {
         disposePackage?.();
         disposePackage = null;
+        currentProject = null;
+        hideGate();
         if (typeof source !== "string" && isPackage(source)) {
             const project = await parseProject(source);
             if (gen !== generation) {
@@ -159,6 +210,7 @@ async function render(name: string, source: string | Uint8Array): Promise<void> 
                 return;
             }
             disposePackage = project.dispose;
+            currentProject = project;
             currentDoc = project.document;
         } else {
             currentDoc = parseTexture(typeof source === "string" ? source : new TextDecoder().decode(source));
@@ -175,8 +227,56 @@ async function render(name: string, source: string | Uint8Array): Promise<void> 
     }
 
     renderVariables(currentDoc);
+    shadersAllowed = !(currentProject?.usesCustomShaders && ui.askShaders.checked);
+    if (!shadersAllowed) {
+        // Nothing runs until the viewer says so; the saved thumbnail stands in.
+        showGate(currentProject!);
+        viewer.setMaps({});
+        renderStats([]);
+        ui.channels.replaceChildren();
+        Object.assign(status, { state: "gated" });
+        return;
+    }
     await requestRender({ preview: false, showProgress: true });
 }
+
+// --- Custom shader gate (spec §B6) ---------------------------------------------
+
+function showGate(project: TextureProject, lost?: { title?: string }): void {
+    ui.gateTitle.textContent = lost ? "The GPU stopped responding" : "This texture runs custom shader code";
+    ui.gateText.textContent = lost
+        ? `It happened while rendering "${lost.title ?? "a node"}", which has been turned off. Run it again only if you trust this file.`
+        : "Shader code runs on your GPU. Code that never finishes can freeze the page until the browser resets the GPU.";
+    ui.gateRun.textContent = lost ? "Try again" : "Run";
+    ui.gateNotes.replaceChildren();
+    // Lint warnings (loops with no end, say) are worth seeing before Run.
+    const used = new Set([...project.document.nodes.values()].map((n) => (n as { refTextureId?: string }).refTextureId));
+    for (const shader of project.shaders.values()) {
+        if (!used.has(shader.id)) continue;
+        for (const p of shader.problems) {
+            const li = document.createElement("li");
+            li.textContent = `${shader.name}${p.line ? `, line ${p.line}` : ""}: ${p.message}`;
+            ui.gateNotes.append(li);
+        }
+    }
+    ui.gateThumb.hidden = !project.thumbnailUrl;
+    if (project.thumbnailUrl) ui.gateThumb.src = project.thumbnailUrl;
+    ui.gate.hidden = false;
+}
+
+function hideGate(): void {
+    ui.gate.hidden = true;
+    ui.gateThumb.removeAttribute("src");
+}
+
+ui.gateRun.addEventListener("click", () => {
+    hideGate();
+    shadersAllowed = true;
+    runtime.clearSuspects();
+    void requestRender({ preview: false, showProgress: true });
+});
+
+ui.askShaders.checked = new URLSearchParams(location.search).has("gallery");
 
 // --- Render queue ---------------------------------------------------------------
 // One evaluation at a time. Requests made while one runs collapse into a
@@ -221,6 +321,7 @@ async function evaluateCurrent(request: RenderRequest): Promise<void> {
 
         const next = await runtime.evaluate(doc, {
             resolution,
+            customShaders: shadersAllowed ? "run" : "block",
             signal: controller.signal,
             onProgress: request.showProgress ? ({ done, total }) => showProgress(done, total) : undefined,
         });
@@ -256,6 +357,12 @@ async function evaluateCurrent(request: RenderRequest): Promise<void> {
             nodesRendered: next.nodesRendered,
         });
     } catch (e) {
+        if (e instanceof ContextLostError || (runtime.isContextLost && gen === generation)) {
+            // The restore handler renders again, with the suspect turned off.
+            const suspect = e instanceof ContextLostError ? e.suspect : status.contextLost;
+            if (currentProject && suspect?.nodeId && runtime.suspects.has(suspect.nodeId)) showGate(currentProject, suspect);
+            return;
+        }
         if (controller.signal.aborted || gen !== generation) return;
         const message = `Render failed: ${(e as Error).message}`;
         console.error(e);

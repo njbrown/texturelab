@@ -1,0 +1,15 @@
+i_1: "uv" is reserved.
+i_2: "2fast" isn't a valid name: use letters, digits and _, starting with a letter.
+i_3: "_hidden" isn't a valid name: use letters, digits and _, starting with a letter.
+i_4: "gl_thing" isn't a valid name: use letters, digits and _, starting with a letter.
+i_5: Input "tex" has an unknown kind.
+i_5: Two items share the id "i_5".
+i_5: The name "tex" is used twice.
+An input has no id.
+"a__b" isn't a valid name: use letters, digits and _, starting with a letter.
+p_1: Parameter "size": the default is outside min and max.
+p_2: The name "size" is used twice.
+p_2: Parameter "size": min is above max.
+p_3: Parameter "style" has no options.
+p_4: Parameter "thing" has an unknown type.
+A shader has exactly one output.

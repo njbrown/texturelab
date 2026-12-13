@@ -11,13 +11,18 @@ import { unzip, type UnzipFileInfo } from "fflate";
 
 import { parseTexture, TextureParseError, type ParseOptions, type TextureDocument } from "./document.js";
 import { isObject } from "./json.js";
+import { loadShaderTexture, SHADER_INSTANCE_TYPE, type ShaderTexture } from "./shader.js";
 
 export const PACKAGE_MIME_TYPE = "application/vnd.texturelab.project+zip";
 export const PACKAGE_FORMAT = "texturelab.project";
 export const PACKAGE_FORMAT_VERSION = 1;
 
-/** Format features this runtime can read (spec §A4.1). None exist yet. */
-export const KNOWN_FEATURES: readonly string[] = [];
+/**
+ * Format features this runtime can read (spec §A4.1). textureInstances is
+ * the `@texture` node; it can only refer to shader textures until graph
+ * instancing (A-4w).
+ */
+export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances"];
 
 const KNOWN_LIBRARY_VERSIONS = new Set(["v1", "v2", "v3"]);
 const MAX_IMAGE_SIDE = 16384;
@@ -54,8 +59,17 @@ export interface TextureProject {
     document: TextureDocument;
     textureId: string;
     name: string;
-    /** Ids of the other textures in the file (multi-texture is phase 4w). */
+    /** Ids of the other graph textures in the file (multi-texture is phase 4w). */
     otherTextures: string[];
+    /** The file's shader textures, by id. */
+    shaders: Map<string, ShaderTexture>;
+    /**
+     * The entry texture runs custom shader code. A gallery shows its
+     * thumbnail behind a "Run" gate instead of evaluating it (spec §B6).
+     */
+    usesCustomShaders: boolean;
+    /** thumbnail.png from the package, as a blob: URL ("" if none). */
+    thumbnailUrl: string;
     assets: Map<string, PackageAsset>;
     manifest: Record<string, unknown>;
     /** Revoke the assets' blob URLs once the document is no longer rendered. */
@@ -233,23 +247,42 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
 
     const textures = Array.isArray(manifest.textures) ? manifest.textures.filter(isObject) : [];
     if (!textures.length) throw damaged("no textures");
-    const entryId = typeof manifest.entryTexture === "string" && manifest.entryTexture ? manifest.entryTexture : String(textures[0]!.id ?? "");
-    const entry = textures.find((t) => t.id === entryId);
-    if (!entry) throw damaged("the entry texture is missing");
     const seenIds = new Set<string>();
+    const shaderEntries: Record<string, unknown>[] = [];
     for (const t of textures) {
         const id = typeof t.id === "string" ? t.id : "";
         if (!id || seenIds.has(id)) throw damaged("bad texture id");
         seenIds.add(id);
         const path = typeof t.path === "string" ? t.path : "";
+        const kind = typeof t.kind === "string" ? t.kind : "";
+        if (kind === "shader") {
+            // shader.json and the code, both required (spec §B3.2).
+            const code = typeof t.code === "string" ? t.code : "";
+            if (!isSafeEntryName(path) || !files[path] || !isSafeEntryName(code) || !files[code])
+                throw damaged(`missing shader ${path}`);
+            shaderEntries.push(t);
+            continue;
+        }
+        if (kind && kind !== "graph") throw newer(`${kind} textures`);
         if (!isSafeEntryName(path) || !files[path]) throw damaged(`missing texture ${path}`);
+    }
+    let entryId = typeof manifest.entryTexture === "string" && manifest.entryTexture ? manifest.entryTexture : String(textures[0]!.id ?? "");
+    let entry = textures.find((t) => t.id === entryId);
+    if (!entry) throw damaged("the entry texture is missing");
+    if (entry.kind === "shader") {
+        // What opens has to be a graph.
+        entry = textures.find((t) => t.kind !== "shader");
+        if (!entry) throw damaged("no graph textures");
+        entryId = String(entry.id);
     }
     const graph = parseJsonEntry(files[String(entry.path)], `texture ${String(entry.path)}`);
 
     // Assets: verified, then exposed as blob URLs.
     const assets = new Map<string, PackageAsset>();
+    let thumbnailUrl = "";
     const dispose = () => {
         for (const a of assets.values()) URL.revokeObjectURL(a.url);
+        if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
     };
     try {
         for (const a of Array.isArray(manifest.assets) ? manifest.assets.filter(isObject) : []) {
@@ -278,12 +311,26 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
         delete json.name;
         if (isObject(manifest.export)) json.export = manifest.export;
 
-        const document = parseTexture(json, options);
+        const shaders = new Map<string, ShaderTexture>();
+        for (const t of shaderEntries) {
+            const id = String(t.id);
+            const definition = mapAssetRefs(parseJsonEntry(files[String(t.path)], `shader ${String(t.path)}`), urls);
+            const name = typeof t.name === "string" ? t.name : id;
+            shaders.set(id, loadShaderTexture(id, name, definition, decoder.decode(files[String(t.code)])));
+        }
+
+        const document = parseTexture(json, { ...options, shaders });
+        const thumb = files["thumbnail.png"];
+        if (thumb && sniffImageMime(thumb) === "image/png")
+            thumbnailUrl = URL.createObjectURL(new Blob([thumb as Uint8Array<ArrayBuffer>], { type: "image/png" }));
         return {
             document,
             textureId: entryId,
             name: typeof entry.name === "string" ? entry.name : typeof graph.name === "string" ? graph.name : "",
-            otherTextures: textures.map((t) => String(t.id)).filter((id) => id !== entryId),
+            otherTextures: textures.filter((t) => t.kind !== "shader").map((t) => String(t.id)).filter((id) => id !== entryId),
+            shaders,
+            usesCustomShaders: [...document.nodes.values()].some((n) => n.typeName === SHADER_INSTANCE_TYPE),
+            thumbnailUrl,
             assets,
             manifest,
             dispose,

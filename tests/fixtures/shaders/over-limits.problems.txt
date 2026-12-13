@@ -1,0 +1,2 @@
+Inputs and image parameters use 16 texture units; the limit is 15.
+Parameters use 207 uniform vectors; the limit is 200.

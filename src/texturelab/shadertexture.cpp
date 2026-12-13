@@ -394,7 +394,11 @@ QList<ShaderProblem> ShaderDefinition::validate() const
     auto checkIdAndName = [&](const QString& id, const QString& name,
                               const QString& glslName, const QString& what) {
         if (id.isEmpty())
-            error(id, QStringLiteral("A %1 has no id.").arg(what));
+            error(id, QStringLiteral("%1 %2 has no id.")
+                          .arg(what.startsWith(QLatin1Char('i')) || what.startsWith(QLatin1Char('o'))
+                                   ? QStringLiteral("An")
+                                   : QStringLiteral("A"),
+                               what));
         else if (ids.contains(id))
             error(id, QStringLiteral("Two items share the id \"%1\".").arg(id));
         ids.insert(id);

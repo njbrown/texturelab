@@ -6,13 +6,14 @@
 //   node tests/smoke.ts --all-nodes      # compile + render every node type (v2 and v3)
 //   node tests/smoke.ts --custom         # multi-pass and CPU nodes, fed by generators
 //   node tests/smoke.ts --variables      # texture variables change the render
+//   node tests/smoke.ts --shaders        # shader textures: the Run gate, context loss
 //   node tests/smoke.ts --headed         # watch it
 //
 // Screenshots land in tests/out/. Needs Chrome/Chromium installed; set
 // CHROME_PATH if it isn't at a standard location.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -28,6 +29,7 @@ const includeNodes = args.includes("--nodes");
 const allNodes = args.includes("--all-nodes");
 const customNodes = args.includes("--custom");
 const variablesMode = args.includes("--variables");
+const shadersMode = args.includes("--shaders");
 const headed = args.includes("--headed");
 const res = args.find((a) => a.startsWith("--res="))?.slice(6) ?? "512";
 
@@ -47,7 +49,7 @@ const list = (dir: string) =>
         .map((f) => f.replace(/\.texture$/, ""))
         .sort();
 
-const cases: { param: string; name: string }[] = allNodes || customNodes || variablesMode ? [] : [
+const cases: { param: string; name: string }[] = allNodes || customNodes || variablesMode || shadersMode ? [] : [
     ...list("examples").map((name) => ({ param: `example=${encodeURIComponent(name)}`, name })),
     ...(includeNodes ? list("nodes").map((name) => ({ param: `node=${encodeURIComponent(name)}`, name: `node:${name}` })) : []),
 ];
@@ -376,6 +378,73 @@ if (variablesMode) {
     check("fixture:string value set", label === "renamed");
     await page.setViewportSize({ width: 1200, height: 1400 });
     await page.screenshot({ path: join(outDir, "variables_fixture.png") });
+}
+
+// Shader textures (spec §B6): files that run custom shaders wait behind a
+// Run gate when the viewer asks to be asked (the gallery), the infinite-loop
+// fixture never runs on its own, and a lost context comes back.
+if (shadersMode) {
+    const fixtures = resolve(webRoot, "../tests/fixtures");
+    const load = (path: string) => readFileSync(join(fixtures, path)).toString("base64");
+    type PG = Status & {
+        renderPackage(n: string, b64: string): Promise<void>;
+        runShaders(): Promise<void>;
+        setAskShaders(on: boolean): void;
+        simulateContextLoss(): Promise<void>;
+        channelHash(channel: string): number | null;
+        contextLost?: { nodeId?: string; title?: string };
+    };
+    const pg = <T>(fn: (pg: PG, arg: any) => T | Promise<T>, arg?: unknown) =>
+        page.evaluate(([src, a]) => new Function("pg", "a", `return (${src})(pg, a)`)((window as any).__playground, a), [fn.toString(), arg] as const) as Promise<T>;
+    const state = () => pg((p) => JSON.parse(JSON.stringify(p)) as Status);
+    const check = (name: string, ok: boolean, detail = "") => {
+        if (!ok) failures++;
+        cases.push({ param: "", name });
+        console.log(`${ok ? "ok  " : "FAIL"} ${name.padEnd(40)} ${detail}`);
+    };
+    const loop = load("shaders/infinite-loop.tlab");
+    const golden = load("tlab/golden-shaders.tlab");
+
+    await page.goto(`http://localhost:${port}/?gallery&res=${res}`);
+    await page.waitForFunction(() => (window as any).__playground);
+
+    // The infinite loop: gated, with the lint's warning shown, nothing rendered.
+    await pg((p, a) => p.renderPackage("infinite-loop", a), loop);
+    let s = await state();
+    check("infinite loop is gated", s.state === "gated", s.state);
+    check("nothing rendered behind the gate", s.channels.length === 0 && !s.nodesRendered);
+    const gate = await page.evaluate(() => ({
+        visible: !document.getElementById("gate")!.hidden,
+        notes: document.getElementById("gate-notes")!.textContent ?? "",
+        thumb: !(document.getElementById("gate-thumb") as HTMLImageElement).hidden,
+    }));
+    check("gate is shown", gate.visible);
+    check("gate shows the loop warning", gate.notes.includes("no end condition"), gate.notes.slice(0, 80));
+    check("gate shows the saved thumbnail", gate.thumb);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(outDir, "shaders_gate.png") });
+
+    // A well-behaved file: gated too, then Run renders it.
+    await pg((p, a) => p.renderPackage("golden-shaders", a), golden);
+    check("golden file is gated", (await state()).state === "gated");
+    await pg((p) => p.runShaders());
+    s = await state();
+    const errors = s.warnings.filter((w) => w.kind !== "missing-channel");
+    check("Run renders it", s.state === "done" && s.channels.length === 5 && !errors.length, `${s.channels.join(",")} ${errors.map((w) => w.message).join("; ")}`);
+    const hash = await pg((p) => p.channelHash("albedo"));
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(outDir, "shaders_golden.png") });
+
+    // The GPU resets: the runtime rebuilds and renders the same picture.
+    await pg((p) => p.simulateContextLoss());
+    await page.waitForFunction(() => (window as any).__playground.state === "done", undefined, { timeout: 30000 });
+    check("render comes back after a context loss", (await pg((p) => p.channelHash("albedo"))) === hash);
+
+    // Without the gallery option, the user's own files just render.
+    await pg((p) => p.setAskShaders(false));
+    await pg((p, a) => p.renderPackage("golden-shaders", a), golden);
+    s = await state();
+    check("own files render without asking", s.state === "done" && s.channels.length === 5, s.state);
 }
 
 if (unsupported.size) {

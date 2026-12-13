@@ -1,0 +1,115 @@
+{
+    "version": 1,
+    "inputs": [
+        {
+            "id": "i_0",
+            "name": "in0",
+            "kind": "color"
+        },
+        {
+            "id": "i_1",
+            "name": "in1",
+            "kind": "color"
+        },
+        {
+            "id": "i_2",
+            "name": "in2",
+            "kind": "color"
+        },
+        {
+            "id": "i_3",
+            "name": "in3",
+            "kind": "color"
+        },
+        {
+            "id": "i_4",
+            "name": "in4",
+            "kind": "color"
+        },
+        {
+            "id": "i_5",
+            "name": "in5",
+            "kind": "color"
+        },
+        {
+            "id": "i_6",
+            "name": "in6",
+            "kind": "color"
+        },
+        {
+            "id": "i_7",
+            "name": "in7",
+            "kind": "color"
+        },
+        {
+            "id": "i_8",
+            "name": "in8",
+            "kind": "color"
+        },
+        {
+            "id": "i_9",
+            "name": "in9",
+            "kind": "color"
+        },
+        {
+            "id": "i_10",
+            "name": "in10",
+            "kind": "color"
+        },
+        {
+            "id": "i_11",
+            "name": "in11",
+            "kind": "color"
+        }
+    ],
+    "params": [
+        {
+            "id": "g_0",
+            "name": "ramp0",
+            "type": "gradient"
+        },
+        {
+            "id": "g_1",
+            "name": "ramp1",
+            "type": "gradient"
+        },
+        {
+            "id": "g_2",
+            "name": "ramp2",
+            "type": "gradient"
+        },
+        {
+            "id": "m_0",
+            "name": "img0",
+            "type": "image",
+            "default": null
+        },
+        {
+            "id": "m_1",
+            "name": "img1",
+            "type": "image",
+            "default": null
+        },
+        {
+            "id": "m_2",
+            "name": "img2",
+            "type": "image",
+            "default": null
+        },
+        {
+            "id": "m_3",
+            "name": "img3",
+            "type": "image",
+            "default": null
+        }
+    ],
+    "outputs": [
+        {
+            "id": "o",
+            "name": "output",
+            "kind": "color"
+        }
+    ],
+    "clampOutput": true,
+    "includes": []
+}
