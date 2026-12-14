@@ -156,6 +156,10 @@ jobs:
           cp build/src/texturelab/crashpad_handler AppDir/usr/bin/ || \
           cp build/_deps/sentry-build/crashpad_build/handler/crashpad_handler AppDir/usr/bin/
 
+          # Third-party licences, as the release packages ship them.
+          mkdir -p AppDir/usr/share/doc/texturelab
+          cp -R packaging/licenses AppDir/usr/share/doc/texturelab/licenses
+
           linuxdeploy-x86_64.AppImage \
             --appdir AppDir \
             --executable build/src/texturelab/texturelab \
@@ -231,6 +235,8 @@ jobs:
             "build\_deps\sentry-build\crashpad_build\handler\Release\crashpad_handler.exe"
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           if ($handler) { Copy-Item $handler deploy\ } else { Write-Warning "crashpad_handler.exe not found, skipping" }
+          # Third-party licences, as the release packages ship them.
+          Copy-Item packaging\licenses deploy\licenses -Recurse
 
       - name: Sentry crash test (manual)
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.sentry_crash_test == 'true' }}
@@ -325,6 +331,10 @@ jobs:
           echo "waiting for crashpad to upload the minidump..."
           sleep 25
 
+      # Third-party licences, as the release packages ship them.
+      - name: Add licences
+        run: cp -R packaging/licenses build/src/texturelab/texturelab.app/Contents/Resources/licenses
+
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
@@ -335,7 +345,9 @@ jobs:
     needs: [version, build-linux, build-windows, build-macos]
     # The workflow is manual-only, but keep PR builds (including forks) out of
     # the public nightlies bucket and Discord should a PR trigger come back.
-    if: always() && github.event_name != 'pull_request'
+    # A crash-test run builds with TEXTURELAB_CRASH_TEST_HOOK on: those
+    # binaries are for that check only, never for the nightlies.
+    if: always() && github.event_name != 'pull_request' && github.event.inputs.sentry_crash_test != 'true'
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.version.outputs.tag }}
