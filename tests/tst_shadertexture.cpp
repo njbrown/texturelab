@@ -159,6 +159,7 @@ private slots:
     void includesResolveInDependencyOrder();
     void pastedShadersBringTheirLibraries();
     void olderTexturesDontTakeTextureNodes();
+    void shaderTexturesAreNeverOutdated();
     void includeProblemsAndLibraryLines();
     void librariesRoundTripAndRequireTheFeature();
     void libraryEditsUndo();
@@ -1137,6 +1138,36 @@ void TestShaderTexture::olderTexturesDontTakeTextureNodes()
     // Loading stays tolerant: a v3 graph that has one (saved by a 0.5
     // development build) keeps it, and is offered the upgrade.
     QVERIFY(old->library->createNode(TextureInstanceNode::kTypeName));
+}
+
+// A shader texture has no node library, so its missing libraryVersion must
+// not read as "older": a project saved by this build offered an upgrade.
+void TestShaderTexture::shaderTexturesAreNeverOutdated()
+{
+    auto graph = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(graph);
+    doc->insertTexture(1, Project::createShaderTexture(
+                              shadersource::filterTemplateDefinition().toJson(),
+                              shadersource::filterTemplateCode()));
+    auto written = tlab::write(*doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY(read.ok);
+    QCOMPARE(read.textures.size(), 2);
+    QVERIFY(tlab::outdatedTextures(read).isEmpty());
+
+    // An older graph texture next to it is still found, alone.
+    auto old = TextureProject::createEmpty(libraryForVersion(LibVersion::V3));
+    old->libraryVersion = "v3";
+    old->name = "Old";
+    doc->insertTexture(2, old);
+    written = tlab::write(*doc, QByteArray(), QStringLiteral("test"));
+    QVERIFY(written.ok);
+    read = tlab::readBytes(written.bytes);
+    QVERIFY(read.ok);
+    const auto outdated = tlab::outdatedTextures(read);
+    QCOMPARE(outdated.size(), 1);
+    QCOMPARE(read.textures[outdated[0]].name, QStringLiteral("Old"));
 }
 
 void TestShaderTexture::pastedShadersBringTheirLibraries()

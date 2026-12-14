@@ -100,6 +100,10 @@ struct ReadResult {
 
 // Opens a .tlab or a legacy .texture, telling them apart by content.
 ReadResult readFile(const QString& path);
+
+// The graph textures of `read` on an older node library, as indices into
+// read.textures. Shader textures have no node library and never count.
+QList<int> outdatedTextures(const ReadResult& read);
 ReadResult readBytes(const QByteArray& bytes);
 
 struct WriteResult {

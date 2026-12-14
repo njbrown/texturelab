@@ -182,6 +182,8 @@ int main(int argc, char* argv[])
 
     if (parser.isSet(migrateOpt)) {
         for (auto& t : read.textures) {
+            if (t.isShader)
+                continue; // no node library
             LibraryVersionMigrator migrator(t.graph);
             if (migrator.needsMigration())
                 t.graph = migrator.migrate();

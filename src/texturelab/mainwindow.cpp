@@ -1518,6 +1518,8 @@ bool MainWindow::openExample(const QString& name)
     if (!read.ok)
         return false;
     for (auto& t : read.textures) {
+        if (t.isShader)
+            continue;
         LibraryVersionMigrator migrator(t.graph);
         if (migrator.needsMigration() && migrator.nodesThatLookDifferent().isEmpty())
             t.graph = migrator.migrate();
@@ -1564,10 +1566,12 @@ void MainWindow::openProjectFromPath(const QString& filePath)
 
     // One question for the whole file. Textures keep their own library
     // version (spec §A4), so only the outdated ones change.
-    QList<int> outdated;
-    for (int i = 0; i < read.textures.size(); ++i)
-        if (LibraryVersionMigrator(read.textures[i].graph).needsMigration())
-            outdated << i;
+    // Shader textures have no node library (nor a libraryVersion): only
+    // graph textures are counted and upgraded.
+    const QList<int> outdated = tlab::outdatedTextures(read);
+    int graphTextures = 0;
+    for (const auto& t : read.textures)
+        graphTextures += t.isShader ? 0 : 1;
     if (!outdated.isEmpty()) {
         const int first = outdated.contains(read.entryIndex) ? read.entryIndex
                                                              : outdated.first();
@@ -1589,13 +1593,13 @@ void MainWindow::openProjectFromPath(const QString& filePath)
                       .arg(lookNotes.join(", "));
 
         const QString which =
-            read.textures.size() == 1
+            graphTextures == 1
                 ? QString("This texture was created with library version %1.")
                       .arg(libVersionToString(migrator.sourceVersion()))
                 : QString("%1 of the %2 textures in this file use an older "
                           "library version (%3).")
                       .arg(outdated.size())
-                      .arg(read.textures.size())
+                      .arg(graphTextures)
                       .arg(libVersionToString(migrator.sourceVersion()));
 
         auto choice = QMessageBox::question(
@@ -1724,6 +1728,12 @@ void MainWindow::upgradeCurrentProjectLibrary()
     // document's too: those commands hold the old texture object.
     const int index = int(document->textures.indexOf(old));
     document->textures[index] = newProject;
+    // It belongs to the document now: its texture nodes find the textures
+    // they use, and graphs using it find the new object.
+    newProject->document = document.data();
+    for (const auto& node : std::as_const(newProject->nodes))
+        document->bindInstance(newProject, node);
+    document->syncShaderInstances(newProject->textureId);
     renderer->setTextures(document->textures);
     if (auto* stack = textureStacks.take(old)) {
         undoGroup->removeStack(stack);

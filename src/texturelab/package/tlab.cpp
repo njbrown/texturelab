@@ -3,6 +3,7 @@
 #include "../textureinstancenode.h"
 
 #include "libraries/libversion.h"
+#include "libraries/libraryversionmigrator.h"
 #include "meshdata.h"
 #include "package/assetstore.h"
 #include "package/zipguard.h"
@@ -873,6 +874,16 @@ void markSaved(PackageState& package, const QString& path, const WriteResult& re
         kept.insert(it.key(), a);
     }
     package.assetEntries = kept;
+}
+
+QList<int> outdatedTextures(const ReadResult& read)
+{
+    QList<int> outdated;
+    for (int i = 0; i < read.textures.size(); ++i)
+        if (!read.textures[i].isShader &&
+            LibraryVersionMigrator(read.textures[i].graph).needsMigration())
+            outdated << i;
+    return outdated;
 }
 
 } // namespace tlab
