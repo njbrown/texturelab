@@ -76,6 +76,12 @@ void RenderResourceCache::trimPool(int width, int height)
     int keptCount = 1; // the current one
     for (const auto& size : std::as_const(others)) {
         const qint64 bytes = freeBytes.value(size);
+        if (bytes == 0) {
+            // Nothing pooled for it any more (reused at other resolutions):
+            // it shouldn't take a slot.
+            resolutionLastUsed.remove(size);
+            continue;
+        }
         if (keptCount < kMaxPoolResolutions && kept + bytes <= kOtherResolutionsBudget) {
             kept += bytes;
             ++keptCount;
