@@ -218,8 +218,10 @@ public:
     // checkerboard (on screen) instead of writing alpha (captures).
     // tile: the part of the whole image being drawn (render tiles), in 0..1
     // with y up.
+    // sharpen: apply the sharpen here (the screen); captures sharpen their
+    // final, downsampled pixels instead (Viewer3D::renderImage).
     void renderPost(const ViewSettings& settings, GLuint sceneTexture, bool checker,
-                    const QRectF& tile = QRectF(0, 0, 1, 1));
+                    const QRectF& tile = QRectF(0, 0, 1, 1), bool sharpen = false);
 
 private:
     QOpenGLShaderProgram* postShader(ViewSettings::Tonemapper tonemapper);

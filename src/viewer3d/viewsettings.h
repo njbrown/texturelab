@@ -91,6 +91,11 @@ struct ViewSettings {
     // In stops (EV): the image is multiplied by 2^exposure before tonemapping.
     float exposure = 0.0f;
     Tonemapper tonemapper = Tonemapper::Aces;
+    // After tonemapping (spec §C4 step 4), 0 off .. 1 strong. Vignette
+    // darkens towards the corners of the whole image; sharpen is an
+    // unsharp mask on the final (downsampled) pixels. Alpha is untouched.
+    float vignette = 0.0f;
+    float sharpen = 0.0f;
 
     // Clamped to what the GPU supports. 0 or 1 turns MSAA off.
     int msaaSamples = 4;
@@ -102,7 +107,8 @@ struct ViewSettings {
                gradientBottom == o.gradientBottom &&
                environmentIntensity == o.environmentIntensity &&
                environmentLighting == o.environmentLighting && exposure == o.exposure &&
-               tonemapper == o.tonemapper && msaaSamples == o.msaaSamples;
+               tonemapper == o.tonemapper && vignette == o.vignette && sharpen == o.sharpen &&
+               msaaSamples == o.msaaSamples;
     }
     bool operator!=(const ViewSettings& o) const { return !(*this == o); }
 

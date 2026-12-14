@@ -345,6 +345,72 @@ private slots:
         compareWithReference(image, "spot-cube");
     }
 
+    // Vignette and sharpen (spec §C4 step 4).
+
+    void vignetteDarkensTheCornersOnly()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Color;
+        s.backgroundColor = QColor(200, 200, 200);
+        const QImage plain = render(s, 1);
+        s.vignette = 1.0f;
+        const QImage vignetted = render(s, 1);
+        const QPoint centre(size.width() / 2, size.height() / 2 - 60); // background above the sphere
+        QCOMPARE(vignetted.pixelColor(centre), plain.pixelColor(centre));
+        QVERIFY2(vignetted.pixelColor(1, 1).red() < plain.pixelColor(1, 1).red() - 60,
+                 qPrintable(vignetted.pixelColor(1, 1).name()));
+
+        // Tiles join without a seam: the vignette is of the whole image.
+        viewer->setMaxRenderTile(64);
+        const QImage tiled = viewer->renderImage(size, 2);
+        viewer->setMaxRenderTile(0);
+        const QImage whole = viewer->renderImage(size, 2);
+        int off = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                off += qAbs(tiled.pixelColor(x, y).red() - whole.pixelColor(x, y).red()) > 2;
+        QVERIFY2(off < size.width() * size.height() / 200, qPrintable(QString::number(off)));
+
+        // Alpha is untouched.
+        s.background = ViewSettings::Background::Transparent;
+        const QImage clear = render(s, 1);
+        viewer->setViewSettings(ViewSettings());
+        QCOMPARE(clear.pixelColor(1, 1).alpha(), 0);
+    }
+
+    void sharpenRaisesEdgeContrast()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Transparent;
+        const QImage soft = render(s, 2);
+        s.sharpen = 1.0f;
+        const QImage sharp = render(s, 2);
+        // Contrast across neighbours goes up; alpha stays as it was.
+        auto contrast = [&](const QImage& image) {
+            double sum = 0;
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 1; x < size.width(); ++x)
+                    sum += qAbs(image.pixelColor(x, y).red() - image.pixelColor(x - 1, y).red());
+            return sum;
+        };
+        QVERIFY2(contrast(sharp) > contrast(soft) * 1.1,
+                 qPrintable(QString("%1 vs %2").arg(contrast(sharp)).arg(contrast(soft))));
+        for (int y = 0; y < size.height(); y += 7)
+            for (int x = 0; x < size.width(); x += 7)
+                QCOMPARE(sharp.pixelColor(x, y).alpha(), soft.pixelColor(x, y).alpha());
+        // Supersampled or not, it works on the final pixels: tiling doesn't
+        // change it.
+        viewer->setMaxRenderTile(64);
+        const QImage tiled = viewer->renderImage(size, 2);
+        viewer->setMaxRenderTile(0);
+        int off = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                off += qAbs(tiled.pixelColor(x, y).red() - sharp.pixelColor(x, y).red()) > 2;
+        QVERIFY2(off < size.width() * size.height() / 200, qPrintable(QString::number(off)));
+        viewer->setViewSettings(ViewSettings());
+    }
+
     // A point light above and to the left: its own cube map (spec §C4, C-4).
     static ViewLight bulb(bool shadow = true)
     {

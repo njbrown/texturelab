@@ -572,7 +572,7 @@ static QVector3D displayColor(const QColor& c)
 }
 
 void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, bool checker,
-                          const QRectF& tile)
+                          const QRectF& tile, bool sharpen)
 {
     auto* program = postShader(settings.tonemapper);
     int mode = 0;
@@ -599,6 +599,8 @@ void Renderer::renderPost(const ViewSettings& settings, GLuint sceneTexture, boo
     program->setUniformValue("u_checker", checker);
     program->setUniformValue("u_tile", QVector4D(tile.x(), tile.y(), tile.width(), tile.height()));
     program->setUniformValue("u_Exposure", float(std::pow(2.0, settings.exposure)));
+    program->setUniformValue("u_vignette", qBound(0.0f, settings.vignette, 1.0f));
+    program->setUniformValue("u_sharpen", sharpen ? qBound(0.0f, settings.sharpen, 1.0f) : 0.0f);
     gl->glActiveTexture(GL_TEXTURE0);
     gl->glBindTexture(GL_TEXTURE_2D, sceneTexture);
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);

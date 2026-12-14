@@ -526,7 +526,12 @@ void TestDocument::sceneKeepsUnknownKeys()
 
     auto scene = PresentationScene::fromJson(json);
     scene.view.exposure = 1.0f; // an edit
+    scene.view.vignette = 0.25f;
+    scene.view.sharpen = 0.5f;
     const QJsonObject out = scene.toJson();
+    const auto back = PresentationScene::fromJson(out);
+    QCOMPARE(back.view.vignette, 0.25f);
+    QCOMPARE(back.view.sharpen, 0.5f);
     QCOMPARE(out.value("timeline").toObject().value("frames").toInt(), 120);
     QVERIFY(out.value("environment").toObject().value("future").toBool());
     QVERIFY(out.value("lights").toArray()[0].toObject().contains("shadow"));

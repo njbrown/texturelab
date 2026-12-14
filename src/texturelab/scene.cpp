@@ -496,6 +496,8 @@ QJsonObject PresentationScene::toJson() const
     QJsonObject post = o.value("post").toObject();
     post.insert("tonemapper", tonemapperName(view.tonemapper));
     post.insert("exposure", double(view.exposure));
+    post.insert("vignette", double(view.vignette));
+    post.insert("sharpen", double(view.sharpen));
     o.insert("post", post);
 
     QJsonObject renderJson = o.value("render").toObject();
@@ -572,6 +574,8 @@ PresentationScene PresentationScene::fromJson(const QJsonObject& json)
     const QJsonObject post = json.value("post").toObject();
     s.view.tonemapper = tonemapperFromName(post.value("tonemapper").toString(), s.view.tonemapper);
     s.view.exposure = number(post, "exposure", s.view.exposure);
+    s.view.vignette = qBound(0.0f, float(number(post, "vignette", s.view.vignette)), 1.0f);
+    s.view.sharpen = qBound(0.0f, float(number(post, "sharpen", s.view.sharpen)), 1.0f);
 
     const QJsonObject render = json.value("render").toObject();
     s.supersampling = qBound(1, render.value("supersampling").toInt(s.supersampling), 4);

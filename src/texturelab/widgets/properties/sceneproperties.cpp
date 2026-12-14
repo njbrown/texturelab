@@ -338,6 +338,10 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
                 });
         addFloat("Exposure", s.view.exposure, -5, 5, 0.05, "exposure",
                  [](PresentationScene& x, float v) { x.view.exposure = v; });
+        addFloat("Vignette", s.view.vignette, 0, 1, 0.01, "vignette",
+                 [](PresentationScene& x, float v) { x.view.vignette = v; });
+        addFloat("Sharpen", s.view.sharpen, 0, 1, 0.01, "sharpen",
+                 [](PresentationScene& x, float v) { x.view.sharpen = v; });
         const QList<int> samples = {0, 2, 4, 8};
         addEnum("Antialiasing", {"Off", "2x MSAA", "4x MSAA", "8x MSAA"},
                 samples.indexOf(s.view.msaaSamples <= 1 ? 0 : s.view.msaaSamples),
