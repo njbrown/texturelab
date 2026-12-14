@@ -97,7 +97,7 @@ public:
     // Not owned: libraryForVersion()'s shared instance, or one the creator
     // keeps alive for as long as the project (createEmpty(library)).
     Library* library = nullptr;
-    QString libraryVersion = "v3";
+    QString libraryVersion = "v4"; // currentLibVersion()
 
     QMap<QString, TextureNodePtr> nodes;
     QMap<QString, ConnectionPtr> connections;

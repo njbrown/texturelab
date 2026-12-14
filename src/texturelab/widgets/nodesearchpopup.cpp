@@ -69,29 +69,32 @@ void NodeSearchPopup::setLibrary(Library* lib)
     commentItem->setData((int)Roles::LibraryItemName, "Comment");
     itemList->addItem(commentItem);
 
-    auto graphInput = new QListWidgetItem(themedToolIcon(":/icons/graph-input.svg"), "Graph Input");
-    graphInput->setData(Qt::UserRole, (int)PopupItemType::Node);
-    graphInput->setData((int)Roles::LibraryItemName, GraphInputNode::kTypeName);
-    itemList->addItem(graphInput);
+    // Library v4 on: older textures keep the nodes they were made with.
+    if (lib && lib->textureNodes) {
+        auto graphInput = new QListWidgetItem(themedToolIcon(":/icons/graph-input.svg"), "Input");
+        graphInput->setData(Qt::UserRole, (int)PopupItemType::Node);
+        graphInput->setData((int)Roles::LibraryItemName, GraphInputNode::kTypeName);
+        itemList->addItem(graphInput);
 
-    // Shader textures: a new one, then the document's.
-    auto newShader = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), "Custom Shader");
-    newShader->setData(Qt::UserRole, (int)PopupItemType::NewShader);
-    newShader->setData((int)Roles::LibraryItemName, "shader");
-    itemList->addItem(newShader);
-    for (const auto& [id, name] : shaders) {
-        auto item = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), name);
-        item->setData(Qt::UserRole, (int)PopupItemType::Shader);
-        item->setData((int)Roles::LibraryItemName, id);
-        item->setToolTip("Shader texture");
-        itemList->addItem(item);
-    }
-    for (const auto& [id, name] : graphs) {
-        auto item = new QListWidgetItem(themedToolIcon(":/icons/layers.svg"), name);
-        item->setData(Qt::UserRole, (int)PopupItemType::Texture);
-        item->setData((int)Roles::LibraryItemName, id);
-        item->setToolTip("Texture of this file, used as a node");
-        itemList->addItem(item);
+        // Shader textures: a new one, then the document's.
+        auto newShader = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), "Custom Shader");
+        newShader->setData(Qt::UserRole, (int)PopupItemType::NewShader);
+        newShader->setData((int)Roles::LibraryItemName, "shader");
+        itemList->addItem(newShader);
+        for (const auto& [id, name] : shaders) {
+            auto item = new QListWidgetItem(themedToolIcon(":/icons/code.svg"), name);
+            item->setData(Qt::UserRole, (int)PopupItemType::Shader);
+            item->setData((int)Roles::LibraryItemName, id);
+            item->setToolTip("Shader texture");
+            itemList->addItem(item);
+        }
+        for (const auto& [id, name] : graphs) {
+            auto item = new QListWidgetItem(themedToolIcon(":/icons/layers.svg"), name);
+            item->setData(Qt::UserRole, (int)PopupItemType::Texture);
+            item->setData((int)Roles::LibraryItemName, id);
+            item->setToolTip("Texture of this file, used as a node");
+            itemList->addItem(item);
+        }
     }
 
     if (lib) {

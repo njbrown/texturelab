@@ -262,3 +262,8 @@ export function createLibraryV3(): Library {
     lib.addNode("atlas2x2", "Atlas 2x2", Atlas2x2Node);
     return lib;
 }
+
+/** 0.5.0: every v3 node, unchanged. New and reworked nodes go here. */
+export function createLibraryV4(): Library {
+    return createLibraryV3();
+}

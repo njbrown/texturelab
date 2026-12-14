@@ -22,6 +22,10 @@ class Library
 {
 public:
     QMap<QString, LibraryEntry> items;
+    // Offers texture nodes (shaders, graph textures) and Graph Input: v4 on.
+    // Loading creates them in any version, so files saved by 0.5
+    // development builds keep their nodes and are offered the upgrade.
+    bool textureNodes = false;
     virtual TextureNodePtr createNode(QString name);
 
     void addNode(QString name, QString displayName, QString iconPath, std::function<TextureNodePtr()> factoryFunction);
@@ -42,6 +46,7 @@ public:
 
 Library *createLibraryV2();
 Library *createLibraryV3();
+Library *createLibraryV4();
 
 class LibraryV1 : public Library
 {

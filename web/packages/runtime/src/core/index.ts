@@ -90,4 +90,4 @@ export {
 } from "./variables.js";
 
 /** Library versions this runtime can render. */
-export const SUPPORTED_LIBRARY_VERSIONS = ["v1", "v2", "v3"] as const;
+export const SUPPORTED_LIBRARY_VERSIONS = ["v1", "v2", "v3", "v4"] as const;

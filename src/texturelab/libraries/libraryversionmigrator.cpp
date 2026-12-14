@@ -52,6 +52,8 @@ QVector<NodeTypeMigration> migrationStepTable(LibVersion from)
     case LibVersion::V2:
         return v2ToV3Table();
     case LibVersion::V3:
+        return {}; // v3 -> v4 is purely additive (texture nodes, Graph Input)
+    case LibVersion::V4:
         return {}; // current version: no further step
     }
     return {};
@@ -64,7 +66,9 @@ LibraryVersionMigrator::LibraryVersionMigrator(QJsonObject projectJson)
     if (!versionStr.isEmpty())
         _source = libVersionFromString(versionStr);
     else
-        _source = looksLegacy(_json) ? LibVersion::V2 : currentLibVersion();
+        // Every writer since v3 records its version, so a file without one
+        // predates v4: v2 if it has nodes v3 renamed, else v3 at the latest.
+        _source = looksLegacy(_json) ? LibVersion::V2 : LibVersion::V3;
 }
 
 bool LibraryVersionMigrator::needsMigration() const

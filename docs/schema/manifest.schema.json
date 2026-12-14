@@ -21,7 +21,7 @@
         },
         "maxLibraryVersion": {
             "description": "The newest node library any graph texture uses. A reader refuses a file naming a library it doesn't know. Extend this list when a library version is added.",
-            "enum": ["v1", "v2", "v3"]
+            "enum": ["v1", "v2", "v3", "v4"]
         },
         "requiredFeatures": {
             "description": "Format features the file actually uses (spec §A4.1), recomputed on every save. A reader refuses the whole file if it lists one it doesn't know, never loading it partially. Extend this list when a feature is added.",

@@ -15,6 +15,9 @@ class TestLibraryVersionMigrator : public QObject {
 
 private slots:
     void v1FileStepsThroughV2ToV3();
+    void v3FileUpgradesToV4Unchanged();
+    void v4AddsTextureNodesAndKeepsEveryV3Node();
+    void newerVersionsAreNotKnown();
     void migrationLeavesEverythingElseAlone();
     void migrationIsIdempotentAndDoesNotTouchItsInput();
     void bevelKeepsItsOldPolarityAndPixelDistance();
@@ -58,10 +61,10 @@ void TestLibraryVersionMigrator::v1FileStepsThroughV2ToV3()
     QCOMPARE(migrator.sourceVersion(), LibVersion::V1);
     QVERIFY(migrator.needsMigration());
     QCOMPARE(migrator.versionsCrossed(),
-             (QList<LibVersion>{LibVersion::V2, LibVersion::V3}));
+             (QList<LibVersion>{LibVersion::V2, LibVersion::V3, LibVersion::V4}));
 
     const auto out = migrator.migrate();
-    QCOMPARE(out["libraryVersion"].toString(), QStringLiteral("v3"));
+    QCOMPARE(out["libraryVersion"].toString(), QStringLiteral("v4"));
     QCOMPARE(typeOf(out, "n-fill"), QStringLiteral("floodfillv2"));
     QCOMPARE(typeOf(out, "n-color"), QStringLiteral("floodfillv2tocolor"));
     QCOMPARE(typeOf(out, "n-bevel"), QStringLiteral("bevelv2"));
@@ -69,6 +72,48 @@ void TestLibraryVersionMigrator::v1FileStepsThroughV2ToV3()
     // Same name, new class: the name stays, the v3 library picks the class.
     QCOMPARE(typeOf(out, "n-blend"), QStringLiteral("blend"));
     QCOMPARE(typeOf(out, "n-cell"), QStringLiteral("cell"));
+}
+
+void TestLibraryVersionMigrator::v3FileUpgradesToV4Unchanged()
+{
+    // v3 -> v4 only adds: every node and setting comes through as it was.
+    QJsonObject v3{
+        {"libraryVersion", "v3"},
+        {"nodes", QJsonArray{QJsonObject{{"id", "a"}, {"typeName", "floodfillv2"},
+                                         {"properties", QJsonObject{{"threshold", 0.3}}}},
+                             QJsonObject{{"id", "b"}, {"typeName", "cell"}}}}};
+    LibraryVersionMigrator migrator(v3);
+    QVERIFY(migrator.needsMigration());
+    QCOMPARE(migrator.versionsCrossed(), QList<LibVersion>{LibVersion::V4});
+    QVERIFY(migrator.nodesThatLookDifferent().isEmpty());
+    const auto out = migrator.migrate();
+    QCOMPARE(out["libraryVersion"].toString(), QStringLiteral("v4"));
+    QCOMPARE(out["nodes"], v3["nodes"]);
+}
+
+void TestLibraryVersionMigrator::v4AddsTextureNodesAndKeepsEveryV3Node()
+{
+    Library* v3 = libraryForVersion(LibVersion::V3);
+    Library* v4 = libraryForVersion(LibVersion::V4);
+    QVERIFY(!v3->textureNodes);
+    QVERIFY(v4->textureNodes);
+    for (const auto& name : v3->items.keys())
+        QVERIFY2(v4->hasNode(name), qPrintable(name));
+
+    QVERIFY(!libVersionHasTextureNodes("v3"));
+    QVERIFY(libVersionHasTextureNodes("v4"));
+    QVERIFY(!libVersionHasTextureNodes("v9")); // unknown: never assumed
+}
+
+void TestLibraryVersionMigrator::newerVersionsAreNotKnown()
+{
+    // Files from a newer TextureLab are refused on open rather than read as
+    // the current version (which would drop their unknown nodes).
+    QVERIFY(isKnownLibVersionString("v4"));
+    QVERIFY(isKnownLibVersionString(" V4 "));
+    QVERIFY(!isKnownLibVersionString("v5"));
+    QVERIFY(!isKnownLibVersionString("v10"));
+    QCOMPARE(libVersionToString(currentLibVersion()), QStringLiteral("v4"));
 }
 
 void TestLibraryVersionMigrator::migrationLeavesEverythingElseAlone()
@@ -134,22 +179,26 @@ void TestLibraryVersionMigrator::unversionedFilesAreJudgedByTheirNodes()
     QCOMPARE(old.sourceVersion(), LibVersion::V2);
     QCOMPARE(typeOf(old.migrate(), "a"), QStringLiteral("floodfillv2"));
 
-    // "blend" is a valid name in every version, so it proves nothing.
+    // "blend" is a valid name in every version, so it proves nothing: the
+    // file is v3 at the latest (every writer since records its version).
     QJsonObject ambiguous{
         {"nodes", QJsonArray{QJsonObject{{"id", "b"}, {"typeName", "blend"}}}}};
-    QVERIFY(!LibraryVersionMigrator(ambiguous).needsMigration());
+    LibraryVersionMigrator plain(ambiguous);
+    QCOMPARE(plain.sourceVersion(), LibVersion::V3);
+    QCOMPARE(plain.versionsCrossed(), QList<LibVersion>{LibVersion::V4});
+    QCOMPARE(typeOf(plain.migrate(), "b"), QStringLiteral("blend"));
 }
 
 void TestLibraryVersionMigrator::currentFilesAreNotMigrated()
 {
     QJsonObject current{
-        {"libraryVersion", "v3"},
+        {"libraryVersion", "v4"},
         {"nodes", QJsonArray{QJsonObject{{"id", "a"}, {"typeName", "floodfill"}}}}};
     LibraryVersionMigrator migrator(current);
     QVERIFY(!migrator.needsMigration());
     QVERIFY(migrator.versionsCrossed().isEmpty());
     QVERIFY(migrator.nodesThatLookDifferent().isEmpty());
-    // A v3 file is taken at its word: no renames even for old-looking names.
+    // A v4 file is taken at its word: no renames even for old-looking names.
     QCOMPARE(typeOf(migrator.migrate(), "a"), QStringLiteral("floodfill"));
 }
 

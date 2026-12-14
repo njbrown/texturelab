@@ -6,6 +6,18 @@
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
 
+// Float to an n-bit channel value: clamped to 0..1 and rounded to the
+// nearest step, as OpenGL's readback (the CLI) and the web runtime do, so
+// every export path writes the same bytes. NaN writes 0.
+static inline int toUnorm(float value, int max)
+{
+    if (!(value > 0.0f))
+        return 0;
+    if (value >= 1.0f)
+        return max;
+    return static_cast<int>(value * float(max) + 0.5f);
+}
+
 Exporter::Exporter() {}
 
 ExportResult Exporter::exportTexture(QOpenGLFramebufferObject* texture,
@@ -92,7 +104,7 @@ QImage Exporter::convertToImage(const std::vector<float>& floatData, int width,
 
                     // Convert to 16-bit (0-65535)
                     scanLine[x] =
-                        qBound(0, static_cast<int>(value * 65535.0f), 65535);
+                        toUnorm(value, 65535);
                 }
             }
         }
@@ -105,15 +117,9 @@ QImage Exporter::convertToImage(const std::vector<float>& floatData, int width,
                 for (int x = 0; x < width; x++) {
                     int idx = (y * width + x) * 4;
 
-                    quint16 r = qBound(
-                        0, static_cast<int>(floatData[idx + 0] * 65535.0f),
-                        65535);
-                    quint16 g = qBound(
-                        0, static_cast<int>(floatData[idx + 1] * 65535.0f),
-                        65535);
-                    quint16 b = qBound(
-                        0, static_cast<int>(floatData[idx + 2] * 65535.0f),
-                        65535);
+                    quint16 r = toUnorm(floatData[idx + 0], 65535);
+                    quint16 g = toUnorm(floatData[idx + 1], 65535);
+                    quint16 b = toUnorm(floatData[idx + 2], 65535);
 
                     scanLine[x] = qRgba64(r, g, b, 65535);
                 }
@@ -128,18 +134,10 @@ QImage Exporter::convertToImage(const std::vector<float>& floatData, int width,
                 for (int x = 0; x < width; x++) {
                     int idx = (y * width + x) * 4;
 
-                    quint16 r = qBound(
-                        0, static_cast<int>(floatData[idx + 0] * 65535.0f),
-                        65535);
-                    quint16 g = qBound(
-                        0, static_cast<int>(floatData[idx + 1] * 65535.0f),
-                        65535);
-                    quint16 b = qBound(
-                        0, static_cast<int>(floatData[idx + 2] * 65535.0f),
-                        65535);
-                    quint16 a = qBound(
-                        0, static_cast<int>(floatData[idx + 3] * 65535.0f),
-                        65535);
+                    quint16 r = toUnorm(floatData[idx + 0], 65535);
+                    quint16 g = toUnorm(floatData[idx + 1], 65535);
+                    quint16 b = toUnorm(floatData[idx + 2], 65535);
+                    quint16 a = toUnorm(floatData[idx + 3], 65535);
 
                     scanLine[x] = qRgba64(r, g, b, a);
                 }
@@ -170,7 +168,7 @@ QImage Exporter::convertToImage(const std::vector<float>& floatData, int width,
 
                     // Convert to 8-bit (0-255)
                     scanLine[x] =
-                        qBound(0, static_cast<int>(value * 255.0f), 255);
+                        toUnorm(value, 255);
                 }
             }
         }
@@ -183,12 +181,9 @@ QImage Exporter::convertToImage(const std::vector<float>& floatData, int width,
                 for (int x = 0; x < width; x++) {
                     int idx = (y * width + x) * 4;
 
-                    quint8 r = qBound(
-                        0, static_cast<int>(floatData[idx + 0] * 255.0f), 255);
-                    quint8 g = qBound(
-                        0, static_cast<int>(floatData[idx + 1] * 255.0f), 255);
-                    quint8 b = qBound(
-                        0, static_cast<int>(floatData[idx + 2] * 255.0f), 255);
+                    quint8 r = toUnorm(floatData[idx + 0], 255);
+                    quint8 g = toUnorm(floatData[idx + 1], 255);
+                    quint8 b = toUnorm(floatData[idx + 2], 255);
 
                     scanLine[x * 3 + 0] = r;
                     scanLine[x * 3 + 1] = g;
@@ -205,14 +200,10 @@ QImage Exporter::convertToImage(const std::vector<float>& floatData, int width,
                 for (int x = 0; x < width; x++) {
                     int idx = (y * width + x) * 4;
 
-                    quint8 r = qBound(
-                        0, static_cast<int>(floatData[idx + 0] * 255.0f), 255);
-                    quint8 g = qBound(
-                        0, static_cast<int>(floatData[idx + 1] * 255.0f), 255);
-                    quint8 b = qBound(
-                        0, static_cast<int>(floatData[idx + 2] * 255.0f), 255);
-                    quint8 a = qBound(
-                        0, static_cast<int>(floatData[idx + 3] * 255.0f), 255);
+                    quint8 r = toUnorm(floatData[idx + 0], 255);
+                    quint8 g = toUnorm(floatData[idx + 1], 255);
+                    quint8 b = toUnorm(floatData[idx + 2], 255);
+                    quint8 a = toUnorm(floatData[idx + 3], 255);
 
                     scanLine[x * 4 + 0] = r;
                     scanLine[x * 4 + 1] = g;

@@ -26,7 +26,7 @@ GraphInputNode::Kind GraphInputNode::kindFromName(const QString& name)
 GraphInputNode::GraphInputNode()
 {
     typeName = QLatin1String(kTypeName);
-    title = QStringLiteral("Graph Input");
+    title = QStringLiteral("Input");
     addStringProp("name", "Name", "input");
     addEnumProp("kind", "Kind", {"Color", "Grayscale", "Normal"});
     addBoolProp("useFallback", "Custom Preview", false);
