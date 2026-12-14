@@ -11,6 +11,7 @@
 #include <QtTest>
 
 #include "viewer3d.h"
+#include "iblsampler.h"
 
 class TestViewer3D : public QObject {
     Q_OBJECT
@@ -421,6 +422,64 @@ private slots:
         light.shadow.enabled = shadow;
         light.shadow.resolution = 1024;
         return light;
+    }
+
+    // Where the image is brightest on the sphere: the mean of its top pixels.
+    static QPointF brightSpot(const QImage& image)
+    {
+        QList<QPair<int, QPoint>> pixels;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                pixels.append({c.red() * 2 + c.green() * 7 + c.blue(), QPoint(x, y)});
+            }
+        std::sort(pixels.begin(), pixels.end(),
+                  [](const auto& a, const auto& b) { return a.first > b.first; });
+        QPointF sum;
+        const int n = 20;
+        for (int i = 0; i < n; ++i)
+            sum += pixels[i].second;
+        return sum / n;
+    }
+
+    // Outdoor Daylight's sun (spec §C7): a directional light from the HDRI's
+    // brightest spot lights the sphere where the HDRI itself does, however the
+    // environment is turned.
+    void sunFollowsTheBrightestSpotOfTheHdri()
+    {
+        QFile file(":assets/panorama.hdr");
+        QVERIFY(file.open(QFile::ReadOnly));
+        const QVector3D spot = brightestPanoramaDirection(file.readAll());
+        QVERIFY(!spot.isNull());
+        QVERIFY2(spot.y() > 0.0f, "the sun is in the sky");
+
+        for (float rotation : {0.0f, 60.0f, 120.0f, 180.0f, 240.0f, 300.0f}) {
+            const QVector3D toSun = rotatePanoramaDirection(spot, rotation);
+            viewer->loadEnvironment(":assets/panorama.hdr", rotation);
+            viewer->setCamera({0, 10, 7, {}, 45});
+            ViewSettings s;
+            s.background = ViewSettings::Background::Color;
+            s.backgroundColor = Qt::black;
+            const QPointF fromEnv = brightSpot(render(s, 2));
+
+            ViewLight sunLight;
+            sunLight.direction = -toSun;
+            sunLight.intensity = 3.0f;
+            viewer->setLights({sunLight});
+            s.environmentLighting = false;
+            const QPointF fromLight = brightSpot(render(s, 2));
+            viewer->setLights({});
+            const QPointF d = fromEnv - fromLight;
+            QVERIFY2(std::hypot(d.x(), d.y()) < size.width() * 0.08,
+                     qPrintable(QString("rotation %1: env %2,%3 light %4,%5")
+                                    .arg(rotation)
+                                    .arg(fromEnv.x())
+                                    .arg(fromEnv.y())
+                                    .arg(fromLight.x())
+                                    .arg(fromLight.y())));
+        }
+        viewer->loadEnvironment(":assets/panorama.hdr", 0.0f);
+        resetScene();
     }
 
     void pointLightCastsAShadow()

@@ -75,6 +75,15 @@ ScenePanel::ScenePanel(QWidget* parent) : QWidget(parent)
     newMenu->addAction("Default Studio", this, [this]() {
         addScene(PresentationScene::defaultStudio(), "Studio");
     });
+    newMenu->addAction("Product on White", this, [this]() {
+        addScene(PresentationScene::productOnWhite(), "Product");
+    });
+    newMenu->addAction("Dark Dramatic", this, [this]() {
+        addScene(PresentationScene::darkDramatic(), "Dramatic");
+    });
+    newMenu->addAction("Outdoor Daylight", this, [this]() {
+        addScene(PresentationScene::outdoorDaylight(), "Outdoor");
+    });
     newMenu->addAction("Plain (like the Graph view)", this, [this]() {
         PresentationScene plain = PresentationScene::preview();
         plain.implicit = false;

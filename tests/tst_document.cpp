@@ -13,6 +13,7 @@
 #include "props.h"
 #include "textureinstancenode.h"
 #include "undo/documentcommands.h"
+#include "iblsampler.h"
 
 #include <QBuffer>
 #include <QJsonArray>
@@ -80,6 +81,7 @@ class TestDocument : public QObject {
 
 private slots:
     void wrapGivesOneTexture();
+    void sceneTemplates();
     void ensureTextureIdsMakesThemUnique();
     void uniqueTextureNames();
     void savesAndOpensSeveralTextures();
@@ -716,6 +718,56 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
     QVERIFY(studio.hasFloor && studio.floor.snapToObject);
     QCOMPARE(studio.shadowCasterCount(), 1);
     QVERIFY(studio.lights[0].castsShadow());
+}
+
+// Spec §C7: the New Scene templates, each saved and read back unchanged.
+void TestDocument::sceneTemplates()
+{
+    QFile hdr(TEXTURELAB_FIXTURES_DIR "/../../public/assets/env/sunny_rose_garden_1k.hdr");
+    QVERIFY(hdr.open(QFile::ReadOnly));
+    const QByteArray bytes = hdr.readAll();
+
+    const auto product = PresentationScene::productOnWhite();
+    const auto dramatic = PresentationScene::darkDramatic();
+    const auto outdoor = PresentationScene::outdoorDaylight(bytes);
+    for (const auto* scene : {&product, &dramatic, &outdoor}) {
+        QCOMPARE(PresentationScene::fromJson(scene->toJson()), *scene);
+        QVERIFY(scene->hasFloor && scene->floor.snapToObject);
+        QCOMPARE(scene->shadowCasterCount(), 1);
+    }
+
+    // Product on White: one big soft overhead spot, a light gradient, a
+    // transparent render.
+    QCOMPARE(product.lights[0].type, SceneLight::Type::Spot);
+    QVERIFY(product.lights[0].position.y() > 5.0f);
+    QVERIFY(product.lights[0].shadow.softness >= 4.0f);
+    QCOMPARE(product.view.background, ViewSettings::Background::Gradient);
+    QVERIFY(product.view.gradientTop.lightness() > 240);
+    QVERIFY(product.render.transparentBackground);
+
+    // Dark Dramatic: lights only, a hard spot from behind (the camera is at
+    // -Z), dark.
+    QVERIFY(!dramatic.view.environmentLighting);
+    QCOMPARE(dramatic.lights[0].type, SceneLight::Type::Spot);
+    QVERIFY(dramatic.lights[0].position.z() > 0.0f);
+    QVERIFY(dramatic.lights[0].shadow.softness <= 1.0f);
+    QVERIFY(dramatic.view.gradientTop.lightness() < 50);
+
+    // Outdoor Daylight: the sun comes from the HDRI's brightest spot as the
+    // environment is turned (tst_viewer3d checks that against a render).
+    QCOMPARE(outdoor.environment, QString(PresentationScene::OutdoorEnvironment));
+    QCOMPARE(outdoor.environmentRotation,
+             PresentationScene::findEnvironment(outdoor.environment)->rotation);
+    const QVector3D spot = brightestPanoramaDirection(bytes);
+    QVERIFY(spot.y() > 0.2f);
+    const QVector3D expected = -rotatePanoramaDirection(spot, outdoor.environmentRotation);
+    QVERIFY2((outdoor.lights[0].direction - expected).length() < 1e-4f,
+             qPrintable(QString("az %1 el %2")
+                            .arg(outdoor.lights[0].azimuth())
+                            .arg(outdoor.lights[0].elevation())));
+    // Without the panorama (no app resources here) it still has a sun.
+    const auto fallback = PresentationScene::outdoorDaylight(QByteArray("not an hdr"));
+    QCOMPARE(qRound(fallback.lights[0].elevation()), 45);
 }
 
 // Spec §C3 (C-3): several objects with transforms and channel bindings,

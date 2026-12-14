@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QOpenGLContext>
+#include <QVector3D>
 
 class QOpenGLFramebufferObject;
 class QOpenGLFunctions;
@@ -81,3 +82,13 @@ public:
 
     void filterAll();
 };
+// Where the brightest spot of an equirectangular HDR panorama (e.g. the sun)
+// sits, as a unit direction from the centre in the panorama's own frame (+Y
+// up), before any environment rotation. The panorama is averaged in small
+// blocks first, so a lone hot pixel doesn't win over the sun's disc. A null
+// vector if the bytes don't decode.
+QVector3D brightestPanoramaDirection(const QByteArray& hdr);
+
+// Turns a panorama direction by an environment rotation (degrees, as
+// Viewer3D::loadEnvironment takes it): where that spot appears in the scene.
+QVector3D rotatePanoramaDirection(const QVector3D& direction, float rotationDegrees);
