@@ -551,7 +551,7 @@ void GraphWidget::dropEvent(QDropEvent* evt)
         const QString id = QString::fromUtf8(mimeData->data(ProjectPanel::kShaderMime));
         auto texture = project->document->textureById(id);
         if (texture) {
-            addShaderNode(texture, false, graph->mapToScene(evt->position().toPoint()));
+            addShaderNode(texture, false, graph->mapToScene(graph->viewport()->mapFrom(this, evt->position().toPoint())));
             evt->acceptProposedAction();
         }
         return;
@@ -562,7 +562,7 @@ void GraphWidget::dropEvent(QDropEvent* evt)
     if (mimeData->hasFormat(ProjectPanel::kAssetMime) && project && undoStack) {
         const QStringList ids =
             QString::fromUtf8(mimeData->data(ProjectPanel::kAssetMime)).split('\n');
-        QPointF pos = this->graph->mapToScene(evt->position().toPoint());
+        QPointF pos = this->graph->mapToScene(graph->viewport()->mapFrom(this, evt->position().toPoint()));
         undoStack->beginMacro(ids.size() == 1 ? "Add Image Node" : "Add Image Nodes");
         for (const QString& id : ids) {
             if (id.isEmpty())
@@ -590,7 +590,7 @@ void GraphWidget::dropEvent(QDropEvent* evt)
     }
     if (mimeData->hasFormat(LIBRARY_ITEM_MIME_FORMAT)) {
         auto data = (const LibraryItemMimeData*)mimeData;
-        auto scenePos = this->graph->mapToScene(evt->position().toPoint());
+        auto scenePos = this->graph->mapToScene(graph->viewport()->mapFrom(this, evt->position().toPoint()));
 
         if (data->itemType == PopupItemType::Frame) {
             QString frameId =
