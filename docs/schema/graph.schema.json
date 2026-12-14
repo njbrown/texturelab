@@ -1,0 +1,433 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/njbrown/texturelab/master/docs/schema/graph.schema.json",
+    "title": "TextureLab graph texture (<textureId>.graph.json)",
+    "description": "One graph texture (spec §A5): the legacy .texture schema minus the file-level keys, which live in the manifest. Unknown top-level keys (and unknown keys of `scene`) are kept on round-trip, so they are allowed.",
+    "type": "object",
+    "required": ["nodes"],
+    "properties": {
+        "id": {
+            "description": "The texture id. Written for readability; the manifest's id wins.",
+            "$ref": "#/$defs/flatId"
+        },
+        "name": {
+            "description": "The texture name. Written for readability; the manifest's name wins.",
+            "type": "string"
+        },
+        "libraryVersion": {
+            "description": "The node library this texture's nodes were saved against. Each texture keeps its own, so v2 and v3 textures can share a file.",
+            "enum": ["v1", "v2", "v3"]
+        },
+        "textureWidth": {
+            "description": "Render resolution: a power of two from 32 to 4096. Other values are ignored (1024 is used).",
+            "$ref": "#/$defs/resolution"
+        },
+        "textureHeight": {
+            "description": "Always equal to textureWidth; readers use textureWidth.",
+            "$ref": "#/$defs/resolution"
+        },
+        "randomSeed": {
+            "description": "The texture's seed, added to every node's own.",
+            "type": "integer"
+        },
+        "nodes": {
+            "description": "The nodes. Library nodes, plus the format-level `@texture` (an instance of another texture of the file) and `@graphinput` (an input port). A library node this build doesn't know is skipped on load and written back verbatim.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/node" }
+        },
+        "connections": {
+            "description": "Edges, from an output of a left node to an input of a right node. A connection whose ends don't load is dropped (or kept verbatim when an end is a preserved unknown node); one closing a cycle is dropped.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/connection" }
+        },
+        "scene": {
+            "description": "Graph editor layout.",
+            "type": "object",
+            "properties": {
+                "nodes": {
+                    "description": "Node id -> position in the graph editor.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" }
+                        }
+                    }
+                },
+                "comments": {
+                    "description": "Sticky comments.",
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "description": "A UUID; a missing one is made up on load.", "type": "string" },
+                            "text": { "type": "string" },
+                            "x": { "type": "number" },
+                            "y": { "type": "number" }
+                        }
+                    }
+                },
+                "frames": {
+                    "description": "Frames grouping nodes.",
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "description": "A UUID; a missing one is made up on load.", "type": "string" },
+                            "title": { "type": "string" },
+                            "color": { "description": "#rrggbb.", "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "width": { "type": "number" },
+                            "height": { "type": "number" }
+                        }
+                    }
+                }
+            }
+        },
+        "export": {
+            "description": "Not written in a package (export settings are the manifest's, which override this when reading). Present only in legacy .texture files.",
+            "type": "object",
+            "properties": {
+                "filePattern": { "type": "string" },
+                "destination": { "type": "string" }
+            }
+        },
+        "editor": {
+            "description": "Editor state.",
+            "type": "object",
+            "properties": {
+                "textureChannels": {
+                    "description": "PBR channel -> the node output it shows. The desktop writes {node, port} in a package; a bare node id (legacy) means its \"output\" port.",
+                    "type": "object",
+                    "propertyNames": { "$ref": "#/$defs/channel" },
+                    "additionalProperties": {
+                        "oneOf": [
+                            { "description": "Legacy form: a node id.", "type": "string", "minLength": 1 },
+                            {
+                                "type": "object",
+                                "required": ["node"],
+                                "properties": {
+                                    "node": { "description": "Node id.", "type": "string", "minLength": 1 },
+                                    "port": { "description": "Output port; \"output\" when absent or empty.", "type": "string" }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        },
+        "variables": {
+            "description": "Variables: typed values linked to node properties. The exposed ones are the texture's public parameters when it is used through an `@texture` node. Linked properties already hold the variable's value in their node's `properties`.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/variable" }
+        },
+        "variablePresets": {
+            "description": "Named snapshots of the variables' values. Written only when there are some.",
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": { "description": "A UUID; missing or duplicate ones are replaced on load.", "type": "string" },
+                    "name": { "description": "\"Preset\" when empty.", "type": "string" },
+                    "values": {
+                        "description": "Variable id -> value, in the variable's property value form.",
+                        "type": "object"
+                    }
+                }
+            }
+        },
+        "activePreset": {
+            "description": "Id of the selected preset; ignored when it names none.",
+            "type": "string"
+        },
+        "interface": {
+            "description": "A cache of the texture's signature (spec §A5), so hosts can read it without evaluating. Recomputed on load: the graph wins if they disagree.",
+            "type": "object",
+            "properties": {
+                "inputs": {
+                    "description": "`@graphinput` nodes, top to bottom then by id.",
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/interfacePort" }
+                },
+                "outputs": {
+                    "description": "`output` nodes, top to bottom then by id.",
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/interfacePort" }
+                },
+                "parameters": {
+                    "description": "Exposed variables, in display order.",
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "type"],
+                        "properties": {
+                            "id": { "description": "The variable id.", "type": "string", "minLength": 1 },
+                            "name": { "description": "The variable name (a label only).", "type": "string" },
+                            "type": { "$ref": "#/$defs/valueType" },
+                            "optionsHash": {
+                                "description": "Enums: sha1 of the \"index:label\" options joined by newlines, so a host can detect drift.",
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{40}$"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "preview": {
+            "description": "Reserved (spec §A5): a minimal inline scene for the texture's 3D preview. Not written yet; kept if present.",
+            "type": "object"
+        }
+    },
+    "$defs": {
+        "flatId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "resolution": {
+            "enum": [32, 64, 128, 256, 512, 1024, 2048, 4096]
+        },
+        "channel": {
+            "enum": ["albedo", "normal", "metalness", "roughness", "height", "alpha", "ao"]
+        },
+        "valueType": {
+            "description": "A property / variable / parameter type.",
+            "enum": ["float", "int", "bool", "enum", "color", "gradient", "curve", "image", "string"]
+        },
+        "portKind": {
+            "enum": ["color", "grayscale", "normal"]
+        },
+        "assetRef": {
+            "description": "\"asset:sha256:<hex>\", an embedded asset of the manifest, or \"\" for none.",
+            "type": "string",
+            "pattern": "^(asset:sha256:[0-9a-f]{64})?$"
+        },
+        "rgba": {
+            "description": "A colour, linear 0..1 per component.",
+            "type": "object",
+            "required": ["r", "g", "b"],
+            "properties": {
+                "r": { "type": "number" },
+                "g": { "type": "number" },
+                "b": { "type": "number" },
+                "a": { "description": "1 when absent.", "type": "number" }
+            }
+        },
+        "gradient": {
+            "description": "A gradient, as GradientProp writes it.",
+            "type": "object",
+            "required": ["points"],
+            "properties": {
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["t", "color"],
+                        "properties": {
+                            "t": { "description": "Position, 0..1.", "type": "number" },
+                            "color": { "$ref": "#/$defs/rgba" }
+                        }
+                    }
+                }
+            }
+        },
+        "curve": {
+            "description": "A curve, as Curve::toJson writes it. Fewer than two points reads as the identity.",
+            "type": "object",
+            "required": ["points"],
+            "properties": {
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "description": "0..1, clamped; the first point is pinned to 0 and the last to 1.", "type": "number" },
+                            "y": { "description": "0..1, clamped.", "type": "number" },
+                            "lx": { "description": "Left handle x offset, <= 0.", "type": "number" },
+                            "ly": { "type": "number" },
+                            "rx": { "description": "Right handle x offset, >= 0.", "type": "number" },
+                            "ry": { "type": "number" },
+                            "smooth": { "type": "boolean" }
+                        }
+                    }
+                }
+            }
+        },
+        "node": {
+            "description": "One node. Keys not listed here are kept on round-trip for `@texture`; library nodes keep unknown properties.",
+            "type": "object",
+            "required": ["typeName", "id"],
+            "properties": {
+                "typeName": {
+                    "description": "A node type of the texture's library, or a format-level type starting with \"@\" (resolved before the library and never registered in it).",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "id": {
+                    "description": "Unique within the texture (not expressible here). Instance and graph input port ids are node ids.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "exportName": {
+                    "description": "Name used when the node is exported on its own; \"\" for none.",
+                    "type": "string"
+                }
+            },
+            "allOf": [
+                {
+                    "if": { "properties": { "typeName": { "const": "@texture" } }, "required": ["typeName"] },
+                    "then": { "$ref": "#/$defs/textureInstanceNode" }
+                },
+                {
+                    "if": { "properties": { "typeName": { "const": "@graphinput" } }, "required": ["typeName"] },
+                    "then": { "$ref": "#/$defs/graphInputNode" }
+                },
+                {
+                    "if": { "properties": { "typeName": { "pattern": "^@" } }, "required": ["typeName"] },
+                    "then": { "properties": { "typeName": { "enum": ["@texture", "@graphinput"] } } },
+                    "else": { "$ref": "#/$defs/libraryNode" }
+                }
+            ]
+        },
+        "libraryNode": {
+            "properties": {
+                "randomSeed": {
+                    "description": "The node's own seed, added to the texture's.",
+                    "type": "integer"
+                },
+                "properties": {
+                    "description": "Property name -> value, in each property's own form (numbers, booleans, enum indices, {r,g,b,a} colours, gradients, curves, \"asset:\" image refs). Properties the node doesn't have are kept verbatim.",
+                    "type": "object"
+                }
+            }
+        },
+        "graphInputNode": {
+            "description": "`@graphinput`: an input port of the texture (feature graphInputs).",
+            "properties": {
+                "randomSeed": { "type": "integer" },
+                "properties": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "description": "The port label.", "type": "string" },
+                        "kind": { "description": "What the port carries.", "$ref": "#/$defs/portKind" },
+                        "useFallback": { "description": "Preview with `fallback` instead of the neutral value for the kind.", "type": "boolean" },
+                        "fallback": { "description": "Preview colour when nothing is connected.", "$ref": "#/$defs/rgba" }
+                    }
+                }
+            }
+        },
+        "textureInstanceNode": {
+            "description": "`@texture`: another texture of the file used as a node (feature textureInstances; customShaders too when it is a shader texture).",
+            "required": ["ref"],
+            "properties": {
+                "ref": {
+                    "type": "object",
+                    "required": ["texture"],
+                    "properties": {
+                        "texture": { "description": "Id of the texture used.", "$ref": "#/$defs/flatId" }
+                    }
+                },
+                "seedOffset": {
+                    "description": "Added to the seeds of the nodes inside.",
+                    "type": "integer"
+                },
+                "overrides": {
+                    "description": "Parameter id (variable id, or shader param id) -> a value that differs from the child's default. An override for a parameter that's gone, or whose type changed, is kept but ignored.",
+                    "type": "object",
+                    "additionalProperties": { "$ref": "#/$defs/override" }
+                },
+                "properties": { "description": "Not written: values are in `overrides`.", "type": "object" },
+                "randomSeed": { "description": "Not written: see seedOffset.", "type": "integer" }
+            }
+        },
+        "override": {
+            "type": "object",
+            "required": ["type", "value"],
+            "properties": {
+                "type": { "description": "The parameter's type when the override was made.", "$ref": "#/$defs/valueType" },
+                "value": { "description": "The value, in the property's value form." },
+                "optionsHash": {
+                    "description": "Enums: the child's optionsHash when the override was made.",
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                }
+            },
+            "allOf": [
+                { "if": { "properties": { "type": { "const": "float" } } }, "then": { "properties": { "value": { "type": "number" } } } },
+                { "if": { "properties": { "type": { "const": "int" } } }, "then": { "properties": { "value": { "type": "integer" } } } },
+                { "if": { "properties": { "type": { "const": "bool" } } }, "then": { "properties": { "value": { "type": "boolean" } } } },
+                { "if": { "properties": { "type": { "const": "enum" } } }, "then": { "properties": { "value": { "type": "integer", "minimum": 0 } } } },
+                { "if": { "properties": { "type": { "const": "string" } } }, "then": { "properties": { "value": { "type": "string" } } } },
+                { "if": { "properties": { "type": { "const": "color" } } }, "then": { "properties": { "value": { "$ref": "#/$defs/rgba" } } } },
+                { "if": { "properties": { "type": { "const": "gradient" } } }, "then": { "properties": { "value": { "$ref": "#/$defs/gradient" } } } },
+                { "if": { "properties": { "type": { "const": "curve" } } }, "then": { "properties": { "value": { "$ref": "#/$defs/curve" } } } },
+                { "if": { "properties": { "type": { "const": "image" } } }, "then": { "properties": { "value": { "$ref": "#/$defs/assetRef" } } } }
+            ]
+        },
+        "connection": {
+            "type": "object",
+            "required": ["leftNodeId", "rightNodeId", "rightNodeInput"],
+            "properties": {
+                "leftNodeId": { "description": "Node the connection leaves from.", "type": "string" },
+                "leftNodeOutput": {
+                    "description": "Its output port; \"output\" when absent or empty. The desktop writes it in a package; another port than \"output\" needs the multiOutput feature.",
+                    "type": "string"
+                },
+                "rightNodeId": { "description": "Node the connection goes into.", "type": "string" },
+                "rightNodeInput": { "description": "Its input port. One connection per input: a later one replaces an earlier one.", "type": "string" }
+            }
+        },
+        "variable": {
+            "type": "object",
+            "required": ["id", "type"],
+            "properties": {
+                "id": { "description": "A UUID; duplicates are replaced on load.", "type": "string" },
+                "type": { "description": "An unknown type drops the variable.", "$ref": "#/$defs/valueType" },
+                "exposed": { "description": "Public parameter of the texture. true when absent.", "type": "boolean" },
+                "property": {
+                    "description": "The variable's property: its value and bounds in the property's own JSON form, plus its name.",
+                    "type": "object",
+                    "properties": {
+                        "name": { "description": "Identifier ([A-Za-z_][A-Za-z0-9_]*; others are sanitized on load).", "type": "string" },
+                        "displayName": { "type": "string" }
+                    }
+                },
+                "linkedProperties": {
+                    "description": "The node properties it drives. Links to missing nodes or properties of another type are dropped on load.",
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["nodeId", "name"],
+                        "properties": {
+                            "nodeId": { "type": "string" },
+                            "name": { "description": "Property name.", "type": "string" }
+                        }
+                    }
+                },
+                "options": {
+                    "description": "Enums: the subset of the property's options offered, with labels. Absent or empty means all.",
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["index"],
+                        "properties": {
+                            "index": { "type": "integer", "minimum": 0 },
+                            "label": { "type": "string" }
+                        }
+                    }
+                }
+            }
+        },
+        "interfacePort": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+                "id": { "description": "The port id: the node id.", "type": "string", "minLength": 1 },
+                "name": { "description": "Label only; names are editable and not unique.", "type": "string" },
+                "kind": { "$ref": "#/$defs/portKind" }
+            }
+        }
+    }
+}

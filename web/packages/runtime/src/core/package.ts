@@ -290,7 +290,8 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
     const shaderEntries: Record<string, unknown>[] = [];
     for (const t of textures) {
         const id = typeof t.id === "string" ? t.id : "";
-        if (!id || seenIds.has(id)) throw damaged("bad texture id");
+        // As the desktop (tlab.cpp isValidTextureId): ids name flat entries.
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || seenIds.has(id)) throw damaged("bad texture id");
         seenIds.add(id);
         const path = typeof t.path === "string" ? t.path : "";
         const kind = typeof t.kind === "string" ? t.kind : "";
@@ -317,7 +318,8 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
         libraries.push({ name, code: decoder.decode(files[path]), includes });
     }
 
-    let entryId = typeof manifest.entryTexture === "string" && manifest.entryTexture ? manifest.entryTexture : String(textures[0]!.id ?? "");
+    // Absent: the first texture. Present, it must name one (as the desktop).
+    let entryId = "entryTexture" in manifest ? String(manifest.entryTexture) : String(textures[0]!.id ?? "");
     let entry = textures.find((t) => t.id === entryId);
     if (!entry) throw damaged("the entry texture is missing");
     if (entry.kind === "shader") {

@@ -27,9 +27,9 @@ rings_def = {
         {"id": "p_flip", "name": "flip", "label": "Flip", "type": "bool", "default": False},
         {"id": "p_ramp", "name": "ramp", "label": "Ramp", "type": "gradient", "default": {
             "points": [
-                {"color": {"r": 0.1, "g": 0.05, "b": 0.3, "a": 1}, "position": 0},
-                {"color": {"r": 0.9, "g": 0.5, "b": 0.2, "a": 1}, "position": 0.6},
-                {"color": {"r": 1, "g": 1, "b": 0.85, "a": 1}, "position": 1}]}},
+                {"color": {"r": 0.1, "g": 0.05, "b": 0.3, "a": 1}, "t": 0},
+                {"color": {"r": 0.9, "g": 0.5, "b": 0.2, "a": 1}, "t": 0.6},
+                {"color": {"r": 1, "g": 1, "b": 0.85, "a": 1}, "t": 1}]}},
     ],
     "outputs": [{"id": "o_out", "name": "output", "kind": "color"}],
     "clampOutput": True,

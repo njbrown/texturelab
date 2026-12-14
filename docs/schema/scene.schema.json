@@ -1,0 +1,248 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/njbrown/texturelab/master/docs/schema/scene.schema.json",
+    "title": "TextureLab presentation scene (<sceneId>.scene.json)",
+    "description": "A presentation scene (spec §C3): objects wearing the file's textures, lights, an environment, cameras, post-processing and render settings. Scenes are optional content: a scene.json that can't be parsed is skipped, and the desktop reads every value leniently (wrong types fall back to defaults, numbers are clamped into the ranges below). Unknown keys are kept on round-trip at the top level and in objects, lights, cameras, environment, background, post and render, so they are allowed.",
+    "type": "object",
+    "properties": {
+        "version": {
+            "description": "Version of the scene layout; 1.",
+            "type": "integer",
+            "minimum": 1
+        },
+        "name": {
+            "description": "Not written in a package (the manifest entry's name is the scene's name).",
+            "type": "string"
+        },
+        "objects": {
+            "description": "Meshes, in order. An object whose material has shadowCatcher true is a floor: the first is the scene's floor, others are kept verbatim. Readers use at most 64 non-floor objects.",
+            "type": "array",
+            "items": {
+                "if": {
+                    "properties": {
+                        "material": {
+                            "properties": { "shadowCatcher": { "const": true } },
+                            "required": ["shadowCatcher"]
+                        }
+                    },
+                    "required": ["material"]
+                },
+                "then": { "$ref": "#/$defs/floor" },
+                "else": { "$ref": "#/$defs/object" }
+            }
+        },
+        "lights": {
+            "description": "Analytic lights, at most 8 (readers ignore the rest).",
+            "type": "array",
+            "maxItems": 8,
+            "items": { "$ref": "#/$defs/light" }
+        },
+        "environment": {
+            "description": "Image-based lighting and the background.",
+            "type": "object",
+            "properties": {
+                "source": {
+                    "description": "\"builtin:<name>\" for a bundled HDRI, or \"asset:sha256:<hex>\" for an embedded environment (feature hdrAssets).",
+                    "$ref": "#/$defs/meshOrEnvRef"
+                },
+                "rotation": { "description": "Rotation about Y, degrees.", "type": "number" },
+                "intensity": { "description": "Multiplier on the environment light.", "type": "number" },
+                "lighting": { "description": "Light the scene with the environment. true when absent.", "type": "boolean" },
+                "background": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "description": "What is drawn behind the objects.",
+                            "enum": ["hdri", "blurred", "color", "gradient", "transparent"]
+                        },
+                        "blur": { "description": "Blur of the \"blurred\" background.", "type": "number" },
+                        "color": { "description": "\"color\" background, display (sRGB) values.", "$ref": "#/$defs/rgb01" },
+                        "gradient": {
+                            "description": "\"gradient\" background: top, then bottom.",
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": { "$ref": "#/$defs/rgb01" }
+                        }
+                    }
+                }
+            }
+        },
+        "camera": {
+            "type": "object",
+            "properties": {
+                "active": { "description": "Id of the camera looked through; the first when it names none.", "type": "string" },
+                "cameras": {
+                    "description": "At least one (an empty list keeps the default camera).",
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "$ref": "#/$defs/camera" }
+                }
+            }
+        },
+        "post": {
+            "type": "object",
+            "properties": {
+                "tonemapper": { "enum": ["aces", "neutral", "none"] },
+                "exposure": { "description": "Exposure in stops.", "type": "number" },
+                "vignette": { "description": "Vignette strength, 0..1.", "type": "number", "minimum": 0, "maximum": 1 },
+                "sharpen": { "description": "Sharpen strength, 0..1.", "type": "number", "minimum": 0, "maximum": 1 }
+            }
+        },
+        "render": {
+            "description": "Settings for renders and captures.",
+            "type": "object",
+            "properties": {
+                "width": { "description": "Pixels, 16..4096.", "type": "integer", "minimum": 16, "maximum": 4096 },
+                "height": { "description": "Pixels, 16..4096.", "type": "integer", "minimum": 16, "maximum": 4096 },
+                "supersampling": { "description": "Drawn at this many times the size, then downsampled; 1..4.", "type": "integer", "minimum": 1, "maximum": 4 },
+                "msaa": { "description": "MSAA samples, 0..16.", "type": "integer", "minimum": 0, "maximum": 16 },
+                "transparentBackground": { "type": "boolean" },
+                "format": { "description": "Render file format.", "enum": ["png", "jpg"] },
+                "bitDepth": { "description": "png: 8 or 16 bits per channel.", "enum": [8, 16] },
+                "frameGuide": { "description": "Show the render frame in the viewport.", "type": "boolean" }
+            }
+        }
+    },
+    "$defs": {
+        "vec3": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "number" }
+        },
+        "rgb01": {
+            "description": "[r, g, b], 0..1.",
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "meshOrEnvRef": {
+            "type": "string",
+            "pattern": "^(builtin:[A-Za-z0-9_-]+|asset:sha256:[0-9a-f]{64})$"
+        },
+        "object": {
+            "description": "A mesh with a texture's channels on it. Unknown keys are kept.",
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "mesh": {
+                    "description": "\"builtin:<name>\" (sphere, cube, plane, …) or \"asset:sha256:<hex>\" for an embedded GLB model (feature assetModels).",
+                    "$ref": "#/$defs/meshOrEnvRef"
+                },
+                "transform": {
+                    "type": "object",
+                    "properties": {
+                        "t": { "description": "Translation.", "$ref": "#/$defs/vec3" },
+                        "r": { "description": "Rotation in degrees, about X, Y then Z.", "$ref": "#/$defs/vec3" },
+                        "s": { "description": "Scale.", "$ref": "#/$defs/vec3" }
+                    }
+                },
+                "material": {
+                    "type": "object",
+                    "properties": {
+                        "texture": {
+                            "description": "Id of the texture on it; null (or \"\") follows the texture being edited.",
+                            "anyOf": [{ "type": "null" }, { "const": "" }, { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }]
+                        },
+                        "channels": {
+                            "description": "Material slot -> the texture channel feeding it, null for none. A slot that isn't listed takes the channel of its own name.",
+                            "type": "object",
+                            "propertyNames": { "enum": ["albedo", "normal", "metalness", "roughness", "height", "ao", "alpha"] },
+                            "additionalProperties": { "type": ["string", "null"] }
+                        },
+                        "tiling": {
+                            "description": "UV tiling [u, v], each 0.01..100.",
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": { "type": "number", "minimum": 0.01, "maximum": 100 }
+                        },
+                        "heightScale": { "description": "Displacement strength.", "type": "number" },
+                        "shadowCatcher": { "const": false }
+                    }
+                },
+                "castShadows": { "type": "boolean" },
+                "receiveShadows": { "type": "boolean" },
+                "visible": { "type": "boolean" }
+            }
+        },
+        "floor": {
+            "description": "A shadow-catching floor plane. Unknown keys are kept.",
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "mesh": { "description": "Always the XZ plane.", "const": "builtin:plane_xz" },
+                "transform": {
+                    "type": "object",
+                    "properties": {
+                        "t": { "description": "[0, height, 0]: written where it is drawn, so readers needn't snap it.", "$ref": "#/$defs/vec3" },
+                        "s": {
+                            "description": "[size, 1, size]; size is 0.1..1000.",
+                            "type": "array",
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "prefixItems": [
+                                { "type": "number", "minimum": 0.1, "maximum": 1000 },
+                                { "type": "number" },
+                                { "type": "number", "minimum": 0.1, "maximum": 1000 }
+                            ]
+                        }
+                    }
+                },
+                "material": {
+                    "type": "object",
+                    "required": ["shadowCatcher"],
+                    "properties": {
+                        "shadowCatcher": { "const": true },
+                        "shadowOpacity": { "description": "0..1.", "type": "number", "minimum": 0, "maximum": 1 }
+                    }
+                },
+                "snapToObject": { "description": "Sit under the lowest object.", "type": "boolean" },
+                "visible": { "type": "boolean" }
+            }
+        },
+        "light": {
+            "description": "A light. Unknown keys are kept.",
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "type": { "description": "\"directional\" when absent or unknown.", "enum": ["directional", "point", "spot"] },
+                "color": { "description": "Linear [r, g, b].", "$ref": "#/$defs/vec3" },
+                "intensity": { "type": "number" },
+                "direction": { "description": "directional: the direction light travels.", "$ref": "#/$defs/vec3" },
+                "position": { "description": "point and spot.", "$ref": "#/$defs/vec3" },
+                "range": { "description": "point and spot: falloff range; 0 is unlimited.", "type": "number", "minimum": 0 },
+                "target": { "description": "spot: the point it aims at.", "$ref": "#/$defs/vec3" },
+                "innerAngle": { "description": "spot: full-intensity cone, degrees, 0..outerAngle.", "type": "number", "minimum": 0, "maximum": 89 },
+                "outerAngle": { "description": "spot: cone edge, degrees, 1..89.", "type": "number", "minimum": 1, "maximum": 89 },
+                "shadow": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": { "type": "boolean" },
+                        "resolution": { "description": "Shadow map size, 256..2048.", "type": "integer", "minimum": 256, "maximum": 2048 },
+                        "softness": { "description": "Filter radius in texels, 0..16.", "type": "number", "minimum": 0, "maximum": 16 },
+                        "bias": { "description": "Depth bias, 0..0.05.", "type": "number", "minimum": 0, "maximum": 0.05 }
+                    }
+                },
+                "visible": { "type": "boolean" }
+            }
+        },
+        "camera": {
+            "description": "A camera. Unknown keys are kept.",
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "position": { "description": "Eye position.", "$ref": "#/$defs/vec3" },
+                "target": { "description": "The orbit target.", "$ref": "#/$defs/vec3" },
+                "fov": { "description": "Vertical field of view, degrees, 5..120.", "type": "number", "minimum": 5, "maximum": 120 },
+                "locked": { "description": "Navigation can't move it. Written only when true.", "type": "boolean" }
+            }
+        }
+    }
+}

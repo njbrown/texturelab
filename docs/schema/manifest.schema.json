@@ -1,0 +1,291 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/njbrown/texturelab/master/docs/schema/manifest.schema.json",
+    "title": "TextureLab package manifest (manifest.json)",
+    "description": "The index of a .tlab package (spec §A4). Readers find every other entry through it, never by listing the zip. Keys not listed here are kept on round-trip by the desktop (manifestExtra), so unknown keys are allowed.",
+    "type": "object",
+    "required": ["format", "formatVersion", "textures"],
+    "properties": {
+        "format": {
+            "description": "Always \"texturelab.project\". Anything else is not a TextureLab package.",
+            "const": "texturelab.project"
+        },
+        "formatVersion": {
+            "description": "Version of the package layout. This schema describes version 1; a reader refuses a file whose formatVersion is newer than the one it knows, and a missing or non-positive one is damaged.",
+            "type": "integer",
+            "const": 1
+        },
+        "appVersion": {
+            "description": "Version of the app that wrote the file. Informational only.",
+            "type": "string"
+        },
+        "maxLibraryVersion": {
+            "description": "The newest node library any graph texture uses. A reader refuses a file naming a library it doesn't know. Extend this list when a library version is added.",
+            "enum": ["v1", "v2", "v3"]
+        },
+        "requiredFeatures": {
+            "description": "Format features the file actually uses (spec §A4.1), recomputed on every save. A reader refuses the whole file if it lists one it doesn't know, never loading it partially. Extend this list when a feature is added.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+                "enum": [
+                    "customShaders",
+                    "textureInstances",
+                    "multiOutput",
+                    "graphInputs",
+                    "shaderLibraries",
+                    "assetModels",
+                    "hdrAssets"
+                ]
+            }
+        },
+        "optionalFeatures": {
+            "description": "Additions an older reader can safely ignore (today only \"presentationScenes\"). Never refused; omitted when empty.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "$ref": "#/$defs/featureName" }
+        },
+        "entryTexture": {
+            "description": "Id of the texture that opens first. Must name one of `textures`; when it names a shader texture the first graph texture opens instead. When the key is absent the first texture is the entry.",
+            "$ref": "#/$defs/flatId"
+        },
+        "textures": {
+            "description": "Every texture of the file: graph textures (<id>.graph.json) and shader textures (<id>.shader.json + <id>.shader.glsl). At least one; ids are unique (not expressible here, checked by readers).",
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/textureEntry" }
+        },
+        "assets": {
+            "description": "Embedded assets, content-addressed by the sha256 of their bytes. Every one is verified (hash, header, size) on read; one that fails makes the file damaged.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/assetEntry" }
+        },
+        "export": {
+            "description": "Export settings, shared by every texture of the file.",
+            "type": "object",
+            "properties": {
+                "filePattern": {
+                    "description": "File name pattern for exported channels, with ${project}, ${texture} and ${name} placeholders.",
+                    "type": "string"
+                },
+                "destination": {
+                    "description": "Export folder; \"\" asks.",
+                    "type": "string"
+                }
+            }
+        },
+        "shaderLibraries": {
+            "description": "Shared GLSL libraries (<name>.lib.glsl, spec §B3.4). Written only when there are some, and then requiredFeatures lists shaderLibraries. A bad or missing one makes the file damaged.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/shaderLibraryEntry" }
+        },
+        "scenes": {
+            "description": "Presentation scenes (<sceneId>.scene.json, spec §C3). Optional content: an entry that can't be read (bad id, missing or unreadable JSON) is skipped, never fatal. Written only when there are some, and then optionalFeatures lists presentationScenes.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/sceneEntry" }
+        },
+        "activeScene": {
+            "description": "Id of the scene shown when the file opens. Its saved render, if any, is the gallery cover; otherwise the first scene with a render is used.",
+            "$ref": "#/$defs/flatId"
+        }
+    },
+    "$defs": {
+        "flatId": {
+            "description": "A texture, scene or library id: 1 to 64 of [A-Za-z0-9_-]. Ids are also entry-name stems, so they can't hold a path separator.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "featureName": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9]*$"
+        },
+        "sha256Hex": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+        },
+        "textureEntry": {
+            "description": "One texture. Keys not listed here are kept on round-trip (packageEntry).",
+            "type": "object",
+            "required": ["id", "path"],
+            "properties": {
+                "id": { "$ref": "#/$defs/flatId" },
+                "name": {
+                    "description": "Display name. Falls back to the graph's own `name`.",
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "\"graph\" (the default when absent) or \"shader\". A reader refuses a file with a kind it doesn't know as needing a newer version.",
+                    "enum": ["graph", "shader"]
+                },
+                "path": {
+                    "description": "Entry name of the texture's JSON: <id>.graph.json or <id>.shader.json. Missing is damaged.",
+                    "type": "string"
+                },
+                "code": {
+                    "description": "Shader textures only: entry name of the GLSL code, <id>.shader.glsl. Missing is damaged.",
+                    "type": "string"
+                }
+            },
+            "if": {
+                "properties": { "kind": { "const": "shader" } },
+                "required": ["kind"]
+            },
+            "then": {
+                "required": ["code"],
+                "properties": {
+                    "path": { "pattern": "^[A-Za-z0-9_-]{1,64}\\.shader\\.json$" },
+                    "code": { "pattern": "^[A-Za-z0-9_-]{1,64}\\.shader\\.glsl$" }
+                }
+            },
+            "else": {
+                "properties": {
+                    "path": { "pattern": "^[A-Za-z0-9_-]{1,64}\\.graph\\.json$" }
+                }
+            }
+        },
+        "assetEntry": {
+            "description": "One embedded asset. Keys not listed here are kept on round-trip.",
+            "type": "object",
+            "required": ["id", "path", "kind", "mime"],
+            "properties": {
+                "id": {
+                    "description": "\"sha256:\" and the lowercase hex sha256 of the entry's bytes. A mismatch is damaged. Referred to from graphs and scenes as \"asset:<id>\".",
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "path": {
+                    "description": "Entry name: the hex hash and the extension for its mime type.",
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}\\.(png|jpg|webp|glb|hdr)$"
+                },
+                "kind": {
+                    "description": "image (textures), model (GLB, for scenes) or environment (Radiance HDR, for scenes). An unknown kind is refused as needing a newer version.",
+                    "enum": ["image", "model", "environment"]
+                },
+                "mime": {
+                    "description": "Must match the bytes' header; a mismatch is damaged.",
+                    "enum": ["image/png", "image/jpeg", "image/webp", "model/gltf-binary", "image/vnd.radiance"]
+                },
+                "size": {
+                    "description": "Byte size of the entry.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "width": {
+                    "description": "Images and environments: width in pixels, at most 16384.",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16384
+                },
+                "height": {
+                    "description": "Images and environments: height in pixels, at most 16384.",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16384
+                },
+                "bitDepth": {
+                    "description": "Images: 8 or 16 bits per channel. Environments: 32 (float).",
+                    "enum": [8, 16, 32]
+                },
+                "vertices": {
+                    "description": "Models: vertex count.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "triangles": {
+                    "description": "Models: triangle count.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "name": {
+                    "description": "The original file name, as shown in the Project panel.",
+                    "type": "string"
+                },
+                "origin": {
+                    "description": "\"project\": imported through the Project panel, kept until deleted. \"auto\" (the default): picked implicitly, dropped on save once nothing refers to it.",
+                    "enum": ["project", "auto"]
+                }
+            },
+            "allOf": [
+                {
+                    "if": { "properties": { "kind": { "const": "image" } }, "required": ["kind"] },
+                    "then": {
+                        "properties": {
+                            "mime": { "enum": ["image/png", "image/jpeg", "image/webp"] },
+                            "bitDepth": { "enum": [8, 16] },
+                            "vertices": false,
+                            "triangles": false
+                        }
+                    }
+                },
+                {
+                    "if": { "properties": { "kind": { "const": "model" } }, "required": ["kind"] },
+                    "then": {
+                        "properties": {
+                            "mime": { "const": "model/gltf-binary" },
+                            "path": { "pattern": "\\.glb$" },
+                            "width": false,
+                            "height": false,
+                            "bitDepth": false
+                        }
+                    }
+                },
+                {
+                    "if": { "properties": { "kind": { "const": "environment" } }, "required": ["kind"] },
+                    "then": {
+                        "properties": {
+                            "mime": { "const": "image/vnd.radiance" },
+                            "path": { "pattern": "\\.hdr$" },
+                            "bitDepth": { "const": 32 },
+                            "vertices": false,
+                            "triangles": false
+                        }
+                    }
+                }
+            ]
+        },
+        "shaderLibraryEntry": {
+            "description": "One shared shader library.",
+            "type": "object",
+            "required": ["name", "path"],
+            "properties": {
+                "name": {
+                    "description": "The include key, unique in the file: 1 to 64 of [A-Za-z0-9_-].",
+                    "$ref": "#/$defs/flatId"
+                },
+                "path": {
+                    "description": "Exactly <name>.lib.glsl; anything else is damaged.",
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}\\.lib\\.glsl$"
+                },
+                "includes": {
+                    "description": "Names of the libraries this one includes. Unknown names, cycles and nesting deeper than 8 are reported as shader problems, not file errors.",
+                    "type": "array",
+                    "items": { "type": "string" }
+                }
+            }
+        },
+        "sceneEntry": {
+            "description": "One presentation scene. Keys not listed here are kept on round-trip (manifestEntry).",
+            "type": "object",
+            "required": ["id", "path"],
+            "properties": {
+                "id": { "$ref": "#/$defs/flatId" },
+                "name": {
+                    "description": "Display name. The scene.json carries none.",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Entry name of the scene: <id>.scene.json.",
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}\\.scene\\.json$"
+                },
+                "render": {
+                    "description": "The scene's saved render, the web gallery cover: exactly <id>.render.png, a PNG (the web also requires at most 16384 pixels a side). Any other name, a missing entry or a non-PNG is ignored (the scene still loads).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}\\.render\\.png$"
+                }
+            }
+        }
+    }
+}
