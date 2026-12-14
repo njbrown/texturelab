@@ -151,6 +151,22 @@ function load(graphs: GraphTextures, id: string): TextureDocument {
     check(flat.nodes.has("bomb") && !flat.nodes.has("bomb/u0"), "the bomb isn't expanded");
 }
 
+// Library versions: v4 (0.5.0) parses; a newer one is refused rather than
+// rendered without the nodes it doesn't know.
+{
+    const v4 = parseTexture({ libraryVersion: "v4", nodes: [], connections: [] });
+    check(v4.libraryVersion === "v4", "a v4 texture parses as v4", String(v4.libraryVersion));
+    const plain = parseTexture({ nodes: [], connections: [] });
+    check(plain.libraryVersion === "v3", "an unversioned texture is v3 at the latest", String(plain.libraryVersion));
+    let refused = "";
+    try {
+        parseTexture({ libraryVersion: "v5", nodes: [], connections: [] });
+    } catch (e) {
+        refused = String((e as Error).message);
+    }
+    check(refused.includes("newer version") && refused.includes("v5"), "a v5 texture is refused", refused);
+}
+
 if (failures) {
     console.error(`${failures} failure(s)`);
     process.exit(1);

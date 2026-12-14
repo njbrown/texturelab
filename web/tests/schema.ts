@@ -166,7 +166,7 @@ rejects("manifest", "a graph texture under a shader name", (m) => (m.textures[0]
 rejects("manifest", "a shader texture without code", (m) => (m.textures[0] = { id: "tex_s", kind: "shader", path: "tex_s.shader.json" }));
 rejects("manifest", "an unknown texture kind", (m) => (m.textures[0].kind = "video"));
 rejects("manifest", "an unknown required feature", (m) => m.requiredFeatures.push("timeTravel"));
-rejects("manifest", "an unknown library version", (m) => (m.maxLibraryVersion = "v4"));
+rejects("manifest", "an unknown library version", (m) => (m.maxLibraryVersion = "v5"));
 rejects("manifest", "an asset id that isn't a sha256", (m) => (m.assets[0].id = "sha256:abc"));
 rejects("manifest", "an asset path with a folder", (m) => (m.assets[0].path = `../${m.assets[0].path}`));
 rejects("manifest", "a model with an image mime", (m) => (m.assets[0].mime = "image/png"));
