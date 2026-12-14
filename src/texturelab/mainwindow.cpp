@@ -1511,7 +1511,18 @@ bool MainWindow::openExample(const QString& name)
 {
     if (!promptSaveIfDirty())
         return false;
-    auto project = Project::loadTexture(":examples/" + name + ".texture");
+    // Examples open at the current library version, so every node (texture
+    // nodes, Graph Input) is there to try. The bundled files stay as they
+    // are: they double as render fixtures.
+    auto read = tlab::readFile(":examples/" + name + ".texture");
+    if (!read.ok)
+        return false;
+    for (auto& t : read.textures) {
+        LibraryVersionMigrator migrator(t.graph);
+        if (migrator.needsMigration() && migrator.nodesThatLookDifferent().isEmpty())
+            t.graph = migrator.migrate();
+    }
+    auto project = Project::loadDocument(read)->entryTexture();
     if (!project)
         return false;
     project->name = name;
