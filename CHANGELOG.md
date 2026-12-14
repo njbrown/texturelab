@@ -74,6 +74,9 @@
   little tighter at the centre; Marble has twice as many veins at the same
   Scale.
 - Blur v2 stays within the GPU's time limit at large radii.
+- Exported PNGs round each channel to the nearest step instead of rounding
+  down, so they match the command-line renderer and the web runtime byte for
+  byte. Earlier exports were up to one step (out of 255) darker.
 - Nodes dropped from the library land under the cursor.
 - Quitting with unsaved texture edits no longer crashes.
 - Memory: node libraries, node settings and deleted graph nodes are freed;

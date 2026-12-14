@@ -5,6 +5,8 @@
 // Needs an OpenGL 3.2 core context. On a headless CI runner, run it under
 // xvfb with Mesa; it skips if no context can be made.
 
+#include "exporter.h"
+#include <QTemporaryDir>
 #include <glformat.h>
 #include "graphics/texturerenderer.h"
 #include "graphics/noderenderer.h"
@@ -312,6 +314,7 @@ private slots:
     void floodFillV2KeepsOnePixelIslands();
     void perlin3dWoodAndMarbleTile();
     void bricks2BricksKeepOneHeightAcrossTheSeam();
+    void exportsMatchTheReadback();
 };
 
 void TestRenderer::initTestCase()
@@ -1714,6 +1717,46 @@ void TestRenderer::bricks2BricksKeepOneHeightAcrossTheSeam()
         if (offset < 1.0)
             QVERIFY(seamBricks > 0);
     }
+}
+
+// The editor's export (float readback, converted on the CPU) writes the same
+// bytes as the CLI and the web runtime (8-bit GL readback, Math.round):
+// rounded to the nearest step, not truncated.
+void TestRenderer::exportsMatchTheReadback()
+{
+    auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");
+    QVERIFY(project);
+    project->textureWidth = project->textureHeight = 128;
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    TextureNodePtr noise;
+    for (const auto& node : project->nodes)
+        if (node->typeName == QLatin1String("fractalnoise"))
+            noise = node;
+    QVERIFY(noise);
+
+    const QImage readback = renderer.readNodeImage(noise);
+    QVERIFY(!readback.isNull());
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("noise.png");
+    renderer.ctx->makeCurrent(renderer.surface);
+    Exporter exporter;
+    const ExportResult result =
+        exporter.exportTexture(renderer.nodeFramebuffer(noise), path, 0, 0);
+    renderer.ctx->doneCurrent();
+    QVERIFY2(result.success, qPrintable(result.errorMessage));
+
+    const QImage exported = QImage(path).convertToFormat(QImage::Format_RGBA8888);
+    QCOMPARE(exported.size(), readback.size());
+    int differing = 0;
+    for (int y = 0; y < exported.height(); ++y)
+        if (memcmp(exported.constScanLine(y), readback.constScanLine(y),
+                   size_t(exported.width()) * 4) != 0)
+            ++differing;
+    QCOMPARE(differing, 0);
 }
 
 int main(int argc, char** argv)

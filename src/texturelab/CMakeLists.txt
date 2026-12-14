@@ -170,6 +170,8 @@ target_link_libraries(zipguard PUBLIC miniz)
 target_include_directories(zipguard PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 set(CORE_SOURCES
+    ./exporter.h
+    ./exporter.cpp
     ./clipboard.h
     ./clipboard.cpp
     ./package/assetstore.h
@@ -272,8 +274,6 @@ set(PROJECT_SOURCES
         ./mainwindow.h
         ./layouts/layoutmanager.h
         ./layouts/layoutmanager.cpp
-        ./exporter.h
-        ./exporter.cpp
         ./widgets/graphwidget.h
         ./widgets/graphwidget.cpp
         ./widgets/projectpanel.h
