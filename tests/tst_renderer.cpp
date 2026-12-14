@@ -203,6 +203,71 @@ QColor at(TextureRenderer& r, const TextureNodePtr& node, const QString& port = 
 {
     return r.readNodeImage(node, port).pixelColor(20, 20);
 }
+
+// Float RGBA of a node's output, top row first (readNodePixels is bottom-up).
+struct FloatImage {
+    QByteArray data;
+    int w = 0, h = 0;
+    float at(int x, int y, int c = 0) const
+    {
+        x = ((x % w) + w) % w;
+        y = ((y % h) + h) % h;
+        const float* p = reinterpret_cast<const float*>(data.constData());
+        return p[4 * (size_t(h - 1 - y) * w + x) + c];
+    }
+};
+
+FloatImage readFloat(TextureRenderer& r, const TextureNodePtr& node, int size)
+{
+    return {r.readNodePixels(node), size, size};
+}
+
+// How smoothly an image wraps around: the mean first and second differences
+// of channel R across the left/right (or top/bottom) seam, against the same
+// means across the middle of the image and over its whole interior. A tiling
+// texture's seam is just another place in it; a jump there shows in the
+// first difference, a mirror crease (the same value either side, opposite
+// slopes) in the second. The middle is half a tile from the seam, so a
+// pattern repeating a whole number of times lines up the same way there.
+struct SeamStats {
+    double seamD1 = 0, seamD2 = 0, refD1 = 0, refD2 = 0;
+    bool tiles() const { return seamD1 <= 3 * refD1 + 1e-4 && seamD2 <= 3 * refD2 + 1e-4; }
+    QString describe() const
+    {
+        return QString("d1 seam %1 reference %2, d2 seam %3 reference %4")
+            .arg(seamD1).arg(refD1).arg(seamD2).arg(refD2);
+    }
+};
+
+SeamStats seamStats(const FloatImage& img, bool acrossX)
+{
+    const int n = acrossX ? img.w : img.h;
+    const int lines = acrossX ? img.h : img.w;
+    auto v = [&](int line, int i) { return acrossX ? img.at(i, line) : img.at(line, i); };
+    // Between i - 1 and i (wrapping).
+    auto d1 = [&](int line, int i) { return std::abs(v(line, i) - v(line, i - 1)); };
+    auto d2 = [&](int line, int i) {
+        return std::max(std::abs(v(line, i - 2) - 2 * v(line, i - 1) + v(line, i)),
+                        std::abs(v(line, i - 1) - 2 * v(line, i) + v(line, i + 1)));
+    };
+    double interiorD1 = 0, interiorD2 = 0, middleD1 = 0, middleD2 = 0;
+    SeamStats s;
+    for (int line = 0; line < lines; line++) {
+        s.seamD1 += d1(line, 0);
+        s.seamD2 += d2(line, 0);
+        middleD1 += d1(line, n / 2);
+        middleD2 += d2(line, n / 2);
+        for (int i = 2; i < n - 1; i++) {
+            interiorD1 += d1(line, i);
+            interiorD2 += d2(line, i);
+        }
+    }
+    s.seamD1 /= lines;
+    s.seamD2 /= lines;
+    s.refD1 = std::max(middleD1 / lines, interiorD1 / (double(lines) * (n - 3)));
+    s.refD2 = std::max(middleD2 / lines, interiorD2 / (double(lines) * (n - 3)));
+    return s;
+}
 } // namespace
 
 class TestRenderer : public QObject {
@@ -244,6 +309,9 @@ private slots:
     void nestedGraphInstancesRender();
     void expansionBombsAreRefused();
     void textureFromSelectionRendersTheSame();
+    void floodFillV2KeepsOnePixelIslands();
+    void perlin3dWoodAndMarbleTile();
+    void bricks2BricksKeepOneHeightAcrossTheSeam();
 };
 
 void TestRenderer::initTestCase()
@@ -1516,6 +1584,136 @@ void TestRenderer::scopedTextureParamsPutBackWhatWasThere()
     QCOMPARE(param(GL_TEXTURE_WRAP_T), GL_MIRRORED_REPEAT);
     gl->glDeleteTextures(1, &tex);
     context.doneCurrent();
+}
+
+// A one-pixel-wide island is an island: its bbox is measured inclusively
+// (one pixel is 1/size wide), so it isn't dropped as having no width.
+void TestRenderer::floodFillV2KeepsOnePixelIslands()
+{
+    // A 1x32 line at column 10, a 2x2 block at (30, 30) and a lone pixel
+    // at (50, 50), in 64x64 texel coordinates (y down, as read back).
+    auto s = makeShaderScene(QStringLiteral(
+        "vec4 process(vec2 uv)\n{\n"
+        "    vec2 p = floor(vec2(uv.x, 1.0 - uv.y) * 64.0);\n"
+        "    bool on = (p.x == 10.0 && p.y >= 8.0 && p.y < 40.0)\n"
+        "           || (p.x >= 30.0 && p.x < 32.0 && p.y >= 30.0 && p.y < 32.0)\n"
+        "           || (p.x == 50.0 && p.y == 50.0);\n"
+        "    return on ? vec4(1.0) : vec4(0.0, 0.0, 0.0, 1.0);\n}\n"));
+    auto fill = s.graph->library->createNode("floodfillv2");
+    s.graph->addNode(fill);
+    s.graph->addConnection(s.node, "output", fill, "image");
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage img = readFloat(renderer, fill, 64);
+    QCOMPARE(img.data.size(), 64 * 64 * 16);
+
+    // Background is zero.
+    for (int c = 0; c < 4; c++)
+        QCOMPARE(img.at(5, 5, c), 0.0f);
+    // The line: 1 x 32 pixels.
+    for (int y : {8, 20, 39}) {
+        QCOMPARE(img.at(10, y, 2), 1.0f / 64);
+        QCOMPARE(img.at(10, y, 3), 32.0f / 64);
+    }
+    QCOMPARE(img.at(10, 7, 2), 0.0f);
+    QCOMPARE(img.at(11, 20, 2), 0.0f);
+    // The block: 2 x 2.
+    QCOMPARE(img.at(31, 31, 2), 2.0f / 64);
+    QCOMPARE(img.at(31, 31, 3), 2.0f / 64);
+    // The lone pixel: 1 x 1.
+    QCOMPARE(img.at(50, 50, 2), 1.0f / 64);
+    QCOMPARE(img.at(50, 50, 3), 1.0f / 64);
+}
+
+// Wood and Marble are built on top of the tiling noise and must tile too:
+// no crease (Wood's rings mirrored at the seam) and no jump (Marble's veins
+// flipped by an odd scale), across either seam.
+void TestRenderer::perlin3dWoodAndMarbleTile()
+{
+    const int size = 256;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto wood = addNode(project, "perlinnoise3d", "wood");
+    wood->setProp("output_mode", 3);
+    wood->setProp("scale", 3);
+    auto marble = addNode(project, "perlinnoise3d", "marble");
+    marble->setProp("output_mode", 4);
+    marble->setProp("scale", 3);
+    // One octave of noise: the finer ones would bury a crease in their own
+    // pixel-to-pixel detail. A Z slice off the noise lattice, or the noise
+    // flattens along the lattice lines (the seam is one) and Marble's veins
+    // bunch up there.
+    for (const auto& node : {wood, marble}) {
+        node->setProp("octaves", 1);
+        node->setProp("z_offset", 0.5);
+    }
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    for (const auto& node : {wood, marble}) {
+        const FloatImage img = readFloat(renderer, node, size);
+        QCOMPARE(img.data.size(), size * size * 16);
+        for (bool acrossX : {true, false}) {
+            const SeamStats st = seamStats(img, acrossX);
+            QVERIFY2(st.tiles(), qPrintable(node->id + (acrossX ? " left/right: " : " top/bottom: ") +
+                                            st.describe()));
+        }
+    }
+}
+
+// Running bond: a brick is one height wherever it is, including the brick
+// the left/right seam cuts through on staggered rows — its two halves hash
+// to the same id. Offset 1.0 shifts staggered rows by a whole brick, so ids
+// there run one past the last column and must wrap too.
+void TestRenderer::bricks2BricksKeepOneHeightAcrossTheSeam()
+{
+    const int size = 256;
+    const int cols = 6, rows = 6;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto bricks = addNode(project, "bricks2", "bricks");
+    bricks->setProp("columns", cols);
+    bricks->setProp("rows", rows);
+    bricks->setProp("heightVariance", 1.0);
+    bricks->setProp("mortarWidth", 0.0); // every pixel is brick
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    for (double offset : {0.25, 0.5, 1.0}) {
+        bricks->setProp("offset", offset);
+        QVERIFY(renderToCompletion(renderer));
+        const FloatImage img = readFloat(renderer, bricks, size);
+        QCOMPARE(img.data.size(), size * size * 16);
+        int seamBricks = 0;
+        for (int y = 0; y < size; y++) {
+            // The shader's own row/stagger maths (uv.y is bottom-up).
+            const double posY = (size - 1 - y + 0.5) / size * rows;
+            const bool staggered = posY * 0.5 - std::floor(posY * 0.5) > 0.5;
+            auto cell = [&](int x) {
+                const double posX = (x + 0.5) / size * cols + (staggered ? offset : 0.0);
+                return int(std::floor(posX)) % cols;
+            };
+            // x and x + 1 in the same brick (x = size - 1 pairs with 0).
+            for (int x = 0; x < size; x++) {
+                const int next = (x + 1) % size;
+                if (cell(x) != cell(next))
+                    continue;
+                if (next == 0)
+                    seamBricks++;
+                QVERIFY2(img.at(x, y) == img.at(next, y),
+                         qPrintable(QString("offset %1, row %2, x %3: %4 vs %5")
+                                        .arg(offset).arg(y).arg(x)
+                                        .arg(img.at(x, y)).arg(img.at(next, y))));
+            }
+        }
+        // Fractional offsets cut the staggered rows' bricks at the seam.
+        if (offset < 1.0)
+            QVERIFY(seamBricks > 0);
+    }
 }
 
 int main(int argc, char** argv)
