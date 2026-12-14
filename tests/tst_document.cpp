@@ -1328,6 +1328,13 @@ void TestDocument::graphInstanceCyclesAreRefused()
     auto again = Project::loadDocument(read);
     QVERIFY(!instanceOf(again->textureById(b->textureId)->nodes.value("a1"))->isBound());
     QVERIFY(!instanceOf(again->textureById(a->textureId)->nodes.value("self"))->isBound());
+    // Refused, not gone: the node still knows it uses a graph, so it reads
+    // "Missing Texture", not "Missing Shader".
+    for (const auto& node : {again->textureById(b->textureId)->nodes.value("a1"),
+                             again->textureById(a->textureId)->nodes.value("self")}) {
+        QVERIFY(instanceOf(node)->refersToGraph());
+        QCOMPARE(node->title, QString("Missing Texture"));
+    }
 }
 
 // Nesting is capped at 16 levels (spec §A6.3).
