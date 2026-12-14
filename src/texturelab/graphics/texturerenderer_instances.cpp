@@ -417,7 +417,6 @@ bool TextureRenderer::instanceCommands(RenderNode& rn, const TextureNodePtr& nod
                 cmd.nodeId = node->id;
                 cmd.textureWidth = rn.width;
                 cmd.textureHeight = rn.height;
-                cmd.fboId = 0;
                 cmd.textureId = rn.outputs.value(port)->texture();
                 cmd.outputNames = {port};
                 cmd.outputTextureIds = {cmd.textureId};

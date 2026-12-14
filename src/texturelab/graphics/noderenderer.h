@@ -2,7 +2,9 @@
 
 #include <QList>
 #include <QMap>
+#include <QHash>
 #include <QPair>
+#include <QSize>
 #include <QOpenGLFunctions>
 #include <QString>
 #include <QStringList>
@@ -49,11 +51,22 @@ public:
     // used the texture last.
     GLuint acquireTexture(int width, int height);
 
-    // When the output resolution differs from the last call, deletes every
-    // free pooled texture so the old size's pool isn't stranded in VRAM.
-    // Smaller per-pass sizes (Auto Levels' reduction chain) are kept while
-    // the resolution stays put.
+    // Called before each custom render with its output resolution. Pooled
+    // textures belong to the output resolution they were last used at, so
+    // smaller per-pass sizes (Auto Levels' reduction chain) go with it.
+    // Free textures of the kMaxPoolResolutions most recently used
+    // resolutions are kept, while those of resolutions other than the
+    // current one stay under kOtherResolutionsBudget bytes; the least
+    // recently used go first. Switching between open textures of different
+    // sizes then reuses their pools instead of rebuilding them.
     void trimPool(int width, int height);
+    static constexpr int kMaxPoolResolutions = 3;
+    static constexpr qint64 kOtherResolutionsBudget = 512ll * 1024 * 1024;
+
+    // For tests: pooled textures (free or in use), and the resolutions they
+    // belong to.
+    int pooledTextureCount() const { return int(texturePool.size()); }
+    QList<QSize> pooledResolutions() const;
     void releaseTexture(GLuint textureId);
     void releaseAllTextures();
 
@@ -95,10 +108,15 @@ private:
         int width = 0;
         int height = 0;
         bool inUse = false;
+        // The output resolution it was last acquired for.
+        QSize resolution;
     };
     QList<CachedTexture> texturePool;
-    int poolWidth = 0;
-    int poolHeight = 0;
+    // The output resolution of the render in progress, and when each
+    // resolution was last rendered at (a counter, bigger is more recent).
+    QSize poolResolution;
+    quint64 poolTick = 0;
+    QHash<QSize, quint64> resolutionLastUsed;
 
     QMap<QString, QOpenGLShaderProgram*> shaderCache;
 };

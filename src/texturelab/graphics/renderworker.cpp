@@ -12,7 +12,6 @@
 #include <QOpenGLBuffer>
 #include <QOpenGLContext>
 #include <QOpenGLDebugLogger>
-#include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions_3_2_Core>
 #include <QOpenGLShader>
 #include <QOpenGLTexture>
@@ -26,8 +25,6 @@
 #ifdef __linux__
 #include <dlfcn.h>
 #endif
-
-const int TEXTURE_SIZE = 1024;
 
 RENDERDOC_API_1_1_2* rdoc_api = nullptr;
 
@@ -52,8 +49,7 @@ void reportFatalGlState(const char* what, Telemetry::Fields extra)
 
 RenderWorker::RenderWorker()
     : QObject(), surface(nullptr), ctx(nullptr), gl(nullptr), vao(nullptr),
-      vbo(nullptr), vshader(nullptr), fshader(nullptr), fbo(nullptr),
-      fboId(0), running(true)
+      vbo(nullptr), vshader(nullptr), fshader(nullptr), fboId(0), running(true)
 {
     // running starts true (rather than being set in setup()) so a kill()
     // that lands before the thread reaches setup() still ends run().
@@ -61,8 +57,8 @@ RenderWorker::RenderWorker()
 
 RenderWorker::~RenderWorker()
 {
-    // Normally already done at the end of run(); this covers
-    // RENDER_IN_MAIN_THREAD builds and a thread that never started.
+    // Normally already done at the end of run(); this covers a thread that
+    // never started.
     cleanup();
 
     // The surface was created on the GUI thread and must be destroyed there,
@@ -121,8 +117,6 @@ void RenderWorker::cleanup()
         delete vbo;
         vbo = nullptr;
     }
-    delete fbo;
-    fbo = nullptr;
     delete vshader;
     vshader = nullptr;
     delete fshader;
@@ -136,19 +130,6 @@ void RenderWorker::cleanup()
     delete ctx;
     ctx = nullptr;
     gl = nullptr;
-}
-
-void RenderWorker::renderNextInQueue()
-{
-    mutex.lock();
-    if (!renderQueue.isEmpty()) {
-        const QList<RenderCommand> batch = renderQueue.dequeue();
-        mutex.unlock();
-        processBatch(batch);
-    }
-    else {
-        mutex.unlock();
-    }
 }
 
 // Must be called from main/GUI thread before run() - Windows requires surface creation on GUI thread
@@ -236,7 +217,6 @@ void RenderWorker::setup()
     gl->initializeOpenGLFunctions();
 
     // simple setup
-    gl->glViewport(0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
     gl->glDisable(GL_BLEND);
     gl->glDisable(GL_DEPTH_TEST);
     gl->glDisable(GL_CULL_FACE);
@@ -300,17 +280,8 @@ void RenderWorker::setup()
 
     vao->release();
 
-    // create fbo
-    // https://doc.qt.io/qt-6/qopenglframebufferobject.html
-    // https://www.qt.io/blog/2015/09/21/using-modern-opengl-es-features-with-qopenglframebufferobject-in-qt-5-6
-    fbo = new QOpenGLFramebufferObject(TEXTURE_SIZE, TEXTURE_SIZE);
-    if (!fbo->isValid()) {
-        reportFatalGlState("render worker scratch FBO could not be created",
-                           {{"size", (int64_t)TEXTURE_SIZE}});
-        qFatal("FBO could not be created");
-    }
-
-    // create FBO with no color attachment for depth-only rendering
+    // The one framebuffer every command renders through; each attaches its
+    // own output textures.
     fboId = 0;
     gl->glGenFramebuffers(1, &fboId);
     gl->glBindFramebuffer(GL_FRAMEBUFFER, fboId);

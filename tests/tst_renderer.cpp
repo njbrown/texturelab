@@ -212,6 +212,7 @@ private slots:
     void initTestCase();
     void rendersAFile();
     void scopedTextureParamsPutBackWhatWasThere();
+    void intermediatePoolKeepsRecentResolutions();
     void retiresProgramsUntilTheRenderCompletes();
     void publishesAFenceAfterEachRender();
     void switchingTexturesKeepsRenders();
@@ -1425,6 +1426,57 @@ void TestRenderer::textureFromSelectionRendersTheSame()
 
 // The guard borrows a texture's sampling and gives back what it had, not
 // the pool's defaults: an input can be an image with REPEAT and mips.
+// Switching between open textures of different sizes reuses each size's
+// intermediates rather than rebuilding them; only the least recently used
+// resolution is dropped once there are too many.
+void TestRenderer::intermediatePoolKeepsRecentResolutions()
+{
+    QOffscreenSurface surface;
+    surface.create();
+    QOpenGLContext context;
+    context.setShareContext(QOpenGLContext::globalShareContext());
+    QVERIFY(context.create());
+    QVERIFY(context.makeCurrent(&surface));
+    auto* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_2_Core>(&context);
+    QVERIFY(gl);
+
+    RenderResourceCache cache;
+    cache.init(gl, 0);
+    // One render: its intermediates, then all of them back to the pool.
+    auto render = [&](int size, int count) {
+        cache.trimPool(size, size);
+        QList<GLuint> ids;
+        for (int i = 0; i < count; ++i)
+            ids.append(cache.acquireTexture(size, size));
+        cache.releaseAllTextures();
+        return ids;
+    };
+
+    const QList<GLuint> at64 = render(64, 2);
+    render(48, 1);
+    QCOMPARE(cache.pooledTextureCount(), 3);
+    // Back to 64: the same textures, nothing new allocated.
+    QCOMPARE(render(64, 2), at64);
+    QCOMPARE(cache.pooledTextureCount(), 3);
+    QCOMPARE(cache.pooledResolutions().size(), 2);
+
+    // A third and a fourth resolution: 48, now the least recently used,
+    // goes; 64 stays.
+    render(40, 1);
+    QCOMPARE(cache.pooledResolutions().size(), 3);
+    render(24, 1);
+    const QList<QSize> kept = cache.pooledResolutions();
+    QCOMPARE(kept.size(), RenderResourceCache::kMaxPoolResolutions);
+    QVERIFY(kept.contains(QSize(64, 64)));
+    QVERIFY(!kept.contains(QSize(48, 48)));
+    QCOMPARE(cache.pooledTextureCount(), 4);
+    QCOMPARE(render(64, 2), at64);
+
+    cache.cleanup();
+    QCOMPARE(cache.pooledTextureCount(), 0);
+    context.doneCurrent();
+}
+
 void TestRenderer::scopedTextureParamsPutBackWhatWasThere()
 {
     QOffscreenSurface surface;
