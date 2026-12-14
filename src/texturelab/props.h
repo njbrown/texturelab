@@ -235,6 +235,9 @@ class EnumProp : public Prop {
 public:
     QList<QString> values;
     int index;
+    // The indices the UI offers, in order; empty offers every value. A
+    // graph used as a node offers only the options its variable enables.
+    QList<int> offered;
 
     EnumProp() : Prop()
     {

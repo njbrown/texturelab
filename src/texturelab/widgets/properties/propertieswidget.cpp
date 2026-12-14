@@ -13,7 +13,9 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QRegularExpression>
 #include <QTimer>
+#include <QUndoStack>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -461,6 +463,25 @@ void PropertiesWidget::setSelectedNode(const TextureNodePtr& node)
     layout->addStretch(1);
 }
 
+// The channel an output is named after ("Base Color", "metallic", "AO"...).
+static TextureChannel channelForName(const QString& label)
+{
+    QString n = label.toLower();
+    n.remove(QRegularExpression("[^a-z]"));
+    static const QList<QPair<TextureChannel, QStringList>> names = {
+        {TextureChannel::Albedo, {"albedo", "basecolor", "basecolour", "color", "colour", "diffuse"}},
+        {TextureChannel::Normal, {"normal", "normalmap"}},
+        {TextureChannel::Metalness, {"metalness", "metallic", "metal"}},
+        {TextureChannel::Roughness, {"roughness", "rough"}},
+        {TextureChannel::Height, {"height", "displacement", "heightmap"}},
+        {TextureChannel::Alpha, {"alpha", "opacity"}},
+        {TextureChannel::AO, {"ao", "ambientocclusion", "occlusion"}}};
+    for (const auto& [ch, list] : names)
+        if (list.contains(n))
+            return ch;
+    return TextureChannel::None;
+}
+
 void PropertiesWidget::addBasePropsToLayout()
 {
     auto layout = (QVBoxLayout*)this->layout();
@@ -470,6 +491,41 @@ void PropertiesWidget::addBasePropsToLayout()
                                   ? QStringList{QStringLiteral("output")}
                                   : selectedNode->outputs;
     const auto& channels = this->project->textureChannels;
+    // Several outputs (a material used as a node, say): one row per output
+    // in a section of its own, open only when one is in use, with a button
+    // that assigns them all by their names.
+    AccordionWidget* section = nullptr;
+    if (ports.size() > 1) {
+        bool assigned = false;
+        for (const auto& ref : channels)
+            assigned = assigned || ref.node == selectedNode->id;
+        section = new AccordionWidget("Texture Channels", !assigned, this);
+        QList<QPair<TextureChannel, QString>> matches;
+        for (const auto& port : ports)
+            if (const auto ch = channelForName(selectedNode->outputLabel(port));
+                ch != TextureChannel::None)
+                matches.append({ch, port});
+        if (!matches.isEmpty()) {
+            auto* byName = new QPushButton("Assign by Output Names", this);
+            byName->setToolTip("Albedo, Normal, Roughness... each output to the channel "
+                               "it's named after");
+            connect(byName, &QPushButton::clicked, this, [this, matches]() {
+                // Deferred: assigning rebuilds this panel, button included.
+                QTimer::singleShot(0, this, [this, matches, node = selectedNode]() {
+                    if (node != selectedNode)
+                        return;
+                    if (undoStack)
+                        undoStack->beginMacro("Assign Channels by Name");
+                    for (const auto& [ch, port] : matches)
+                        emit textureChannelUpdated(ch, node, port);
+                    if (undoStack)
+                        undoStack->endMacro();
+                });
+            });
+            section->addWidget(byName);
+        }
+        layout->addWidget(section);
+    }
     for (int i = 0; i < ports.size(); ++i) {
         const QString port = ports[i];
         // The props outlive their widgets (deleted later), so they're kept
@@ -482,7 +538,7 @@ void PropertiesWidget::addBasePropsToLayout()
                 portChannelProps.append(extra);
             }
             prop = portChannelProps[i];
-            prop->displayName = "Channel: " + selectedNode->outputLabel(port);
+            prop->displayName = selectedNode->outputLabel(port);
         }
         int channelVal = 0;
         for (auto it = channels.begin(); it != channels.end(); ++it) {
@@ -499,7 +555,10 @@ void PropertiesWidget::addBasePropsToLayout()
         connect(widget, &EnumPropWidget::valueChanged, [=](int value) {
             emit this->textureChannelUpdated((TextureChannel)value, this->selectedNode, port);
         });
-        layout->addWidget(widget);
+        if (section)
+            section->addWidget(widget);
+        else
+            layout->addWidget(widget);
     }
 
     randomSeedProp->setValue((int)this->selectedNode->randomSeed);

@@ -83,6 +83,7 @@ private slots:
     void wrapGivesOneTexture();
     void sceneTemplates();
     void sceneCoverIsSavedInTheFile();
+    void instanceEnumOffersOnlyEnabledOptions();
     void ensureTextureIdsMakesThemUnique();
     void uniqueTextureNames();
     void savesAndOpensSeveralTextures();
@@ -1132,6 +1133,37 @@ void TestDocument::graphInstanceTakesTheInterface()
     // Renamed: the node follows.
     doc->renameTexture(tile, "Brick");
     QCOMPARE(node->title, QString("Brick"));
+}
+
+// A graph used as a node offers only the enum options its variable enables,
+// under the variable's labels.
+void TestDocument::instanceEnumOffersOnlyEnabledOptions()
+{
+    auto host = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(host);
+    auto child = TextureProject::createEmpty();
+    child->name = "Child";
+    doc->insertTexture(1, child);
+    auto blend = addGraphNode(child, "blend", "c_blend");
+    addGraphNode(child, "output", "o_out");
+    Prop* enumProp = nullptr;
+    for (auto* p : blend->props)
+        if (p->type == PropType::Enum && static_cast<EnumProp*>(p)->values.size() >= 3)
+            enumProp = p;
+    QVERIFY(enumProp);
+    auto mode = TextureVariable::createFromProp(enumProp, "mode", "Mode");
+    mode->id = "v_mode";
+    mode->links.append(VariableLink{"c_blend", enumProp->name});
+    mode->options = {EnumOption{2, "Two"}, EnumOption{0, "Zero"}};
+    child->variables << mode;
+
+    auto node = useTexture(host, child, "inst");
+    doc->bindAllInstances();
+    auto* e = static_cast<EnumProp*>(node->props.value("v_mode"));
+    QVERIFY(e);
+    QCOMPARE(e->offered, QList<int>({2, 0}));
+    QCOMPARE(e->values[2], QString("Two"));
+
 }
 
 // Overrides, the seed offset and connections to any output survive a save
