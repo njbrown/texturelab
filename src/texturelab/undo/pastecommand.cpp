@@ -20,7 +20,7 @@ PasteCommand::PasteCommand(TextureProjectPtr project,
 {
     if (!Clipboard::pasteItems(project, viewCenter,
                                _nodes, _connections, _comments, _frames,
-                               &_variableLinks, &_textures))
+                               &_variableLinks, &_textures, &_libraries))
         return;
 
     int total = _nodes.size() + _frames.size() + _comments.size();
@@ -100,9 +100,13 @@ void PasteCommand::redo()
 
     // The textures the nodes brought along go in last: adding one rebinds
     // the instances using it, now with their connections in place.
-    if (auto* document = _project->document)
+    if (auto* document = _project->document) {
+        // Libraries first, so the shaders compile with them.
+        for (const auto& library : _libraries)
+            document->insertShaderLibrary(document->shaderLibraries.size(), library);
         for (auto& texture : _textures)
             document->insertTexture(document->textures.size(), texture, false);
+    }
 
     Telemetry::breadcrumb("graph.node", "nodes pasted",
                           {{"pasted_nodes", (int64_t)_nodes.size()},
@@ -141,9 +145,12 @@ void PasteCommand::undo()
         _project->frames.remove(frame->id);
     }
 
-    if (auto* document = _project->document)
+    if (auto* document = _project->document) {
         for (int i = _textures.size() - 1; i >= 0; --i)
             document->removeTexture(_textures[i]);
+        for (int i = _libraries.size() - 1; i >= 0; --i)
+            document->removeShaderLibrary(_libraries[i].name);
+    }
 
     Telemetry::breadcrumb("graph.node", "paste undone",
                           {{"node_count", (int64_t)_project->nodes.size()}});
