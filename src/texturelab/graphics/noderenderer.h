@@ -142,7 +142,8 @@ struct NodeRenderContext {
 
 // Temporarily re-parameterises a texture — LINEAR for bilinear taps, REPEAT
 // for wrapping, a mipmap filter for cone taps — and puts the pipeline defaults
-// back when it goes out of scope.
+// back as they were when it goes out of scope (not the pool's defaults: an
+// input may be an image or another renderer's texture with its own).
 //
 // Prefer this over hand-written glTexParameteri pairs. Input textures belong
 // to the node upstream and outlive the renderer that borrowed them, so a
@@ -161,6 +162,7 @@ public:
 private:
     QOpenGLFunctions_3_2_Core* gl;
     GLuint tex;
+    GLint saved[4] = {GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
 };
 
 // Abstract base for custom node renderers.

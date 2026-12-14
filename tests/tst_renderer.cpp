@@ -211,6 +211,7 @@ class TestRenderer : public QObject {
 private slots:
     void initTestCase();
     void rendersAFile();
+    void scopedTextureParamsPutBackWhatWasThere();
     void retiresProgramsUntilTheRenderCompletes();
     void publishesAFenceAfterEachRender();
     void switchingTexturesKeepsRenders();
@@ -1421,6 +1422,49 @@ void TestRenderer::textureFromSelectionRendersTheSame()
 }
 
 
+
+// The guard borrows a texture's sampling and gives back what it had, not
+// the pool's defaults: an input can be an image with REPEAT and mips.
+void TestRenderer::scopedTextureParamsPutBackWhatWasThere()
+{
+    QOffscreenSurface surface;
+    surface.create();
+    QOpenGLContext context;
+    context.setShareContext(QOpenGLContext::globalShareContext());
+    QVERIFY(context.create());
+    QVERIFY(context.makeCurrent(&surface));
+    auto* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_2_Core>(&context);
+    QVERIFY(gl);
+
+    GLuint tex = 0;
+    gl->glGenTextures(1, &tex);
+    gl->glBindTexture(GL_TEXTURE_2D, tex);
+    gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
+    gl->glBindTexture(GL_TEXTURE_2D, 0);
+
+    auto param = [&](GLenum name) {
+        GLint v = 0;
+        gl->glBindTexture(GL_TEXTURE_2D, tex);
+        gl->glGetTexParameteriv(GL_TEXTURE_2D, name, &v);
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        return v;
+    };
+    {
+        ScopedTextureParams guard(gl, tex, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE);
+        QCOMPARE(param(GL_TEXTURE_MIN_FILTER), GL_NEAREST);
+        QCOMPARE(param(GL_TEXTURE_WRAP_S), GL_CLAMP_TO_EDGE);
+    }
+    QCOMPARE(param(GL_TEXTURE_MIN_FILTER), GL_LINEAR_MIPMAP_LINEAR);
+    QCOMPARE(param(GL_TEXTURE_MAG_FILTER), GL_LINEAR);
+    QCOMPARE(param(GL_TEXTURE_WRAP_S), GL_REPEAT);
+    QCOMPARE(param(GL_TEXTURE_WRAP_T), GL_MIRRORED_REPEAT);
+    gl->glDeleteTextures(1, &tex);
+    context.doneCurrent();
+}
 
 int main(int argc, char** argv)
 {
