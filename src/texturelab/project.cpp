@@ -7,7 +7,7 @@
 #include "libraries/libversion.h"
 #include "props.h"
 #include "package/tlab.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "shadertexture.h"
 #include <QFile>
 #include <QFileInfo>
@@ -72,13 +72,44 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
         doc->resolveIncludesOf(shader);
         shaders.insert(t.id, shader);
     }
-    auto lookup = [&shaders](const QString& id) { return shaders.value(id); };
-
+    // Graphs after the graphs they use, so a @texture node has its ports
+    // and props before the host's variables link to them (cycles, which
+    // bindAllInstances refuses, load in file order).
+    QMap<QString, TextureProjectPtr> loaded = shaders;
+    auto lookup = [&loaded](const QString& id) { return loaded.value(id); };
+    QHash<QString, QStringList> uses;
     for (const auto& t : read.textures) {
-        if (t.isShader) {
-            doc->textures.append(shaders.value(t.id));
+        if (t.isShader)
             continue;
+        for (const auto& v : t.graph.value("nodes").toArray()) {
+            const QJsonObject n = v.toObject();
+            if (n.value("typeName").toString() == QLatin1String(TextureInstanceNode::kTypeName))
+                uses[t.id].append(n.value("ref").toObject().value("texture").toString());
         }
+    }
+    QList<int> order;
+    {
+        QSet<QString> done, visiting;
+        std::function<void(int)> visit = [&](int i) {
+            const auto& t = read.textures[i];
+            if (done.contains(t.id) || visiting.contains(t.id))
+                return;
+            visiting.insert(t.id);
+            for (const auto& id : uses.value(t.id))
+                for (int j = 0; j < read.textures.size(); ++j)
+                    if (read.textures[j].id == id && !read.textures[j].isShader)
+                        visit(j);
+            visiting.remove(t.id);
+            done.insert(t.id);
+            order.append(i);
+        };
+        for (int i = 0; i < read.textures.size(); ++i)
+            if (!read.textures[i].isShader)
+                visit(i);
+    }
+    QHash<QString, TextureProjectPtr> graphs;
+    for (int i : order) {
+        const auto& t = read.textures[i];
         QStringList skipped;
         auto texture = loadTextureFromJson(t.graph, &skipped, lookup);
         texture->textureId = t.id;
@@ -90,10 +121,16 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
                 if (!skippedTypes->contains(type))
                     skippedTypes->append(type);
         texture->document = doc.data();
-        doc->textures.append(texture);
+        loaded.insert(t.id, texture);
+        graphs.insert(t.id, texture);
     }
+    // In the file's order.
+    for (const auto& t : read.textures)
+        doc->textures.append(t.isShader ? shaders.value(t.id) : graphs.value(t.id));
     doc->entryTextureId = read.entryTextureId;
     doc->ensureTextureIds();
+    // With every texture there: cycles and nesting checked (spec §A6.3).
+    doc->bindAllInstances();
     doc->scenes = read.scenes;
     doc->activeScene = doc->sceneById(read.activeSceneId);
     doc->ensureScene();
@@ -146,18 +183,18 @@ void Project::bindShaderInstances(
     const std::function<TextureProjectPtr(const QString&)>& shaderLookup)
 {
     for (const auto& node : std::as_const(texture->nodes)) {
-        if (!node || !node->isShaderInstance())
+        if (!node || !node->isTextureInstance())
             continue;
-        auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+        auto* instance = static_cast<TextureInstanceNode*>(node.data());
         QSet<QString> connected;
         for (const auto& con : std::as_const(texture->connections))
             if (con->rightNode == node)
                 connected.insert(con->rightNodeInputName);
-        auto shader = shaderLookup ? shaderLookup(instance->refTextureId)
-                                   : TextureProjectPtr();
-        if (shader && !shader->isShader())
-            shader.reset();
-        instance->bind(shader, connected);
+        auto used = shaderLookup ? shaderLookup(instance->refTextureId)
+                                 : TextureProjectPtr();
+        // The final check (cycles, depth) is the document's, once every
+        // texture is loaded.
+        instance->bind(used, connected);
         texture->syncOutputUses(node);
     }
 }

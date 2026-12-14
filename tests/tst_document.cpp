@@ -8,8 +8,10 @@
 #include "models.h"
 #include "package/assetstore.h"
 #include "package/tlab.h"
+#include "clipboard.h"
 #include "project.h"
 #include "props.h"
+#include "textureinstancenode.h"
 #include "undo/documentcommands.h"
 
 #include <QBuffer>
@@ -107,6 +109,12 @@ private slots:
     void sceneMeshRefsArePerObject();
     void orbitingIsKeptAcrossEdits();
     void lightsShadowsAndFloorRoundTrip();
+    void graphInstanceTakesTheInterface();
+    void graphInstancesRoundTrip();
+    void graphInstanceCyclesAreRefused();
+    void graphInstanceNestingIsCapped();
+    void graphInstanceDriftHeals();
+    void pastedInstancesBringTheirTextures();
 };
 
 void TestDocument::wrapGivesOneTexture()
@@ -921,6 +929,297 @@ void TestDocument::orbitingIsKeptAcrossEdits()
     stack.undo();
     QCOMPARE(scene->cameras.size(), 1);
     QCOMPARE(scene->camera().yaw, 42.0f);
+}
+
+// --- graph textures used as nodes (spec §A6) ----------------------------
+
+namespace {
+TextureNodePtr addGraphNode(const TextureProjectPtr& t, const QString& type, const QString& id,
+                            float y = 0)
+{
+    auto node = t->library->createNode(type);
+    node->id = id;
+    node->pos = QVector2D(0, y);
+    t->addNode(node);
+    return node;
+}
+
+TextureNodePtr useTexture(const TextureProjectPtr& host, const TextureProjectPtr& used,
+                          const QString& id)
+{
+    auto* inst = new TextureInstanceNode();
+    inst->refTextureId = used->textureId;
+    inst->id = id;
+    TextureNodePtr node(inst);
+    host->addNode(node);
+    return node;
+}
+
+TextureInstanceNode* instanceOf(const TextureNodePtr& node)
+{
+    return static_cast<TextureInstanceNode*>(node.data());
+}
+
+// "Tile": outputs "albedo" (a colour node driven by the exposed "tint")
+// and "noise"; a graph input "mask"; a hidden variable "inner".
+TextureProjectPtr makeTile(const TextureDocumentPtr& doc)
+{
+    auto t = TextureProject::createEmpty();
+    t->name = "Tile";
+    doc->insertTexture(int(doc->textures.size()), t);
+    auto color = addGraphNode(t, "color", "c_color");
+    auto albedo = addGraphNode(t, "output", "o_albedo", 0);
+    albedo->setProp("name", "albedo");
+    t->addConnection(color, albedo, "image");
+    auto noise = addGraphNode(t, "gradientnoise", "c_noise");
+    auto noiseOut = addGraphNode(t, "output", "o_noise", 100);
+    noiseOut->setProp("name", "noise");
+    t->addConnection(noise, noiseOut, "image");
+    auto input = addGraphNode(t, "@graphinput", "i_mask", 200);
+    input->setProp("name", "mask");
+    t->addConnection(input, addGraphNode(t, "blend", "c_blend"), "source");
+    auto tint = TextureVariable::createFromProp(color->props.value("color"), "tint", "Tint");
+    tint->id = "v_tint";
+    tint->links.append(VariableLink{"c_color", "color"});
+    auto inner = TextureVariable::createFromProp(noise->props.values().first(), "inner", "Inner");
+    inner->id = "v_inner";
+    inner->exposed = false;
+    t->variables << tint << inner;
+    return t;
+}
+} // namespace
+
+// The node's ports and props are the texture's interface: its graph inputs,
+// output nodes (top to bottom) and exposed variables (spec §A6.1).
+void TestDocument::graphInstanceTakesTheInterface()
+{
+    auto host = TextureProject::createEmpty();
+    host->name = "Host";
+    auto doc = TextureDocument::wrap(host);
+    auto tile = makeTile(doc);
+    auto node = useTexture(host, tile, "inst");
+    auto* inst = instanceOf(node);
+    QVERIFY(inst->isBound() && inst->refersToGraph());
+    QCOMPARE(node->title, QString("Tile"));
+    QCOMPARE(node->outputs, QStringList({"o_albedo", "o_noise"}));
+    QCOMPARE(node->outputLabel("o_noise"), QString("noise"));
+    QCOMPARE(node->inputs, QStringList({"i_mask"}));
+    QCOMPARE(node->inputLabel("i_mask"), QString("mask"));
+    QCOMPARE(node->props.keys(), QStringList({"v_tint"})); // not the hidden one
+    QCOMPARE(node->props.value("v_tint")->displayName, QString("Tint"));
+    QVERIFY(inst->overrides().isEmpty());
+    QCOMPARE(tlab::graphFeatures(*host), QStringList({"textureInstances"}));
+
+    // Renamed: the node follows.
+    doc->renameTexture(tile, "Brick");
+    QCOMPARE(node->title, QString("Brick"));
+}
+
+// Overrides, the seed offset and connections to any output survive a save
+// and load, whatever order the textures are in; host variables linked to
+// the node's props keep their links.
+void TestDocument::graphInstancesRoundTrip()
+{
+    auto host = TextureProject::createEmpty();
+    host->name = "Host";
+    auto doc = TextureDocument::wrap(host);
+    auto tile = makeTile(doc); // after the host: loaded first anyway
+    auto node = useTexture(host, tile, "inst");
+    node->props.value("v_tint")->setValue(QColor(0, 0, 255));
+    node->randomSeed = 4;
+    auto out = addGraphNode(host, "output", "h_out");
+    host->addConnection(node, "o_noise", out, "image");
+    auto hostVar = TextureVariable::createFromProp(node->props.value("v_tint"), "color", "Color");
+    hostVar->links.append(VariableLink{"inst", "v_tint"});
+    host->variables << hostVar;
+
+    auto written = tlab::write(*doc, {}, "test");
+    QVERIFY2(written.ok, qPrintable(written.error));
+    auto read = tlab::readBytes(written.bytes);
+    QVERIFY2(read.ok, qPrintable(read.error));
+    auto again = Project::loadDocument(read);
+    auto host2 = again->textures[0];
+    auto node2 = host2->nodes.value("inst");
+    QVERIFY(node2 && instanceOf(node2)->isBound());
+    QCOMPARE(node2->randomSeed, 4L);
+    QCOMPARE(node2->props.value("v_tint")->getValue().value<QColor>(), QColor(0, 0, 255));
+    QCOMPARE(instanceOf(node2)->overrides(), instanceOf(node)->overrides());
+    bool connected = false;
+    for (const auto& con : host2->connections)
+        connected |= con->leftNode == node2 && con->leftNodeOutputName == "o_noise";
+    QVERIFY(connected);
+    QCOMPARE(host2->variables.size(), 1);
+    QCOMPARE(host2->variables[0]->links.size(), 1);
+    QCOMPARE(Project::saveTextureJson(host2), Project::saveTextureJson(host));
+}
+
+// A texture can't use itself, directly or through others (spec §A6.3).
+void TestDocument::graphInstanceCyclesAreRefused()
+{
+    auto a = TextureProject::createEmpty();
+    a->name = "A";
+    auto doc = TextureDocument::wrap(a);
+    auto b = makeTile(doc);
+    b->name = "B";
+    auto aUsesB = useTexture(a, b, "b1");
+    QVERIFY(instanceOf(aUsesB)->isBound());
+    QVERIFY(doc->usesTexture(a, b->textureId));
+
+    QVERIFY(!doc->instanceProblem(a, a).isEmpty());
+    QVERIFY(doc->instanceProblem(b, a).contains("cycle"));
+    auto self = useTexture(a, a, "self");
+    QVERIFY(!instanceOf(self)->isBound());
+    auto back = useTexture(b, a, "a1");
+    QVERIFY(!instanceOf(back)->isBound());
+    QVERIFY(instanceOf(back)->driftWarnings().join(' ').contains("cycle"));
+
+    // Kept for the save, and refused again on load.
+    auto read = tlab::readBytes(tlab::write(*doc, {}, "test").bytes);
+    QVERIFY(read.ok);
+    auto again = Project::loadDocument(read);
+    QVERIFY(!instanceOf(again->textureById(b->textureId)->nodes.value("a1"))->isBound());
+    QVERIFY(!instanceOf(again->textureById(a->textureId)->nodes.value("self"))->isBound());
+}
+
+// Nesting is capped at 16 levels (spec §A6.3).
+void TestDocument::graphInstanceNestingIsCapped()
+{
+    auto doc = TextureDocument::create();
+    QList<TextureProjectPtr> chain;
+    for (int i = 0; i < 18; ++i) {
+        auto t = TextureProject::createEmpty();
+        t->name = QString("T%1").arg(i);
+        doc->insertTexture(i, t);
+        if (i > 0) {
+            auto node = useTexture(t, chain.last(), "n");
+            QCOMPARE(instanceOf(node)->isBound(), i <= TextureDocument::kMaxNestingDepth);
+        }
+        chain << t;
+    }
+    QCOMPARE(doc->nestingDepth(chain[16]), 16);
+    QVERIFY(doc->instanceProblem(chain[17], chain[16]).contains("16"));
+}
+
+// Interface drift never edits the host: a removed output keeps its
+// connection as a missing port, a hidden variable keeps its override, and
+// putting things back heals both (spec §A6.1).
+void TestDocument::graphInstanceDriftHeals()
+{
+    auto host = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(host);
+    auto tile = makeTile(doc);
+    auto node = useTexture(host, tile, "inst");
+    node->props.value("v_tint")->setValue(QColor(0, 255, 0));
+    auto out = addGraphNode(host, "output", "h_out");
+    host->addConnection(node, "o_noise", out, "image");
+    QSignalSpy rebound(doc.data(), &TextureDocument::instancesRebound);
+
+    // An edit that leaves the interface alone rebinds nothing.
+    tile->nodes.value("c_noise")->markDirty();
+    doc->graphEdited(tile);
+    QCOMPARE(rebound.size(), 0);
+
+    auto noiseOut = tile->nodes.value("o_noise");
+    tile->removeNode("o_noise");
+    doc->graphEdited(tile);
+    QCOMPARE(rebound.size(), 1);
+    QCOMPARE(node->outputs, QStringList({"o_albedo"}));
+    QCOMPARE(node->missingOutputs(), QStringList({"o_noise"}));
+    QCOMPARE(host->connections.size(), 1);
+
+    tile->getVariableById("v_tint")->exposed = false;
+    doc->graphEdited(tile);
+    QVERIFY(node->props.isEmpty());
+    QVERIFY(instanceOf(node)->overrides().contains("v_tint")); // kept
+
+    // Undone.
+    tile->addNode(noiseOut);
+    tile->addConnection(tile->nodes.value("c_noise"), noiseOut, "image");
+    tile->getVariableById("v_tint")->exposed = true;
+    doc->graphEdited(tile);
+    QCOMPARE(node->outputs, QStringList({"o_albedo", "o_noise"}));
+    QVERIFY(node->missingOutputs().isEmpty());
+    QCOMPARE(node->props.value("v_tint")->getValue().value<QColor>(), QColor(0, 255, 0));
+
+    // A changed default reaches a node that doesn't override it.
+    auto second = useTexture(host, tile, "inst2");
+    auto tint = tile->getVariableById("v_tint");
+    tint->setValue(QColor(10, 20, 30));
+    doc->graphEdited(tile);
+    QCOMPARE(second->props.value("v_tint")->getValue().value<QColor>(), QColor(10, 20, 30));
+    QCOMPARE(node->props.value("v_tint")->getValue().value<QColor>(), QColor(0, 255, 0));
+}
+
+// Copying a node that uses a texture carries that texture, and the ones it
+// uses (spec §A9): pasted into a file without them, copies come along under
+// new ids; pasted where they exist, the file's own are used.
+void TestDocument::pastedInstancesBringTheirTextures()
+{
+    auto host = TextureProject::createEmpty();
+    host->name = "Host";
+    auto doc = TextureDocument::wrap(host);
+    auto tile = makeTile(doc);
+    auto nest = TextureProject::createEmpty();
+    nest->name = "Nest";
+    doc->insertTexture(int(doc->textures.size()), nest);
+    auto inner = useTexture(nest, tile, "inner_inst");
+    doc->bindInstance(nest, inner);
+    auto nestOut = addGraphNode(nest, "output", "n_out");
+    nest->addConnection(inner, "o_albedo", nestOut, "image");
+    auto node = useTexture(host, nest, "inst");
+    doc->bindInstance(host, node);
+    QVERIFY(instanceOf(node)->isBound());
+
+    Clipboard::copyItems(host, {"inst"}, {}, {});
+
+    // Another file: both textures come along, renamed apart from its own.
+    auto other = TextureProject::createEmpty();
+    other->name = "Other";
+    auto otherDoc = TextureDocument::wrap(other);
+    auto clash = TextureProject::createEmpty();
+    clash->name = "Tile";
+    otherDoc->insertTexture(1, clash);
+    QList<TextureNodePtr> nodes;
+    QList<ConnectionPtr> connections;
+    QList<CommentPtr> comments;
+    QList<FramePtr> frames;
+    QList<TextureProjectPtr> textures;
+    QVERIFY(Clipboard::pasteItems(other, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures));
+    QCOMPARE(nodes.size(), 1);
+    QCOMPARE(textures.size(), 2);
+    TextureProjectPtr nestCopy, tileCopy;
+    for (const auto& t : textures)
+        (t->name == "Nest" ? nestCopy : tileCopy) = t;
+    QVERIFY(nestCopy && tileCopy);
+    QCOMPARE(tileCopy->name, QString("Tile 2"));
+    QVERIFY(nestCopy->textureId != nest->textureId);
+    QVERIFY(tileCopy->textureId != tile->textureId);
+    auto* pasted = instanceOf(nodes.first());
+    QCOMPARE(pasted->refTextureId, nestCopy->textureId);
+    QVERIFY(pasted->outputs.contains("n_out"));
+    auto innerCopy = nestCopy->nodes.value("inner_inst");
+    QVERIFY(innerCopy && innerCopy->isTextureInstance());
+    QCOMPARE(instanceOf(innerCopy)->refTextureId, tileCopy->textureId);
+    QVERIFY(instanceOf(innerCopy)->isBound());
+    QCOMPARE(tileCopy->variables.size(), 2);
+
+    // Added the way the paste command does, they bind for real.
+    other->nodes[pasted->id] = nodes.first();
+    for (const auto& t : textures)
+        otherDoc->insertTexture(int(otherDoc->textures.size()), t);
+    QVERIFY(pasted->isBound());
+    QVERIFY(!pasted->hasDrift());
+    QVERIFY(otherDoc->usesTexture(other, tileCopy->textureId));
+
+    // The same file: nothing comes along.
+    nodes.clear();
+    textures.clear();
+    QVERIFY(Clipboard::pasteItems(host, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures));
+    QCOMPARE(nodes.size(), 1);
+    QVERIFY(textures.isEmpty());
+    QCOMPARE(instanceOf(nodes.first())->refTextureId, nest->textureId);
 }
 
 QTEST_MAIN(TestDocument)

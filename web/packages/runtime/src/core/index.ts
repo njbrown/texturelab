@@ -30,6 +30,16 @@ export {
     type TextureMaps,
 } from "./runtime.js";
 export {
+    GraphInstanceNode,
+    GraphTextures,
+    flattenInstances,
+    TEXTURE_INSTANCE_TYPE,
+    MAX_NESTING_DEPTH,
+    MAX_EXPANDED_NODES,
+    type GraphTexture,
+    type GraphInterface,
+} from "./graphinstance.js";
+export {
     parseProject,
     isPackage,
     KNOWN_FEATURES,

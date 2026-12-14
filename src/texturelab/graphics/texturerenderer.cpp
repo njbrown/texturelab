@@ -1,4 +1,5 @@
 #include "texturerenderer.h"
+#include "renderutil.h"
 #include <glformat.h>
 #include "rendersync.h"
 #include <algorithm>
@@ -29,7 +30,7 @@
 // #include <QtGui/QOpenGLFunctions_3_3_Core>
 
 #include "../props.h"
-#include "../shaderinstancenode.h"
+#include "../textureinstancenode.h"
 #include "../shadertexture.h"
 #include "../systeminfo.h"
 #include "../telemetry.h"
@@ -54,7 +55,7 @@ enum class VertexUsage : int {
 // createNodeTexture() report failure above that size and lets the rollback,
 // the dialog and the Sentry payload be exercised deterministically.
 // Dev builds only — it must not be reachable in a release binary.
-static bool shouldFailTextureAllocation(int resolution)
+bool shouldFailTextureAllocation(int resolution)
 {
 #ifdef TEXTURELAB_DEV_BUILD
     static const int threshold = []() {
@@ -187,6 +188,11 @@ TextureRenderer::~TextureRenderer()
         shaderPrograms.clear();
         delete checkerProgram;
         checkerProgram = nullptr;
+        delete copyProgram;
+        copyProgram = nullptr;
+        releaseTransients();
+        qDeleteAll(transientFree);
+        transientFree.clear();
         if (GLsync old = rendersync::publish(nullptr))
             gl->glDeleteSync(old);
 
@@ -223,41 +229,9 @@ void TextureRenderer::setTextures(const QList<TextureProjectPtr>& textures)
     this->textures = textures;
 }
 
-namespace {
-// Makes the renderer's context current for a scope and puts back whatever
-// was current before (a widget's, usually), as readNodeImage does.
-struct ContextScope {
-    QOpenGLContext* previous;
-    QSurface* previousSurface;
-    QOpenGLContext* ctx;
-    ContextScope(QOpenGLContext* c, QSurface* s) : ctx(c)
-    {
-        previous = QOpenGLContext::currentContext();
-        previousSurface = previous ? previous->surface() : nullptr;
-        if (previous != ctx)
-            ctx->makeCurrent(s);
-    }
-    ~ContextScope()
-    {
-        if (previous == ctx)
-            return;
-        ctx->doneCurrent();
-        if (previous && previousSurface)
-            previous->makeCurrent(previousSurface);
-    }
-};
-} // namespace
 
 // --- render graphs ---------------------------------------------------------------
 
-namespace {
-// The ports a node renders: its outputs, or "output" for one that (briefly,
-// while a shader's interface is edited) has none.
-QStringList portsOf(const TextureNode& node)
-{
-    return node.outputs.isEmpty() ? QStringList{QStringLiteral("output")} : node.outputs;
-}
-} // namespace
 
 RenderGraph& TextureRenderer::graphFor(const TextureProjectPtr& project)
 {
@@ -323,6 +297,11 @@ void TextureRenderer::freeRenderNode(RenderNode& rn)
     releaseProgram(rn);
     rn.program = nullptr;
     rn.renderedRevision = 0;
+    if (rn.expansion) {
+        releaseExpansion(*rn.expansion);
+        rn.expansion.reset();
+    }
+    rn.memoKey.clear();
 }
 
 void TextureRenderer::update()
@@ -383,7 +362,7 @@ void TextureRenderer::update()
         }
         // A built-in node's source changing (it doesn't, after init, for any
         // node in the libraries) gets its program from the cache again.
-        else if (!node->isShaderInstance() && rn.programSource != node->shaderSource) {
+        else if (!node->isTextureInstance() && rn.programSource != node->shaderSource) {
             ContextScope scope(ctx, surface);
             acquireProgram(rn, node, project);
         }
@@ -392,7 +371,7 @@ void TextureRenderer::update()
     // @texture nodes render with their shader's current program; picking
     // it up here compiles a changed shader once for all of them.
     for (const auto& node : project->nodes) {
-        if (!node || !node->isShaderInstance())
+        if (!node || !node->isTextureInstance())
             continue;
         auto it = graph.nodes.find(node->id);
         if (it != graph.nodes.end() && it->output())
@@ -451,7 +430,7 @@ bool TextureRenderer::prepareBackground(const TextureProjectPtr& texture)
                  (texture->textureWidth != rn.width || texture->textureHeight != rn.height ||
                   rn.ports != portsOf(*node)))
             ok = createNodeTexture(rn, node, texture);
-        else if (!node->isShaderInstance() && rn.programSource != node->shaderSource) {
+        else if (!node->isTextureInstance() && rn.programSource != node->shaderSource) {
             ContextScope scope(ctx, surface);
             acquireProgram(rn, node, texture);
         }
@@ -460,7 +439,7 @@ bool TextureRenderer::prepareBackground(const TextureProjectPtr& texture)
             backgroundFailedAt.insert(texture.data(), texture->textureWidth);
             return false;
         }
-        if (node->isShaderInstance() && rn.output())
+        if (node->isTextureInstance() && rn.output())
             rn.program = instanceProgram(node);
     }
     return true;
@@ -528,7 +507,7 @@ void TextureRenderer::drainRetired()
 void TextureRenderer::rebuildNodeShader(const TextureNodePtr& node)
 {
     RenderNode* rn = renderNodeFor(node);
-    if (!rn || node->isShaderInstance() || rn->programKey.isEmpty())
+    if (!rn || node->isTextureInstance() || rn->programKey.isEmpty())
         return;
     ContextScope scope(ctx, surface);
     const QByteArray key = rn->programKey;
@@ -782,7 +761,7 @@ bool TextureRenderer::initializeNodeGraphicsResources(RenderNode& rn,
     if (!createNodeTexture(rn, node, owner))
         return false;
 
-    if (node->isShaderInstance()) {
+    if (node->isTextureInstance()) {
         rn.program = instanceProgram(node);
         return true;
     }
@@ -885,6 +864,11 @@ QSet<QString> TextureRenderer::staleNodes(const TextureProjectPtr& project) cons
             it->renderedWidth != project->textureWidth ||
             it->renderedHeight != project->textureHeight || it->ports != portsOf(*node))
             result = true;
+        // A graph texture used here changed (spec §A6.2 "Propagation").
+        if (!result) {
+            if (auto used = usedGraph(node))
+                result = it->renderedSignature != textureSignature(used);
+        }
 
         QList<RenderInputState> inputs;
         for (const auto& con : connections.value(node.data())) {
@@ -1059,6 +1043,8 @@ QByteArray TextureRenderer::readNodePixels(const TextureNodePtr& node, const QSt
 void TextureRenderer::batchRendered(quintptr fence)
 {
     renderInFlight = false;
+    // The batch's inner instance textures are free for the next one.
+    releaseTransients();
     const QList<InFlightNode> done = inFlight;
     inFlight.clear();
 
@@ -1117,6 +1103,65 @@ void TextureRenderer::batchRendered(quintptr fence)
     }
 }
 
+RenderCommand TextureRenderer::nodeCommand(const TextureNodePtr& node,
+                                           const TextureProjectPtr& owner,
+                                           QOpenGLShaderProgram* program,
+                                           const QStringList& ports,
+                                           const QList<GLuint>& outputs,
+                                           const QList<QPair<QString, GLuint>>& inputs,
+                                           int width, int height,
+                                           std::optional<ContextScope>& scope, bool* uploaded)
+{
+    RenderCommand cmd;
+    cmd.textureWidth = width;
+    cmd.textureHeight = height;
+    cmd.fboId = 0;
+    cmd.textureId = outputs.value(0);
+    cmd.outputNames = ports;
+    cmd.outputTextureIds = outputs;
+    cmd.nodeId = node->id;
+    cmd.shaderId = program ? program->programId() : 0;
+    cmd.shaderLinked = program && program->isLinked();
+    cmd.randomSeed = owner->randomSeed + node->randomSeed;
+
+    // Custom renderer support
+    cmd.renderer = node->createRenderer();
+    if (cmd.renderer)
+        cmd.renderData = node->createRenderData();
+
+    // Uniform names: a @texture node's ports and props are ids, its
+    // shader's names are what the program declares.
+    for (const auto& port : node->inputs)
+        cmd.inputNames.append(node->inputUniformName(port));
+    for (const auto& [port, texture] : inputs) {
+        RenderNodeInput rin;
+        rin.nodeId = QString();
+        rin.inputName = node->inputUniformName(port);
+        rin.textureId = texture;
+        cmd.inputs.append(rin);
+    }
+
+    for (auto prop : node->props) {
+        RenderProp rnp;
+        rnp.propName = node->propUniformName(prop->name);
+        rnp.propType = prop->type;
+        rnp.textureId = 0;
+        if (prop->type == PropType::Image) {
+            auto* image = static_cast<ImageProp*>(prop);
+            if (!image->value.isNull()) {
+                if (!scope)
+                    scope.emplace(ctx, surface);
+                rnp.textureId = imageTexture(image, uploaded);
+            }
+        }
+        else {
+            rnp.value = prop->getValue();
+        }
+        cmd.props.append(rnp);
+    }
+    return cmd;
+}
+
 void TextureRenderer::queueNextBatch()
 {
     if (!project)
@@ -1142,30 +1187,34 @@ void TextureRenderer::queueNextBatch()
 
     for (const auto& node : batch) {
         RenderNode& rn = graph.nodes[node->id];
-        RenderCommand cmd;
-        cmd.textureWidth = rn.width;
-        cmd.textureHeight = rn.height;
-        cmd.fboId = rn.output()->handle();
-        cmd.textureId = rn.output()->texture();
-        for (const auto& port : rn.ports) {
-            cmd.outputNames.append(port);
-            cmd.outputTextureIds.append(rn.outputs.value(port)->texture());
+
+        // A graph texture used as a node: its whole expansion, in this
+        // batch (spec §A6.2).
+        if (usedGraph(node)) {
+            const int before = int(commands.size());
+            QString error;
+            const bool ok =
+                instanceCommands(rn, node, owner, commands, scope, &uploaded, &error);
+            const QString previous = instanceErrors.value(node.data());
+            if (ok)
+                instanceErrors.remove(node.data());
+            else
+                instanceErrors.insert(node.data(), error);
+            if (previous != (ok ? QString() : error))
+                emit instanceErrorChanged(node->id, ok ? QString() : error);
+            if (!ok)
+                commands.erase(commands.begin() + before, commands.end());
+            rn.renderedRevision = node->revision;
+            rn.renderedInputs = currentInputs(graph, node);
+            rn.renderedWidth = rn.width;
+            rn.renderedHeight = rn.height;
+            rn.renderedSignature = textureSignature(usedGraph(node));
+            rn.generation = ++generationCounter;
+            inFlight.append({node->id, rn.output()->texture(), node.data(), owner});
+            continue;
         }
-        cmd.nodeId = node->id;
-        cmd.shaderId = rn.program->programId();
-        cmd.shaderLinked = rn.program->isLinked();
-        cmd.randomSeed = owner->randomSeed + node->randomSeed;
 
-        // Custom renderer support
-        cmd.renderer = node->createRenderer();
-        if (cmd.renderer)
-            cmd.renderData = node->createRenderData();
-
-        // Uniform names: a @texture node's ports and props are ids, its
-        // shader's names are what the program declares.
-        for (const auto& port : node->inputs)
-            cmd.inputNames.append(node->inputUniformName(port));
-
+        QList<QPair<QString, GLuint>> inputs;
         // Inputs, by the connections into this node. Upstream nodes earlier
         // in the batch are already claimed, so their generation is the one
         // this render will see.
@@ -1179,31 +1228,14 @@ void TextureRenderer::queueNextBatch()
             if (up == graph.nodes.constEnd() || up->bound != con->leftNode.data() ||
                 !up->outputs.value(con->leftNodeOutputName))
                 continue;
-            RenderNodeInput rin;
-            rin.nodeId = con->leftNode->id;
-            rin.inputName = node->inputUniformName(con->rightNodeInputName);
-            rin.textureId = up->outputs.value(con->leftNodeOutputName)->texture();
-            cmd.inputs.append(rin);
+            inputs.append({con->rightNodeInputName,
+                           up->outputs.value(con->leftNodeOutputName)->texture()});
         }
-
-        for (auto prop : node->props) {
-            RenderProp rnp;
-            rnp.propName = node->propUniformName(prop->name);
-            rnp.propType = prop->type;
-            rnp.textureId = 0;
-            if (prop->type == PropType::Image) {
-                auto* image = static_cast<ImageProp*>(prop);
-                if (!image->value.isNull()) {
-                    if (!scope)
-                        scope.emplace(ctx, surface);
-                    rnp.textureId = imageTexture(image, &uploaded);
-                }
-            }
-            else {
-                rnp.value = prop->getValue();
-            }
-            cmd.props.append(rnp);
-        }
+        QList<GLuint> outputs;
+        for (const auto& port : rn.ports)
+            outputs.append(rn.outputs.value(port)->texture());
+        RenderCommand cmd = nodeCommand(node, owner, rn.program, rn.ports, outputs, inputs,
+                                        rn.width, rn.height, scope, &uploaded);
         commands.append(cmd);
 
         // Claimed now, so it isn't queued twice; progress doesn't count it
@@ -1387,7 +1419,7 @@ void TextureRenderer::rollBackResolution(int requested)
                     if (onLoad)
                         break;
                 }
-                else if (node->isShaderInstance()) {
+                else if (node->isTextureInstance()) {
                     rn.program = instanceProgram(node);
                 }
                 else if (!rn.program) {
@@ -1543,8 +1575,12 @@ void main() {
 
 QOpenGLShaderProgram* TextureRenderer::instanceProgram(const TextureNodePtr& node)
 {
-    auto* instance = static_cast<ShaderInstanceNode*>(node.data());
-    auto shader = instance->shaderTexture.toStrongRef();
+    // A graph texture renders through its expansion; its own program only
+    // copies (memo hits).
+    if (usedGraph(node))
+        return passThroughProgram();
+    auto* instance = static_cast<TextureInstanceNode*>(node.data());
+    auto shader = instance->boundTexture.toStrongRef();
     if (!shader || !shader->shader)
         return errorProgram();
     compileShader(shader);

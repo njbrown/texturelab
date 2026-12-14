@@ -1,8 +1,9 @@
 #include "clipboard.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "document.h"
 #include "jsonutils.h"
 #include "libraries/library.h"
+#include "project.h"
 #include "props.h"
 #include "package/assetstore.h"
 #include "package/tlab.h"
@@ -104,11 +105,53 @@ void Clipboard::copyItems(TextureProjectPtr project,
     }
     root["frames"] = frameArray;
 
-    // The images the copied nodes use travel with them, so pasting into
-    // another TextureLab (or after this one restarts) still has the bytes.
-    // Within one session the store already has them.
+    // The textures the copied nodes use, and the ones those use.
+    QJsonArray textureArray;
+    QStringList textureFeatures;
+    if (project->document) {
+        QStringList todo;
+        for (const auto& id : nodeIds)
+            if (auto node = project->nodes.value(id); node && node->isTextureInstance())
+                todo << static_cast<TextureInstanceNode*>(node.data())->refTextureId;
+        QSet<QString> done;
+        while (!todo.isEmpty()) {
+            const QString id = todo.takeFirst();
+            if (done.contains(id))
+                continue;
+            done.insert(id);
+            auto t = project->document->textureById(id);
+            if (!t)
+                continue;
+            QJsonObject entry{{"id", id}, {"name", t->name}};
+            if (t->isShader()) {
+                if (!t->shader)
+                    continue;
+                entry["kind"] = "shader";
+                entry["definition"] = t->shader->invalidDefinitionJson.isEmpty()
+                                          ? t->shader->definition.toJson()
+                                          : t->shader->invalidDefinitionJson;
+                entry["code"] = t->shader->code;
+            }
+            else {
+                entry["kind"] = "graph";
+                entry["graph"] = Project::saveTextureJson(t);
+                todo << project->document->referencedTextures(t);
+            }
+            for (const auto& f : tlab::graphFeatures(*t))
+                if (!textureFeatures.contains(f))
+                    textureFeatures << f;
+            textureArray.append(entry);
+        }
+    }
+    if (!textureArray.isEmpty())
+        root["textures"] = textureArray;
+
+    // The images the copied nodes (and textures) use travel with them, so
+    // pasting into another TextureLab (or after this one restarts) still
+    // has the bytes. Within one session the store already has them.
     QSet<QString> assetIds;
     tlab::collectAssetRefs(nodeArray, assetIds);
+    tlab::collectAssetRefs(textureArray, assetIds);
     QJsonObject assets;
     for (const auto& id : assetIds) {
         const QByteArray bytes = AssetStore::instance().bytes(id);
@@ -126,8 +169,15 @@ void Clipboard::copyItems(TextureProjectPtr project,
     for (const auto& con : project->connections)
         if (nodeIdSet.contains(con->leftNode->id) && nodeIdSet.contains(con->rightNode->id))
             copiedConnections.append(con);
-    root["requiredFeatures"] =
-        QJsonArray::fromStringList(tlab::graphFeatures(copiedNodes, copiedConnections));
+    QStringList features = tlab::graphFeatures(copiedNodes, copiedConnections);
+    for (const auto& f : textureFeatures)
+        if (!features.contains(f))
+            features << f;
+    QStringList ordered;
+    for (const auto& f : tlab::knownFeatures())
+        if (features.contains(f))
+            ordered << f;
+    root["requiredFeatures"] = QJsonArray::fromStringList(ordered);
 
     QJsonDocument doc(root);
     QApplication::clipboard()->setText(PREFIX + doc.toJson(QJsonDocument::Compact));
@@ -144,7 +194,8 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
                            QList<ConnectionPtr>& outConnections,
                            QList<CommentPtr>& outComments,
                            QList<FramePtr>& outFrames,
-                           QList<PastedVariableLink>* outLinks)
+                           QList<PastedVariableLink>* outLinks,
+                           QList<TextureProjectPtr>* outTextures)
 {
     if (!project || !project->library)
         return false;
@@ -212,6 +263,99 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         offsetY = viewCenter.y() - bboxCenterY;
     }
 
+    // Textures the nodes use that this file doesn't have: copies, under new
+    // ids, with references to them (from the nodes and from each other)
+    // following.
+    TextureDocument* document = project->document;
+    QMap<QString, QString> textureIdMap;
+    QHash<QString, TextureProjectPtr> added;
+    const QJsonArray textureArray = root["textures"].toArray();
+    for (const auto& v : textureArray) {
+        const QString id = v.toObject()["id"].toString();
+        if (!id.isEmpty() && !(document && document->textureById(id)))
+            textureIdMap.insert(id, tlab::newTextureId());
+    }
+    auto remapRef = [&](QJsonObject& nodeObj) {
+        if (nodeObj["typeName"].toString() != QLatin1String(TextureInstanceNode::kTypeName))
+            return;
+        QJsonObject ref = nodeObj["ref"].toObject();
+        const QString to = textureIdMap.value(ref["texture"].toString());
+        if (to.isEmpty())
+            return;
+        ref["texture"] = to;
+        nodeObj["ref"] = ref;
+    };
+    auto lookup = [&](const QString& id) -> TextureProjectPtr {
+        if (auto t = added.value(id))
+            return t;
+        return document ? document->textureById(id) : TextureProjectPtr();
+    };
+    if (outTextures) {
+        QStringList names;
+        auto uniqueName = [&](const QString& base) {
+            auto taken = [&](const QString& name) {
+                return names.contains(name) ||
+                       (document && document->uniqueTextureName(name) != name);
+            };
+            QString name = base;
+            for (int i = 2; taken(name); ++i)
+                name = QStringLiteral("%1 %2").arg(base).arg(i);
+            names << name;
+            return name;
+        };
+        auto finish = [&](const QJsonObject& entry, const TextureProjectPtr& t) {
+            const QString to = textureIdMap.value(entry["id"].toString());
+            t->textureId = to;
+            t->name = uniqueName(entry["name"].toString());
+            t->filePath = project->filePath;
+            added.insert(to, t);
+            outTextures->append(t);
+        };
+        // Shaders first, then graphs after the ones they use: each binds
+        // its instances as it loads.
+        QList<QPair<QJsonObject, QJsonObject>> graphs; // entry, remapped graph
+        for (const auto& v : textureArray) {
+            const QJsonObject entry = v.toObject();
+            if (!textureIdMap.contains(entry["id"].toString()))
+                continue;
+            if (entry["kind"].toString() == "shader") {
+                finish(entry, Project::createShaderTexture(entry["definition"].toObject(),
+                                                           entry["code"].toString()));
+                continue;
+            }
+            QJsonObject graph = entry["graph"].toObject();
+            QJsonArray nodes = graph["nodes"].toArray();
+            for (int i = 0; i < nodes.size(); ++i) {
+                QJsonObject n = nodes[i].toObject();
+                remapRef(n);
+                nodes[i] = n;
+            }
+            graph["nodes"] = nodes;
+            graphs.append({entry, graph});
+        }
+        const QSet<QString> copiedIds(textureIdMap.cbegin(), textureIdMap.cend());
+        auto ready = [&](const QJsonObject& graph) {
+            for (const auto& n : graph["nodes"].toArray()) {
+                const QString to = n.toObject()["ref"].toObject()["texture"].toString();
+                if (copiedIds.contains(to) && !added.contains(to))
+                    return false;
+            }
+            return true;
+        };
+        while (!graphs.isEmpty()) {
+            // A copied file has no cycles; should one turn up anyway, the
+            // first goes ahead and the document refuses the cycle later.
+            int next = 0;
+            for (int i = 0; i < graphs.size(); ++i)
+                if (ready(graphs[i].second)) {
+                    next = i;
+                    break;
+                }
+            const auto [entry, graph] = graphs.takeAt(next);
+            finish(entry, Project::loadTextureFromJson(graph, nullptr, lookup));
+        }
+    }
+
     // Build old→new node ID map
     QMap<QString, QString> nodeIdMap;
     for (auto item : root["nodes"].toArray()) {
@@ -222,6 +366,7 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
     // Nodes
     for (auto item : root["nodes"].toArray()) {
         auto obj = item.toObject();
+        remapRef(obj);
         auto node = project->library->createNode(obj["typeName"].toString());
         if (!node)
             continue;
@@ -239,10 +384,22 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
                 prop->fromJsonValue(propObj[key]);
         }
         node->readJson(obj);
-        // A shader instance takes its ports from its shader now, so the
-        // connections below land on them.
-        if (node->isShaderInstance() && project->document)
-            project->document->bindInstance(project, node);
+        if (node->isTextureInstance() && document) {
+            auto* instance = static_cast<TextureInstanceNode*>(node.data());
+            const auto used = lookup(instance->refTextureId);
+            // A graph texture that would use itself here is refused (spec
+            // §A6.3): the node isn't pasted, nor its connections.
+            if (used && !added.contains(instance->refTextureId) &&
+                !document->instanceProblem(project, used).isEmpty())
+                continue;
+            // An instance takes its ports from its texture now, so the
+            // connections below land on them. (Ones using a texture added
+            // by this paste are checked again once it's in the document.)
+            if (added.contains(instance->refTextureId))
+                instance->bind(used, {});
+            else
+                document->bindInstance(project, node);
+        }
 
         if (outLinks) {
             auto links = obj["variableLinks"].toObject();

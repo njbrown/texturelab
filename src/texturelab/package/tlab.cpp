@@ -1,5 +1,6 @@
 #include "tlab.h"
 #include "../graphinputnode.h"
+#include "../textureinstancenode.h"
 
 #include "libraries/libversion.h"
 #include "meshdata.h"
@@ -41,11 +42,16 @@ QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
                           const QList<ConnectionPtr>& connections,
                           const QList<ChannelRef>& channels)
 {
-    bool shaders = false, multiOutput = false, graphInputs = false;
+    bool shaders = false, instances = false, multiOutput = false, graphInputs = false;
     for (const auto& node : nodes) {
         if (!node)
             continue;
-        shaders |= node->isShaderInstance();
+        if (node->isTextureInstance()) {
+            // A graph texture used as a node needs only textureInstances; a
+            // shader (or a texture this build can't find) customShaders too.
+            instances = true;
+            shaders |= !static_cast<const TextureInstanceNode*>(node.data())->refersToGraph();
+        }
         graphInputs |= node->typeName == QLatin1String(GraphInputNode::kTypeName);
     }
     // Ports as a file names them: a node's only output is "output".
@@ -66,8 +72,9 @@ QStringList graphFeatures(const QList<TextureNodePtr>& nodes,
     }
     QStringList features;
     if (shaders)
-        features << QLatin1String(kCustomShadersFeature)
-                 << QLatin1String(kTextureInstancesFeature);
+        features << QLatin1String(kCustomShadersFeature);
+    if (instances)
+        features << QLatin1String(kTextureInstancesFeature);
     if (multiOutput)
         features << QLatin1String(kMultiOutputFeature);
     if (graphInputs)

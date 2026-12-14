@@ -1,5 +1,5 @@
 #include "mainwindow.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "widgets/shader/shadereditorwidget.h"
 
 #include <utility>
@@ -112,6 +112,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
             if (current && current != shown)
                 this->view2DWidget->setSelectedNode(current);
         }
+
+        // An edit to a graph texture other graphs use: their nodes follow its
+        // interface (spec §A6.1).
+        if (document)
+            document->graphEdited(this->project);
 
         // undo/redo changes prop values behind the properties panel's back
         this->propWidget->syncPropBaselines();
@@ -266,9 +271,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                 if (!!node) {
                     this->propWidget->setSelectedNode(node);
                     // A shader node: the shader panels show its shader.
-                    if (node->isShaderInstance())
-                        if (auto shader = static_cast<ShaderInstanceNode*>(node.data())
-                                              ->shaderTexture.toStrongRef())
+                    if (node->isTextureInstance())
+                        if (auto shader = static_cast<TextureInstanceNode*>(node.data())
+                                              ->boundTexture.toStrongRef();
+                            shader && shader->isShader())
                             openShader(shader, node->id, false);
                 }
                 else {
@@ -289,14 +295,56 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 
     // Shader nodes (spec §B5).
     auto editShaderOf = [this](const TextureNodePtr& node) {
-        if (!node || !node->isShaderInstance())
+        if (!node || !node->isTextureInstance())
             return;
         auto shader =
-            static_cast<ShaderInstanceNode*>(node.data())->shaderTexture.toStrongRef();
-        if (!shader)
+            static_cast<TextureInstanceNode*>(node.data())->boundTexture.toStrongRef();
+        if (!shader || !shader->isShader())
             return;
         view2DWidget->setSelectedNode(node);
         openShader(shader, node->id, true);
+    };
+
+    // Graph textures used as nodes (spec §A8): opening one goes into it,
+    // and the breadcrumb leads back.
+    connect(graphWidget, &GraphWidget::openTextureRequested, this,
+            [this](const TextureProjectPtr& texture, const QString& nodeId) {
+                openThrough(texture, nodeId);
+            });
+    connect(propWidget, &PropertiesWidget::openTextureRequested, this,
+            [this](const TextureNodePtr& node) {
+                if (!node || !node->isTextureInstance())
+                    return;
+                auto used = static_cast<TextureInstanceNode*>(node.data())
+                                ->boundTexture.toStrongRef();
+                if (used && !used->isShader())
+                    openThrough(used, node->id);
+            });
+    connect(graphWidget, &GraphWidget::breadcrumbClicked, this, [this](int index) {
+        if (index < 0 || index >= navTrail.size())
+            return;
+        const auto target = navTrail[index].texture.toStrongRef();
+        const QString through = index + 1 < navTrail.size() ? navTrail[index + 1].nodeId : QString();
+        if (!target)
+            return;
+        navTrail.resize(index + 1);
+        navigating = true;
+        setActiveTexture(target);
+        navigating = false;
+        updateBreadcrumb();
+        // Back on the node it was opened through.
+        if (!through.isEmpty())
+            graphWidget->selectNode(through);
+    });
+    connect(propWidget, &PropertiesWidget::cleanUpRequested, this,
+            [this](const TextureNodePtr& node) {
+                if (node)
+                    graphWidget->cleanUpInstance(node->id);
+            });
+    connect(graphWidget, &GraphWidget::instanceCleanedUp, this,
+            [this](const QString&) { propWidget->refreshFromModel(); });
+    propWidget->instanceErrorFor = [this](const TextureNodePtr& node) {
+        return renderer ? renderer->instanceError(node) : QString();
     };
     connect(propWidget, &PropertiesWidget::editShaderRequested, this, editShaderOf);
     connect(graphWidget, &GraphWidget::editShaderRequested, this, editShaderOf);
@@ -663,6 +711,14 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
     renderer = new TextureRenderer();
     renderer->setTextures(doc->textures);
     connect(renderer, &TextureRenderer::graphicsReset, this, &MainWindow::onGraphicsReset);
+    // A graph texture used as a node that can't render: its badge and the
+    // Properties panel say why.
+    connect(renderer, &TextureRenderer::instanceErrorChanged, this,
+            [this](const QString& nodeId, const QString&) {
+                graphWidget->syncInstanceNode(nodeId);
+                if (auto node = propWidget->selectedNodePtr(); node && node->id == nodeId)
+                    propWidget->refreshFromModel();
+            });
     this->graphWidget->setTextureRenderer(renderer);
     this->view2DWidget->setTextureRenderer(renderer);
     // undo/redo of a property change has no propertyUpdated signal to kick the
@@ -723,9 +779,10 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
         updateWindowTitle();
     });
     connect(d, &TextureDocument::textureAdded, this,
-            [this](const TextureProjectPtr& t) {
+            [this](const TextureProjectPtr& t, bool open) {
                 t->filePath = document->filePath;
-                setActiveTexture(t);
+                if (open)
+                    setActiveTexture(t);
             });
     connect(d, &TextureDocument::textureRemoved, this,
             [this](const TextureProjectPtr& t) {
@@ -763,6 +820,13 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
     // Compiled once the edit is done: a rename changes the interface and the
     // code in one undo step, and compiling between the two would report an
     // error the user never made.
+    // A graph texture's interface changed: the nodes using it follow.
+    connect(d, &TextureDocument::instancesRebound, this, [this](const QString& id) {
+        graphWidget->syncShaderNodes(id, false);
+        propWidget->refreshFromModel();
+        if (renderer)
+            renderer->update();
+    });
     connect(d, &TextureDocument::shaderChanged, this,
             [this](const TextureProjectPtr& shader, bool interfaceChanged) {
                 const bool first = pendingShaderCompiles.isEmpty();
@@ -866,9 +930,36 @@ void MainWindow::setActiveTexture(const TextureProjectPtr& texture)
     passTextureChannelsToViewer3D();
     this->view3DWidget->reRender();
     projectPanel->setActiveTexture(texture);
+    // Opened directly (not through a node): the trail starts here.
+    if (!navigating) {
+        navTrail = {NavStep{texture, QString()}};
+        updateBreadcrumb();
+    }
 
     renderer->update();
     updateWindowTitle();
+}
+
+void MainWindow::openThrough(const TextureProjectPtr& texture, const QString& nodeId)
+{
+    if (!texture || texture->isShader() || texture == project)
+        return;
+    if (navTrail.isEmpty() || navTrail.last().texture.toStrongRef() != project)
+        navTrail = {NavStep{project, QString()}};
+    navTrail.append(NavStep{texture, nodeId});
+    navigating = true;
+    setActiveTexture(texture);
+    navigating = false;
+    updateBreadcrumb();
+}
+
+void MainWindow::updateBreadcrumb()
+{
+    QStringList names;
+    for (const auto& step : std::as_const(navTrail))
+        if (auto t = step.texture.toStrongRef())
+            names << t->name;
+    graphWidget->setBreadcrumb(names);
 }
 
 void MainWindow::setupMenus()
@@ -1692,7 +1783,7 @@ void MainWindow::exportLegacyTexture()
     if (!tlab::graphFeatures(*project).isEmpty()) {
         const bool shaders = std::any_of(project->nodes.begin(), project->nodes.end(),
                                          [](const TextureNodePtr& n) {
-                                             return n && n->isShaderInstance();
+                                             return n && n->isTextureInstance();
                                          });
         QMessageBox::information(
             this, "Export as Legacy .texture",
@@ -2445,24 +2536,22 @@ void MainWindow::deleteTexture(const TextureProjectPtr& texture)
     if (!texture->isShader() && document->graphTextureCount() < 2)
         return; // a document keeps one graph
     // Undoable (Ctrl+Z in the Project panel), so no confirmation, unless
-    // nodes use the shader: they stay, marked missing, until an undo brings
-    // it back.
-    if (texture->isShader()) {
-        const auto uses = document->shaderInstances(texture->textureId);
-        if (!uses.isEmpty()) {
-            QStringList lines;
-            for (const auto& [graph, node] : uses)
-                lines << QString::fromUtf8("%1 › %2").arg(graph->name, node->title);
-            lines.removeDuplicates();
-            const auto answer = QMessageBox::question(
-                dialogParent(), "Delete Shader",
-                QString("\"%1\" is used by:\n\n%2\n\nThose nodes will show it as "
-                        "missing. Delete it anyway?")
-                    .arg(texture->name, lines.join("\n")),
-                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-            if (answer != QMessageBox::Yes)
-                return;
-        }
+    // nodes use the texture (a shader, or a graph used as a node): they
+    // stay, marked missing, until an undo brings it back.
+    const auto uses = document->textureInstances(texture->textureId);
+    if (!uses.isEmpty()) {
+        QStringList lines;
+        for (const auto& [graph, node] : uses)
+            lines << QString::fromUtf8("%1 › %2").arg(graph->name, node->title);
+        lines.removeDuplicates();
+        const auto answer = QMessageBox::question(
+            dialogParent(), texture->isShader() ? "Delete Shader" : "Delete Texture",
+            QString("\"%1\" is used by:\n\n%2\n\nThose nodes will show it as "
+                    "missing. Delete it anyway?")
+                .arg(texture->name, lines.join("\n")),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes)
+            return;
     }
     documentStack->push(new RemoveTextureCommand(document, texture));
 }
@@ -2799,7 +2888,7 @@ void MainWindow::openShader(const TextureProjectPtr& shader, QString nodeId,
     // The context: the node asked for, else the first one using the shader
     // in the texture being edited.
     if (nodeId.isEmpty() && project)
-        for (const auto& [texture, node] : document->shaderInstances(shader->textureId))
+        for (const auto& [texture, node] : document->textureInstances(shader->textureId))
             if (texture == project) {
                 nodeId = node->id;
                 break;

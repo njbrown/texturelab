@@ -63,6 +63,12 @@ jobs:
         working-directory: web
         run: node --import ./tests/ts-resolve.mjs tests/shaders.ts
 
+      # Graph textures used as nodes: binding, the expansion the evaluator
+      # draws, and the refusals (cycles, nesting depth, expansion bombs).
+      - name: Web graph instance tests
+        working-directory: web
+        run: node --import ./tests/ts-resolve.mjs tests/instances.ts
+
       # 16-bit PNGs decoded at full precision (browsers make them 8-bit).
       - name: Web 16-bit PNG decoder
         working-directory: web

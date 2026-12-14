@@ -10,6 +10,11 @@ struct PastedVariableLink {
     VariableLink link; // with the pasted node's new id
 };
 
+// Nodes using other textures (@texture) carry those textures along, and the
+// textures they use in turn (spec §A9 "Clipboard"): pasted into a file that
+// doesn't have one, a copy of it is added (outTextures, new ids; the paste
+// command adds them to the document). A file that has the texture uses its
+// own.
 class Clipboard {
 public:
     static void copyItems(TextureProjectPtr project,
@@ -23,7 +28,8 @@ public:
                            QList<ConnectionPtr>& outConnections,
                            QList<CommentPtr>& outComments,
                            QList<FramePtr>& outFrames,
-                           QList<PastedVariableLink>* outLinks = nullptr);
+                           QList<PastedVariableLink>* outLinks = nullptr,
+                           QList<TextureProjectPtr>* outTextures = nullptr);
 
     static bool hasData();
 

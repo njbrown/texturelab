@@ -6,7 +6,7 @@
 #include "graph/scene.h"
 #include "../document.h"
 #include "../graphnodes.h"
-#include "../shaderinstancenode.h"
+#include "../textureinstancenode.h"
 
 #include <QUuid>
 
@@ -40,7 +40,7 @@ void AddNodeCommand::useShader(TextureDocument* document,
     _document = document;
     _shader = shader;
     _addShaderTexture = addTexture;
-    _typeName = QLatin1String(ShaderInstanceNode::kTypeName);
+    _typeName = QLatin1String(TextureInstanceNode::kTypeName);
     setText(addTexture ? QStringLiteral("Add Custom Shader")
                        : QStringLiteral("Add %1 Node").arg(shader->name));
 }
@@ -54,8 +54,8 @@ void AddNodeCommand::redo()
     auto node = _project->library->createNode(_typeName);
     node->id  = _nodeId;
     node->pos = _pos;
-    if (_shader && node->isShaderInstance())
-        static_cast<ShaderInstanceNode*>(node.data())->refTextureId = _shader->textureId;
+    if (_shader && node->isTextureInstance())
+        static_cast<TextureInstanceNode*>(node.data())->refTextureId = _shader->textureId;
     _project->addNode(node);
     addNodeToScene(_scene, node);
     Telemetry::breadcrumb("graph.node", "node added",

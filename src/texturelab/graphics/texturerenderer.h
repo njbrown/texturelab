@@ -12,6 +12,11 @@
 #include "rendergraph.h"
 
 #include <cstdint>
+#include <optional>
+
+#include "renderworker.h"
+
+struct ContextScope;
 
 class QOffscreenSurface;
 class QOpenGLContext;
@@ -147,6 +152,80 @@ class TextureRenderer : public QObject {
     // and the driver's log in `log` when it fails. Context must be current.
     QOpenGLShaderProgram* linkProgram(const QString& fragmentSource, QString* log);
 
+    // --- graph textures used as nodes (spec §A6.2) ---
+    // A graph instance renders in one batch: a copy of the used texture,
+    // with the instance's values in its exposed variables, flattened (with
+    // every texture it uses in turn) into commands whose inner textures are
+    // transient. Only the instance's outputs persist.
+    struct FlatSource {
+        int item = -1;   // an item of the flattening, or
+        GLuint external = 0; // a texture from outside it (an input)
+        QString port;
+        bool isValid() const { return item >= 0 || external != 0; }
+    };
+    struct FlatItem {
+        TextureNodePtr node;
+        TextureProjectPtr owner;
+        InstanceExpansion* expansion = nullptr;
+        QList<QPair<QString, FlatSource>> inputs; // port, source
+        QStringList ports;
+        QMap<QString, GLuint> fixedTargets; // port -> texture it renders into
+    };
+    struct Flattening {
+        QList<FlatItem> items;
+        int limit = 0;
+        bool tooBig = false;
+        QString error;
+    };
+    // The most nodes a texture may expand into (spec §A6.3).
+    static constexpr int kMaxExpandedNodes = 5000;
+    // The used texture's signature: what its render depends on, through
+    // the textures it uses. Empty for a missing one.
+    QByteArray textureSignature(const TextureProjectPtr& texture, int depth = 0) const;
+    // The graph texture an instance node renders, or null.
+    TextureProjectPtr usedGraph(const TextureNodePtr& node) const;
+    // Brings `exp` up to date for `node` (in `owner`): re-copies the used
+    // texture when it changed, and writes the node's values into the copy.
+    bool syncExpansion(InstanceExpansion& exp, const TextureNodePtr& node,
+                       const TextureProjectPtr& owner);
+    // Flattens `exp`'s copy into `flat`, given what feeds its graph inputs.
+    // Returns where each of its output nodes' results end up.
+    QHash<QString, FlatSource> flatten(Flattening& flat, InstanceExpansion& exp,
+                                       const QHash<QString, FlatSource>& inputs, int depth);
+    void releaseExpansion(InstanceExpansion& exp);
+    // How many nodes rendering `node` takes (with nested instances).
+    int expandedCount(const TextureNodePtr& node, int depth = 0) const;
+    // The instance's memo key: identical ones (same texture, values, seed,
+    // size and inputs) share one render.
+    QByteArray memoKeyFor(const RenderGraph& graph, const TextureNodePtr& node,
+                          const TextureProjectPtr& owner) const;
+    // Rendered results by memo key: where to copy them from.
+    QHash<QByteArray, QPair<const TextureProject*, QString>> memo;
+    // Commands rendering a graph instance (or copying a memoised render of
+    // it) into `rn`'s outputs. False with `error` set when it can't render.
+    bool instanceCommands(RenderNode& rn, const TextureNodePtr& node,
+                          const TextureProjectPtr& owner, QList<RenderCommand>& out,
+                          std::optional<ContextScope>& scope, bool* uploaded,
+                          QString* error);
+    // Inner textures of the instance being queued: in use, and free for
+    // reuse. All of them are free again once its batch is back.
+    QList<QOpenGLFramebufferObject*> transientFree;
+    QList<QOpenGLFramebufferObject*> transientUsed;
+    QOpenGLFramebufferObject* acquireTransient(int width, int height);
+    void releaseTransients();
+    // Copies a texture (graph instance memo hits).
+    QOpenGLShaderProgram* copyProgram = nullptr;
+    QOpenGLShaderProgram* passThroughProgram();
+    // Why each instance couldn't render (by node), for the graph.
+    QHash<const TextureNode*, QString> instanceErrors;
+    // The command rendering `node` into `outputs` (port -> texture) with
+    // `inputs` (port -> texture) and `program`.
+    RenderCommand nodeCommand(const TextureNodePtr& node, const TextureProjectPtr& owner,
+                              QOpenGLShaderProgram* program, const QStringList& ports,
+                              const QList<GLuint>& outputs,
+                              const QList<QPair<QString, GLuint>>& inputs, int width,
+                              int height, std::optional<ContextScope>& scope, bool* uploaded);
+
     // Set when allocation failed and there was nowhere to fall back to (the
     // smallest size, or a node added at the current size with VRAM already
     // full). update() stops retrying until the resolution changes or a node is
@@ -238,6 +317,17 @@ public:
     QByteArray readNodePixels(const TextureNodePtr& node, const QString& port = QString());
     // Ids of the active texture's nodes still waiting to render.
     QStringList unfinishedNodes() const;
+    // Why a graph texture used as a node can't render ("" when it can):
+    // it expands into too many nodes (spec §A6.2), or its textures didn't
+    // fit in memory.
+    QString instanceError(const TextureNodePtr& node) const
+    {
+        return instanceErrors.value(node.data());
+    }
+    // Graph instances rendered from scratch and copied from an identical
+    // one, since the renderer started (tests).
+    int instanceRenders = 0;
+    int instanceMemoHits = 0;
 
     // Bytes of VRAM one node's texture needs at the given square resolution.
     // RGBA32F: 4 channels x 4 bytes.
@@ -296,6 +386,8 @@ private:
     void queueNextBatch();
 
 signals:
+    // A graph instance couldn't render, or can again (`message` empty).
+    void instanceErrorChanged(const QString& nodeId, const QString& message);
     // A shader texture was compiled. On failure the nodes using it keep
     // their last good program (or the error checker).
     void shaderCompiled(const QString& textureId, bool ok,

@@ -1,5 +1,5 @@
 #include "document.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "shadertexture.h"
 
 #include "package/assetstore.h"
@@ -108,18 +108,16 @@ QString TextureDocument::uniqueTextureName(const QString& base,
     }
 }
 
-void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture)
+void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture, bool open)
 {
     textures.insert(std::clamp(index, 0, int(textures.size())), texture);
     texture->document = this;
     ensureTextureIds();
-    // Undoing a shader texture's delete: its nodes find it again.
-    if (texture->isShader()) {
-        if (resolveIncludesOf(texture))
-            texture->shader->revision++;
-        syncShaderInstances(texture->textureId);
-    }
-    emit textureAdded(texture);
+    // Undoing a texture's delete: its nodes find it again.
+    if (texture->isShader() && resolveIncludesOf(texture))
+        texture->shader->revision++;
+    syncShaderInstances(texture->textureId);
+    emit textureAdded(texture, open);
     emit texturesChanged();
 }
 
@@ -131,8 +129,7 @@ void TextureDocument::removeTexture(const TextureProjectPtr& texture)
         entryTextureId = entryTexture()->textureId;
         emit entryTextureChanged();
     }
-    if (texture->isShader())
-        syncShaderInstances(texture->textureId);
+    syncShaderInstances(texture->textureId);
     emit textureRemoved(texture);
     emit texturesChanged();
 }
@@ -142,11 +139,12 @@ void TextureDocument::renameTexture(const TextureProjectPtr& texture, const QStr
     if (texture->name == name)
         return;
     texture->name = name;
-    // The nodes using a shader are titled with its name.
-    if (texture->isShader()) {
-        syncShaderInstances(texture->textureId);
+    // The nodes using a texture are titled with its name.
+    syncShaderInstances(texture->textureId);
+    if (texture->isShader())
         emit shaderChanged(texture, true);
-    }
+    else
+        emit instancesRebound(texture->textureId);
     emit textureRenamed(texture);
     emit texturesChanged();
 }
@@ -162,16 +160,38 @@ void TextureDocument::setEntryTexture(const QString& id)
 
 // --- shader textures --------------------------------------------------------
 
+namespace {
+// What the nodes using a graph are built from: its interface, name, and its
+// exposed variables' defaults, bounds and options.
+QJsonObject instanceSignature(const TextureProject& texture)
+{
+    QJsonObject sig = Project::textureInterface(texture);
+    sig.insert("name", texture.name);
+    QJsonObject vars;
+    for (const auto& var : texture.variables)
+        if (var && var->exposed && var->prop) {
+            QJsonObject v = var->prop->toJson();
+            QJsonArray options;
+            for (const auto& o : var->options)
+                options.append(QString::number(o.index) + ':' + o.label);
+            v.insert("options", options);
+            vars.insert(var->id, v);
+        }
+    sig.insert("variables", vars);
+    return sig;
+}
+} // namespace
+
 QList<QPair<TextureProjectPtr, TextureNodePtr>>
-TextureDocument::shaderInstances(const QString& shaderId) const
+TextureDocument::textureInstances(const QString& shaderId) const
 {
     QList<QPair<TextureProjectPtr, TextureNodePtr>> found;
     for (const auto& t : textures) {
         if (t->isShader())
             continue;
         for (const auto& node : std::as_const(t->nodes))
-            if (node && node->isShaderInstance() &&
-                static_cast<ShaderInstanceNode*>(node.data())->refTextureId == shaderId)
+            if (node && node->isTextureInstance() &&
+                static_cast<TextureInstanceNode*>(node.data())->refTextureId == shaderId)
                 found.append({t, node});
     }
     return found;
@@ -180,26 +200,129 @@ TextureDocument::shaderInstances(const QString& shaderId) const
 void TextureDocument::bindInstance(const TextureProjectPtr& texture,
                                    const TextureNodePtr& node)
 {
-    if (!node || !node->isShaderInstance())
+    if (!node || !node->isTextureInstance())
         return;
-    auto* instance = static_cast<ShaderInstanceNode*>(node.data());
+    auto* instance = static_cast<TextureInstanceNode*>(node.data());
     QSet<QString> connected;
     for (const auto& con : std::as_const(texture->connections))
         if (con->rightNode == node)
             connected.insert(con->rightNodeInputName);
-    auto shader = textureById(instance->refTextureId);
-    if (shader && !shader->isShader())
-        shader.reset();
-    instance->bind(shader, connected);
+    auto used = textureById(instance->refTextureId);
+    const QString problem = used ? instanceProblem(texture, used) : QString();
+    instance->bind(used, connected, problem);
     texture->syncOutputUses(node);
+    if (used && !used->isShader())
+        boundInterfaces.insert(used->textureId, instanceSignature(*used));
 }
 
-void TextureDocument::syncShaderInstances(const QString& shaderId)
+void TextureDocument::syncShaderInstances(const QString& textureId)
 {
-    for (const auto& [texture, node] : shaderInstances(shaderId)) {
+    for (const auto& [texture, node] : textureInstances(textureId)) {
         bindInstance(texture, node);
         texture->markNodeAsDirty(node);
     }
+}
+
+void TextureDocument::bindAllInstances()
+{
+    for (const auto& t : std::as_const(textures)) {
+        if (t->isShader())
+            continue;
+        for (const auto& node : std::as_const(t->nodes))
+            if (node && node->isTextureInstance())
+                bindInstance(t, node);
+    }
+}
+
+
+QStringList TextureDocument::referencedTextures(const TextureProjectPtr& texture) const
+{
+    QStringList ids;
+    if (!texture || texture->isShader())
+        return ids;
+    for (const auto& node : std::as_const(texture->nodes))
+        if (node && node->isTextureInstance()) {
+            const QString id = static_cast<TextureInstanceNode*>(node.data())->refTextureId;
+            if (!ids.contains(id))
+                ids.append(id);
+        }
+    return ids;
+}
+
+bool TextureDocument::usesTexture(const TextureProjectPtr& from, const QString& textureId) const
+{
+    QSet<QString> seen;
+    QList<TextureProjectPtr> todo{from};
+    while (!todo.isEmpty()) {
+        const auto t = todo.takeLast();
+        for (const auto& id : referencedTextures(t)) {
+            if (id == textureId)
+                return true;
+            if (seen.contains(id))
+                continue;
+            seen.insert(id);
+            if (auto next = textureById(id))
+                todo.append(next);
+        }
+    }
+    return false;
+}
+
+int TextureDocument::nestingDepth(const TextureProjectPtr& texture) const
+{
+    // Memoised per call; a cycle (which binding refuses, but a file can
+    // hold) counts as too deep.
+    QHash<QString, int> depth;
+    std::function<int(const TextureProjectPtr&, int)> visit =
+        [&](const TextureProjectPtr& t, int level) -> int {
+        if (!t || t->isShader())
+            return 0;
+        if (level > kMaxNestingDepth)
+            return kMaxNestingDepth + 1;
+        auto it = depth.constFind(t->textureId);
+        if (it != depth.constEnd())
+            return *it;
+        int d = 0;
+        for (const auto& id : referencedTextures(t)) {
+            auto child = textureById(id);
+            if (child && !child->isShader())
+                d = qMax(d, 1 + visit(child, level + 1));
+        }
+        depth.insert(t->textureId, d);
+        return d;
+    };
+    return visit(texture, 0);
+}
+
+QString TextureDocument::instanceProblem(const TextureProjectPtr& host,
+                                         const TextureProjectPtr& used) const
+{
+    if (!host || !used || used->isShader())
+        return QString();
+    if (used == host)
+        return QStringLiteral("A texture can't be used inside itself.");
+    if (usesTexture(used, host->textureId))
+        return QStringLiteral("\"%1\" uses \"%2\": using it here would make a cycle.")
+            .arg(used->name, host->name);
+    if (1 + nestingDepth(used) > kMaxNestingDepth)
+        return QStringLiteral("Textures can only be nested %1 levels deep.")
+            .arg(kMaxNestingDepth);
+    return QString();
+}
+
+void TextureDocument::graphEdited(const TextureProjectPtr& texture)
+{
+    if (!texture || texture->isShader() || !textures.contains(texture))
+        return;
+    auto it = boundInterfaces.constFind(texture->textureId);
+    if (it == boundInterfaces.constEnd())
+        return; // nothing uses it
+    const QJsonObject now = instanceSignature(*texture);
+    if (*it == now)
+        return;
+    syncShaderInstances(texture->textureId);
+    boundInterfaces.insert(texture->textureId, now);
+    emit instancesRebound(texture->textureId);
 }
 
 void TextureDocument::setShaderCode(const TextureProjectPtr& shader, const QString& code)
@@ -208,7 +331,7 @@ void TextureDocument::setShaderCode(const TextureProjectPtr& shader, const QStri
         return;
     shader->shader->code = code;
     shader->shader->revision++;
-    for (const auto& [texture, node] : shaderInstances(shader->textureId))
+    for (const auto& [texture, node] : textureInstances(shader->textureId))
         texture->markNodeAsDirty(node);
     emit shaderChanged(shader, false);
 }
@@ -336,7 +459,7 @@ void TextureDocument::resolveShaderIncludes()
         if (!resolveIncludesOf(t))
             continue;
         t->shader->revision++;
-        for (const auto& [texture, node] : shaderInstances(t->textureId))
+        for (const auto& [texture, node] : textureInstances(t->textureId))
             texture->markNodeAsDirty(node);
         emit shaderChanged(t, false);
     }

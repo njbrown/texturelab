@@ -186,12 +186,14 @@ set(CORE_SOURCES
     ./shaderconvert.cpp
     ./shaderpreview.h
     ./shaderpreview.cpp
-    ./shaderinstancenode.h
-    ./shaderinstancenode.cpp
+    ./textureinstancenode.h
+    ./textureinstancenode.cpp
     ./exportnames.h
     ./exportnames.cpp
     ./undo/documentcommands.h
     ./undo/documentcommands.cpp
+    ./undo/extracttexturecommand.h
+    ./undo/extracttexturecommand.cpp
     ./telemetry.h
     ./telemetry.cpp
     ./systeminfo.h
@@ -221,6 +223,8 @@ set(CORE_SOURCES
     ./graphics/rendergraph.h
     ./graphics/texturerenderer.h
     ./graphics/texturerenderer.cpp
+    ./graphics/texturerenderer_instances.cpp
+    ./graphics/renderutil.h
     ./graphics/noderenderer.h
     ./graphics/noderenderer.cpp
     ./graphics/renderworker.h
@@ -313,6 +317,8 @@ set(PROJECT_SOURCES
         ./undo/addconnectioncommand.cpp
         ./undo/removeconnectioncommand.h
         ./undo/removeconnectioncommand.cpp
+        ./undo/cleanupinstancecommand.h
+        ./undo/cleanupinstancecommand.cpp
         ./undo/moveitemscommand.h
         ./undo/moveitemscommand.cpp
         ./undo/propertychangecommand.h

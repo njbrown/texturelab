@@ -2,6 +2,7 @@
 
 #include "../graphnodes.h"
 #include "../clipboard.h"
+#include "../document.h"
 #include "../graphics/texturerenderer.h"
 #include "../telemetry.h"
 #include "graph/comment.h"
@@ -19,7 +20,7 @@ PasteCommand::PasteCommand(TextureProjectPtr project,
 {
     if (!Clipboard::pasteItems(project, viewCenter,
                                _nodes, _connections, _comments, _frames,
-                               &_variableLinks))
+                               &_variableLinks, &_textures))
         return;
 
     int total = _nodes.size() + _frames.size() + _comments.size();
@@ -97,6 +98,12 @@ void PasteCommand::redo()
         _project->markNodeAsDirty(_project->getNodeById(pasted.link.nodeId));
     }
 
+    // The textures the nodes brought along go in last: adding one rebinds
+    // the instances using it, now with their connections in place.
+    if (auto* document = _project->document)
+        for (auto& texture : _textures)
+            document->insertTexture(document->textures.size(), texture, false);
+
     Telemetry::breadcrumb("graph.node", "nodes pasted",
                           {{"pasted_nodes", (int64_t)_nodes.size()},
                            {"node_count", (int64_t)_project->nodes.size()}});
@@ -133,6 +140,10 @@ void PasteCommand::undo()
             _scene->removeFrame(gf);
         _project->frames.remove(frame->id);
     }
+
+    if (auto* document = _project->document)
+        for (int i = _textures.size() - 1; i >= 0; --i)
+            document->removeTexture(_textures[i]);
 
     Telemetry::breadcrumb("graph.node", "paste undone",
                           {{"node_count", (int64_t)_project->nodes.size()}});

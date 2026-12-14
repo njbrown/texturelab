@@ -81,7 +81,10 @@ public:
                               const TextureProjectPtr& except = {}) const;
 
     // Edits. Each emits the matching signal; undo commands call these.
-    void insertTexture(int index, const TextureProjectPtr& texture);
+    // `open`: the editor shows it (one added by the user); false for one
+    // added along with another edit (a paste, Create Texture from
+    // Selection), which stays on the texture being edited.
+    void insertTexture(int index, const TextureProjectPtr& texture, bool open = true);
     void removeTexture(const TextureProjectPtr& texture);
     void renameTexture(const TextureProjectPtr& texture, const QString& name);
     void setEntryTexture(const QString& id);
@@ -93,14 +96,36 @@ public:
 
     // --- shader textures (spec Part B) ---------------------------------
 
-    // Every @texture node, in any graph, that uses the shader `shaderId`.
+    // Every @texture node, in any graph, that uses the texture `textureId`.
     QList<QPair<TextureProjectPtr, TextureNodePtr>>
-    shaderInstances(const QString& shaderId) const;
-    // Builds a @texture node's ports and props from the shader it refers
-    // to (or marks it missing).
+    textureInstances(const QString& textureId) const;
+    // Builds a @texture node's ports and props from the texture it refers
+    // to, or marks it missing (no such texture, or using it would make a
+    // cycle or nest too deep: spec §A6.3).
     void bindInstance(const TextureProjectPtr& texture, const TextureNodePtr& node);
-    // Rebinds every node using `shaderId` and marks them dirty.
-    void syncShaderInstances(const QString& shaderId);
+    // Rebinds every node using `textureId` and marks them dirty.
+    void syncShaderInstances(const QString& textureId);
+    // Rebinds every @texture node of every graph (after a load).
+    void bindAllInstances();
+
+    // --- graph textures used as nodes (spec §A6) -----------------------
+
+    // How deep instances may nest (spec §A6.3).
+    static constexpr int kMaxNestingDepth = 16;
+    // Ids of the textures `texture`'s @texture nodes refer to.
+    QStringList referencedTextures(const TextureProjectPtr& texture) const;
+    // `from` uses `textureId`, directly or through other textures.
+    bool usesTexture(const TextureProjectPtr& from, const QString& textureId) const;
+    // How many levels of graph textures `texture` nests: 0 for one that
+    // uses none.
+    int nestingDepth(const TextureProjectPtr& texture) const;
+    // Why `host` can't use `used` as a node ("" when it can): it is the
+    // host, it uses the host (a cycle), or the nesting gets too deep.
+    QString instanceProblem(const TextureProjectPtr& host, const TextureProjectPtr& used) const;
+    // A graph texture was edited: when its interface (inputs, outputs,
+    // exposed variables, name) changed, the nodes using it are rebound and
+    // instancesRebound() is emitted.
+    void graphEdited(const TextureProjectPtr& texture);
     // Re-resolves `shader`'s includes; true when what it compiles changed.
     bool resolveIncludesOf(const TextureProjectPtr& shader);
 
@@ -184,7 +209,13 @@ public:
     void setSceneData(const ScenePtr& scene, const PresentationScene& data);
     void setActiveScene(const ScenePtr& scene);
 
+private:
+    // Each graph's interface as instances were last bound to it.
+    QHash<QString, QJsonObject> boundInterfaces;
+
 signals:
+    // The nodes using `textureId` were rebuilt from its interface.
+    void instancesRebound(const QString& textureId);
     // A shader texture's code or interface changed (`interfaceChanged`:
     // its nodes' ports and props were rebuilt, or it was renamed).
     void shaderChanged(const TextureProjectPtr& shader, bool interfaceChanged);
@@ -196,7 +227,7 @@ signals:
     void sceneChanged(const ScenePtr& scene);
     void activeSceneChanged();
     void texturesChanged();
-    void textureAdded(const TextureProjectPtr& texture);
+    void textureAdded(const TextureProjectPtr& texture, bool open);
     void textureRemoved(const TextureProjectPtr& texture);
     void textureRenamed(const TextureProjectPtr& texture);
     void entryTextureChanged();

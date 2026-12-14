@@ -5,7 +5,7 @@
 #include "glslhighlighter.h"
 #include "problemswidget.h"
 #include "shaderinterfacewidget.h"
-#include "shaderinstancenode.h"
+#include "textureinstancenode.h"
 #include "shadertexture.h"
 #include "undo/documentcommands.h"
 #include "widgets/themedicon.h"
