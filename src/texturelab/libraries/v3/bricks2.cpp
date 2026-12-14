@@ -112,9 +112,8 @@ void Bricks2Node::init()
             vec2 brickId = floor(pos);
 
             // wrap around x so the hash matches the brick this one
-            // continues into on the opposite edge
-            if (brickId.x > tileSize.x - 1.0)
-                brickId.x = 0.0;
+            // continues into on the opposite edge, whatever the offset
+            brickId.x = mod(brickId.x, tileSize.x);
 
             CellInfo c;
             c.localUV = fract(pos);
