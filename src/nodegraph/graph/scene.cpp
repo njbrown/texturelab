@@ -5,6 +5,7 @@
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QHash>
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
@@ -22,7 +23,7 @@ namespace nodegraph {
 // Static member definitions for Node's OpenGL resources
 QOpenGLShaderProgram* Node::shaderProgram = nullptr;
 QOpenGLBuffer* Node::vbo = nullptr;
-QOpenGLVertexArrayObject* Node::vao = nullptr;
+QOpenGLVertexArrayObject* Node::vao = nullptr; // unused: see currentVao()
 bool Node::glInitialized = false;
 
 void Node::initializeGL()
@@ -71,10 +72,8 @@ void Node::initializeGL()
                                            fragmentShaderSource);
     shaderProgram->link();
 
-    // Create VAO and VBO
-    vao = new QOpenGLVertexArrayObject();
-    vao->create();
-
+    // The VBO (and program) belong to the share group; VAOs don't, see
+    // currentVao().
     vbo = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);
     vbo->create();
     vbo->setUsagePattern(QOpenGLBuffer::DynamicDraw);
@@ -96,13 +95,32 @@ void Node::cleanupGL()
         vbo = nullptr;
     }
 
-    if (vao) {
-        vao->destroy();
-        delete vao;
-        vao = nullptr;
-    }
-
     glInitialized = false;
+}
+
+// A VAO is a per-context object: floating the Graph dock gives the view a new
+// context, where one made in the old context is invalid. The program and the
+// VBO are shared (Qt::AA_ShareOpenGLContexts) and carry over.
+static QOpenGLVertexArrayObject* currentVao()
+{
+    static QHash<QOpenGLContext*, QOpenGLVertexArrayObject*> vaos;
+    QOpenGLContext* ctx = QOpenGLContext::currentContext();
+    if (!ctx)
+        return nullptr;
+    if (auto* vao = vaos.value(ctx))
+        return vao;
+    auto* vao = new QOpenGLVertexArrayObject();
+    if (!vao->create()) {
+        delete vao;
+        return nullptr;
+    }
+    vaos.insert(ctx, vao);
+    // The VAO frees its GL object on this signal itself (connected first, in
+    // create()); the wrapper goes after.
+    QObject::connect(ctx, &QOpenGLContext::aboutToBeDestroyed, ctx, [ctx]() {
+        delete vaos.take(ctx);
+    });
+    return vao;
 }
 
 Scene::Scene() : QGraphicsScene()
@@ -607,6 +625,7 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
         // Initialize OpenGL resources if needed
         initializeGL();
 
+        QOpenGLVertexArrayObject* vao = glInitialized ? currentVao() : nullptr;
         if (glInitialized && shaderProgram && vao && vbo) {
             QOpenGLFunctions* f = QOpenGLContext::currentContext()->functions();
             // Make this context wait for the render worker's latest
