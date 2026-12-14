@@ -2317,6 +2317,11 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 
 MainWindow::~MainWindow()
 {
+    // The undo stacks are children, deleted after this body runs, and a stack
+    // with unsaved edits announces cleanChanged as it goes. By then this is
+    // no longer a MainWindow, so nothing of ours may still be listening.
+    for (auto* stack : findChildren<QUndoStack*>(Qt::FindDirectChildrenOnly))
+        disconnect(stack, nullptr, this, nullptr);
     if (this->renderer) {
         delete this->renderer;
         this->renderer = nullptr;
