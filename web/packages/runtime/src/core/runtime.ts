@@ -15,6 +15,7 @@ import { assembleFragmentShader, ProgramCache, ShaderCompileError, uniformLocati
 import type { TextureNode } from "./node.js";
 import type { ImageProp } from "./props.js";
 import { ShaderInstanceNode } from "./shader.js";
+import { flattenInstances, GraphInstanceNode } from "./graphinstance.js";
 
 /** Key of a node output in the evaluation's output map. */
 function outputKey(ref: ChannelRef): string {
@@ -87,7 +88,9 @@ export type WarningKind =
     | "missing-channel"
     | "image-decode"
     | "missing-shader"
-    | "blocked-shader";
+    | "blocked-shader"
+    /** A graph texture used as a node that can't expand (missing, a cycle, too big). */
+    | "texture-instance";
 
 export interface EvaluationWarning {
     kind: WarningKind;
@@ -265,8 +268,10 @@ export class TextureRuntime {
         return this.ctx.format;
     }
 
-    async evaluate(doc: TextureDocument, options: EvaluateOptions = {}): Promise<EvaluationResult> {
+    async evaluate(source: TextureDocument, options: EvaluateOptions = {}): Promise<EvaluationResult> {
         const start = performance.now();
+        // Graph textures used as nodes are drawn expanded in place.
+        const doc = flattenInstances(source, source.graphs);
         const gl = this.gl;
         const warnings: EvaluationWarning[] = [];
         this.drawing = {};
@@ -729,6 +734,7 @@ void main() { fragColor = texture(src, v_texCoord); }
 }
 
 function shaderWarningKind(node: TextureNode): WarningKind {
+    if (node instanceof GraphInstanceNode) return "texture-instance";
     if (!(node instanceof ShaderInstanceNode)) return "unsupported-node";
     if (!node.shader) return "missing-shader";
     return node.blocked ? "blocked-shader" : "shader-error";

@@ -10,6 +10,7 @@ import { createLibraryV2, createLibraryV3 } from "./libraries/registry.js";
 import type { TextureNode } from "./node.js";
 import { GRAPH_INPUT_TYPE, GraphInputNode } from "./graphinput.js";
 import { SHADER_INSTANCE_TYPE, ShaderInstanceNode, type ShaderTexture } from "./shader.js";
+import { GraphInstanceNode, type GraphTextures } from "./graphinstance.js";
 import {
     applyVariable,
     clampValue,
@@ -63,6 +64,8 @@ export interface TextureDocument {
     presets: VariablePreset[];
     /** Id of the preset the file was saved with selected, if any. */
     activePreset: string | null;
+    /** The package's graph textures, for the `@texture` nodes using them. */
+    graphs?: GraphTextures;
 }
 
 export interface ParseOptions {
@@ -73,6 +76,10 @@ export interface ParseOptions {
      * fills this in from the package.
      */
     shaders?: ReadonlyMap<string, ShaderTexture>;
+    /** Graph textures `@texture` nodes can use (phase 4w). parseProject fills this in. */
+    graphs?: GraphTextures;
+    /** @internal The graph textures being parsed, outermost first: a nested use of one is a cycle. */
+    graphStack?: string[];
 }
 
 // v2 typeNames that were removed or renamed in v3 (oldTypeName != newTypeName
@@ -143,6 +150,18 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
     for (const item of json.nodes) {
         if (!isObject(item)) continue;
         const typeName = typeof item.typeName === "string" ? item.typeName : "";
+        const ref = isObject(item.ref) && typeof item.ref.texture === "string" ? item.ref.texture : "";
+        if (typeName === SHADER_INSTANCE_TYPE && options.graphs?.get(ref)) {
+            // A graph texture used as a node (spec §A6).
+            const node = new GraphInstanceNode();
+            node.id = typeof item.id === "string" ? item.id : "";
+            node.exportName = typeof item.exportName === "string" ? item.exportName : "";
+            node.refTextureId = ref;
+            node.randomSeed = getLong(item.seedOffset);
+            node.bind(options.graphs, isObject(item.overrides) ? item.overrides : {}, options);
+            nodes.set(node.id, node);
+            continue;
+        }
         if (typeName === SHADER_INSTANCE_TYPE) {
             // Ports and props come from the shader texture (spec §B3.2).
             const node = new ShaderInstanceNode();
@@ -264,6 +283,7 @@ export function parseTexture(input: string | object, options: ParseOptions = {})
         variables,
         presets,
         activePreset: presets.some((p) => p.id === activeId) ? activeId : null,
+        ...(options.graphs ? { graphs: options.graphs } : {}),
     };
 }
 

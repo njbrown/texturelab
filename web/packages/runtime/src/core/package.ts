@@ -11,7 +11,8 @@ import { unzip, type UnzipFileInfo } from "fflate";
 
 import { parseTexture, TextureParseError, type ParseOptions, type TextureDocument } from "./document.js";
 import { isObject } from "./json.js";
-import { isValidLibraryName, loadShaderTexture, SHADER_INSTANCE_TYPE, type ShaderLibrary, type ShaderTexture } from "./shader.js";
+import { isValidLibraryName, loadShaderTexture, SHADER_INSTANCE_TYPE, ShaderInstanceNode, type ShaderLibrary, type ShaderTexture } from "./shader.js";
+import { GraphInstanceNode, GraphTextures, interfaceFromGraph, parseInterface, type GraphTexture } from "./graphinstance.js";
 
 export const PACKAGE_MIME_TYPE = "application/vnd.texturelab.project+zip";
 export const PACKAGE_FORMAT = "texturelab.project";
@@ -19,8 +20,7 @@ export const PACKAGE_FORMAT_VERSION = 1;
 
 /**
  * Format features this runtime can read (spec §A4.1). textureInstances is
- * the `@texture` node; it can only refer to shader textures until graph
- * instancing (A-4w).
+ * the `@texture` node, using a shader texture or a graph texture.
  */
 export const KNOWN_FEATURES: readonly string[] = ["customShaders", "textureInstances", "multiOutput", "graphInputs", "shaderLibraries", "assetModels", "hdrAssets"];
 
@@ -59,7 +59,7 @@ export interface TextureProject {
     document: TextureDocument;
     textureId: string;
     name: string;
-    /** Ids of the other graph textures in the file (multi-texture is phase 4w). */
+    /** Ids of the other graph textures in the file (used through `@texture` nodes). */
     otherTextures: string[];
     /** The file's shader textures, by id. */
     shaders: Map<string, ShaderTexture>;
@@ -354,7 +354,24 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
             shaders.set(id, loadShaderTexture(id, name, definition, decoder.decode(files[String(t.code)]), libraries));
         }
 
-        const document = parseTexture(json, { ...options, shaders });
+        // Graph textures, for the `@texture` nodes using them (phase 4w):
+        // in the same shape as the entry.
+        const graphEntries = new Map<string, GraphTexture>();
+        for (const t of textures) {
+            if (t.kind === "shader") continue;
+            const id = String(t.id);
+            const raw = id === entryId ? graph : parseJsonEntry(files[String(t.path)], `texture ${String(t.path)}`);
+            const g = mapAssetRefs(raw, urls) as Record<string, unknown>;
+            graphEntries.set(id, {
+                id,
+                name: typeof t.name === "string" ? t.name : id,
+                json: g,
+                iface: isObject(g.interface) ? parseInterface(g.interface) : interfaceFromGraph(g),
+            });
+        }
+        const graphs = new GraphTextures(graphEntries, (g, o) => parseTexture(g, o));
+
+        const document = parseTexture(json, { ...options, shaders, graphs, graphStack: [entryId] });
         const thumb = files["thumbnail.png"];
         if (thumb && sniffImageMime(thumb) === "image/png")
             thumbnailUrl = URL.createObjectURL(new Blob([thumb as Uint8Array<ArrayBuffer>], { type: "image/png" }));
@@ -364,7 +381,7 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
             name: typeof entry.name === "string" ? entry.name : typeof graph.name === "string" ? graph.name : "",
             otherTextures: textures.filter((t) => t.kind !== "shader").map((t) => String(t.id)).filter((id) => id !== entryId),
             shaders,
-            usesCustomShaders: [...document.nodes.values()].some((n) => n.typeName === SHADER_INSTANCE_TYPE),
+            usesCustomShaders: usesShaders(document, shaders, graphEntries),
             thumbnailUrl,
             assets,
             manifest,
@@ -374,4 +391,24 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
         dispose();
         throw e;
     }
+}
+
+/** The texture, or a graph texture it uses (at any depth), runs custom shader code. */
+function usesShaders(doc: TextureDocument, shaders: ReadonlyMap<string, ShaderTexture>, graphs: ReadonlyMap<string, GraphTexture>): boolean {
+    const seen = new Set<string>();
+    const refs = (json: Record<string, unknown>) =>
+        (Array.isArray(json.nodes) ? json.nodes : [])
+            .filter(isObject)
+            .filter((n) => n.typeName === SHADER_INSTANCE_TYPE && isObject(n.ref) && typeof n.ref.texture === "string")
+            .map((n) => String((n.ref as Record<string, unknown>).texture));
+    const visit = (ids: string[]): boolean =>
+        ids.some((id) => {
+            if (shaders.has(id)) return true;
+            const g = graphs.get(id);
+            if (!g || seen.has(id)) return false;
+            seen.add(id);
+            return visit(refs(g.json));
+        });
+    return [...doc.nodes.values()].some((n) => n instanceof ShaderInstanceNode) ||
+        visit([...doc.nodes.values()].filter((n) => n instanceof GraphInstanceNode).map((n) => (n as GraphInstanceNode).refTextureId));
 }

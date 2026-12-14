@@ -129,7 +129,23 @@ export function clampValue(variable: TextureVariable, value: VariableValue): Var
 }
 
 /** Write a variable's value into one prop. */
-function writeTo(variable: TextureVariable, prop: AnyProp): void {
+/** A linked prop's value, as the variable holds it (the inverse of writeTo). */
+export function readFrom(variable: TextureVariable, prop: AnyProp): VariableValue {
+    switch (prop.type) {
+        case "enum":
+            return prop.index;
+        case "color":
+            return { ...prop.value };
+        case "gradient":
+        case "curve":
+            return prop.value.clone();
+        default:
+            return prop.value;
+    }
+}
+
+/** Write the variable's value into a prop that accepts it. */
+export function writeTo(variable: TextureVariable, prop: AnyProp): void {
     if (!accepts(variable, prop)) return;
     switch (prop.type) {
         case "float":
