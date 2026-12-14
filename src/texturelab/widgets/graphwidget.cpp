@@ -133,15 +133,12 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
     connect(graph, &nodegraph::NodeGraph::nodeSelectionChanged,
             [=](nodegraph::NodePtr node) {
                 if (!!node) {
-                    qDebug() << "NODE SELECTED";
-
                     if (!!project) {
                         auto texNode = project->getNodeById(node->id());
                         emit nodeSelectionChanged(texNode);
                     }
                 }
                 else {
-                    qDebug() << "NODE DESELECTED";
                     emit nodeSelectionChanged(TextureNodePtr(nullptr));
                 }
             });
@@ -149,7 +146,6 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
     connect(graph, &nodegraph::NodeGraph::nodeDoubleClicked,
             [=](nodegraph::NodePtr node) {
                 if (!!node) {
-                    // qDebug() << "NODE DOUBLE CLICKED";
 
                     if (!!project) {
                         auto texNode = project->getNodeById(node->id());
@@ -162,7 +158,6 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
                     }
                 }
                 else {
-                    // qDebug() << "NODE DESELECTED";
                     emit nodeDoubleClicked(TextureNodePtr(nullptr));
                 }
             });

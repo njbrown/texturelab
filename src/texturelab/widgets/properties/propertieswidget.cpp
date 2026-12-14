@@ -379,8 +379,6 @@ QWidget* PropertiesWidget::createPropEditor(Prop* prop,
 
 void PropertiesWidget::setSelectedNode(const TextureNodePtr& node)
 {
-    qDebug() << "Displaying properties for node: " << node->title;
-
     // clear current properties first, then assign (clearSelection resets selectedNode)
     this->clearSelection();
     this->selectedNode = node;

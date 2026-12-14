@@ -389,7 +389,6 @@ bool NodeGraph::eventFilter(QObject* o, QEvent* e)
 // todo: probably best to handle this in the views mousePressEvent
 bool NodeGraph::sceneMousePressEvent(QGraphicsSceneMouseEvent* event)
 {
-    // qDebug() << "Mouse Press!";
     if (event->button() == Qt::LeftButton)
         mbStates.left = true;
     if (event->button() == Qt::MiddleButton)
@@ -457,9 +456,6 @@ bool NodeGraph::sceneMousePressEvent(QGraphicsSceneMouseEvent* event)
                 // event->ignore();
                 setDragMode(QGraphicsView::NoDrag);
                 return true;
-            }
-            else {
-                qDebug() << "trying to hit an Invalid socket";
             }
 
             this->setDragMode(QGraphicsView::NoDrag);
@@ -542,12 +538,10 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 
             if (leftPort == rightPort) {
                 isConValid = false;
-                qDebug() << "invalid port";
             }
 
             if (leftPort->portType == rightPort->portType) {
                 isConValid = false;
-                qDebug() << "ports are the same";
             }
 
             // it's okay to check this since the two prior checks
@@ -555,14 +549,12 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
             // todo: override connection
             if (rightPort->connections.count() != 0) {
                 isConValid = false;
-                qDebug() << "right port has existing connections";
             }
 
             // A back-edge or self-loop never renders: the nodes on the cycle
             // wait on each other forever and progress never reaches Ready.
             if (isConValid && feedsInto(rightPort->node, leftPort->node)) {
                 isConValid = false;
-                qDebug() << "connection would create a cycle";
             }
 
             if (isConValid) {
