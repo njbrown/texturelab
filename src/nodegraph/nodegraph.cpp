@@ -480,8 +480,9 @@ bool NodeGraph::sceneMouseMoveEvent(QGraphicsSceneMouseEvent* event)
         activeCon->updatePathFromPositions();
 
         // show socket names on nodes within proximity
-        for (auto node : _nodesWithSocketNamesShown)
-            node->setShowSocketNames(false);
+        for (const auto& node : std::as_const(_nodesWithSocketNamesShown))
+            if (node)
+                node->setShowSocketNames(false);
         _nodesWithSocketNamesShown.clear();
 
         for (auto& nodePtr : _scene->nodes) {
@@ -573,8 +574,9 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         }
 
         // clear proximity socket labels
-        for (auto node : _nodesWithSocketNamesShown)
-            node->setShowSocketNames(false);
+        for (const auto& node : std::as_const(_nodesWithSocketNamesShown))
+            if (node)
+                node->setShowSocketNames(false);
         _nodesWithSocketNamesShown.clear();
 
         // remove from scene
