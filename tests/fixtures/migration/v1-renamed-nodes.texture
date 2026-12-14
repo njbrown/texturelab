@@ -1,0 +1,17 @@
+{
+    "libraryVersion": "v1",
+    "nodes": [
+        {"id": "n-fill", "typeName": "floodfill", "x": 0, "y": 0, "properties": {}},
+        {"id": "n-color", "typeName": "floodfilltocolor", "x": 200, "y": 0, "properties": {"source": 1}},
+        {"id": "n-bevel", "typeName": "bevel", "x": 400, "y": 0, "properties": {"distance": 0.25}},
+        {"id": "n-perlin", "typeName": "perlin3d", "x": 0, "y": 200, "properties": {"scale": 4}},
+        {"id": "n-blend", "typeName": "blend", "x": 200, "y": 200, "properties": {"type": 7, "opacity": 0.5}},
+        {"id": "n-cell", "typeName": "cell", "x": 400, "y": 200, "properties": {}},
+        {"id": "n-cell2", "typeName": "cell", "x": 600, "y": 200, "properties": {}},
+        {"id": "n-out", "typeName": "output", "x": 800, "y": 0, "properties": {}}
+    ],
+    "connections": [
+        {"id": "c1", "leftNodeId": "n-fill", "leftNodeOutput": "image", "rightNodeId": "n-color", "rightNodeInput": "image"},
+        {"id": "c2", "leftNodeId": "n-color", "leftNodeOutput": "image", "rightNodeId": "n-out", "rightNodeInput": "image"}
+    ]
+}

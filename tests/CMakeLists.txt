@@ -158,3 +158,10 @@ target_include_directories(tst_layoutmanager PRIVATE
     ${CMAKE_SOURCE_DIR}/src/ads/src)
 target_link_libraries(tst_layoutmanager PRIVATE
     qtadvanceddocking-qt6 Qt${QT_VERSION_MAJOR}::Widgets)
+
+# Old graphs open through the library version migrator before any node is
+# built: which type names move, which settings keep the old look.
+texturelab_add_test(tst_libraryversionmigrator)
+target_link_libraries(tst_libraryversionmigrator PRIVATE texturelab_core)
+target_compile_definitions(tst_libraryversionmigrator PRIVATE
+    TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

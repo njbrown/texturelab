@@ -1,0 +1,10 @@
+{
+    "libraryVersion": "v2",
+    "nodes": [
+        {"id": "n-bevel", "typeName": "bevel", "x": 0, "y": 0, "properties": {"distance": 0.1}},
+        {"id": "n-blend", "typeName": "blend", "x": 200, "y": 0, "properties": {"type": 0}},
+        {"id": "n-linecell", "typeName": "linecell", "x": 400, "y": 0, "properties": {}},
+        {"id": "n-mystery", "typeName": "notarealnode", "x": 600, "y": 0, "properties": {"keep": "me"}}
+    ],
+    "connections": []
+}
