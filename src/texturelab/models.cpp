@@ -284,7 +284,7 @@ TextureProjectPtr TextureProject::createEmpty(Library* library)
     if (library != nullptr)
         project->library = library;
     else
-        project->library = libraryForVersion(LibVersion::V3);
+        project->library = libraryForVersion(currentLibVersion());
 
     return TextureProjectPtr(project);
 }

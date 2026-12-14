@@ -158,6 +158,7 @@ private slots:
     void multiOutputShadersSaveAndRequireTheFeature();
     void includesResolveInDependencyOrder();
     void pastedShadersBringTheirLibraries();
+    void olderTexturesDontTakeTextureNodes();
     void includeProblemsAndLibraryLines();
     void librariesRoundTripAndRequireTheFeature();
     void libraryEditsUndo();
@@ -1099,6 +1100,45 @@ void TestShaderTexture::libraryEditsUndo()
 
 // A shader pasted into another file brings the libraries it includes, and
 // the ones those include, unless that file has a library of the name.
+// Texture nodes are library v4: a v3 texture keeps the nodes it had.
+void TestShaderTexture::olderTexturesDontTakeTextureNodes()
+{
+    auto graph = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(graph);
+    auto shader = Project::createShaderTexture(shadersource::filterTemplateDefinition().toJson(),
+                                               shadersource::filterTemplateCode());
+    doc->insertTexture(1, shader);
+    auto* inst = new TextureInstanceNode();
+    inst->refTextureId = shader->textureId;
+    inst->id = "inst";
+    graph->addNode(TextureNodePtr(inst));
+    auto plain = graph->library->createNode("checkerboard");
+    QVERIFY(plain);
+    plain->id = "plain";
+    graph->addNode(plain);
+    doc->bindAllInstances();
+    Clipboard::copyItems(graph, {"inst", "plain"}, {}, {});
+
+    auto old = TextureProject::createEmpty(libraryForVersion(LibVersion::V3));
+    old->libraryVersion = "v3";
+    auto oldDoc = TextureDocument::wrap(old);
+    QList<TextureNodePtr> nodes;
+    QList<ConnectionPtr> connections;
+    QList<CommentPtr> comments;
+    QList<FramePtr> frames;
+    QList<TextureProjectPtr> textures;
+    QList<ShaderLibrary> libraries;
+    QVERIFY(Clipboard::pasteItems(old, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures, &libraries));
+    QCOMPARE(nodes.size(), 1);
+    QCOMPARE(nodes[0]->typeName, QStringLiteral("checkerboard"));
+    QVERIFY(textures.isEmpty());
+
+    // Loading stays tolerant: a v3 graph that has one (saved by a 0.5
+    // development build) keeps it, and is offered the upgrade.
+    QVERIFY(old->library->createNode(TextureInstanceNode::kTypeName));
+}
+
 void TestShaderTexture::pastedShadersBringTheirLibraries()
 {
     auto graph = TextureProject::createEmpty();

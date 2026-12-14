@@ -1,4 +1,5 @@
 #include "clipboard.h"
+#include "graphinputnode.h"
 #include "textureinstancenode.h"
 #include "document.h"
 #include "jsonutils.h"
@@ -298,6 +299,12 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
     // ids, with references to them (from the nodes and from each other)
     // following.
     TextureDocument* document = project->document;
+    // Textures only come along for the texture nodes using them, which an
+    // older library's texture doesn't take (library v4).
+    if (!project->library || !project->library->textureNodes) {
+        outTextures = nullptr;
+        outLibraries = nullptr;
+    }
     QMap<QString, QString> textureIdMap;
     QHash<QString, TextureProjectPtr> added;
     const QJsonArray textureArray = root["textures"].toArray();
@@ -416,6 +423,12 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         remapRef(obj);
         auto node = project->library->createNode(obj["typeName"].toString());
         if (!node)
+            continue;
+        // Texture nodes and Graph Input are library v4: an older texture
+        // keeps its own nodes, so they aren't pasted into it.
+        if ((node->isTextureInstance() ||
+             node->typeName == QLatin1String(GraphInputNode::kTypeName)) &&
+            !project->library->textureNodes)
             continue;
 
         node->id = nodeIdMap[obj["id"].toString()];

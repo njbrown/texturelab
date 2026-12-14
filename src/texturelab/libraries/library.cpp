@@ -303,3 +303,13 @@ Library* createLibraryV3()
 
     return lib;
 }
+
+Library* createLibraryV4()
+{
+    // 0.5.0. Every v3 node, unchanged, plus texture nodes and Graph Input
+    // (see Library::textureNodes). New and reworked nodes go here, so v3
+    // graphs keep rendering exactly as they did.
+    auto lib = createLibraryV3();
+    lib->textureNodes = true;
+    return lib;
+}

@@ -171,7 +171,9 @@ void TestDocument::sharedLibraryPerVersion()
 {
     QCOMPARE(libraryForVersion(LibVersion::V1), libraryForVersion(LibVersion::V2));
     QVERIFY(libraryForVersion(LibVersion::V2) != libraryForVersion(LibVersion::V3));
-    QCOMPARE(TextureProject::createEmpty()->library, libraryForVersion(LibVersion::V3));
+    QVERIFY(libraryForVersion(LibVersion::V3) != libraryForVersion(LibVersion::V4));
+    QCOMPARE(TextureProject::createEmpty()->library, libraryForVersion(LibVersion::V4));
+    QCOMPARE(TextureProject::createEmpty()->libraryVersion, QStringLiteral("v4"));
     auto a = Project::loadTextureFromJson(QJsonObject{{"libraryVersion", "v3"}});
     auto b = Project::loadTextureFromJson(QJsonObject{{"libraryVersion", "v3"}});
     QVERIFY(a && b);

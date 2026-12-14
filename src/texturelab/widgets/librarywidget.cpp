@@ -121,8 +121,11 @@ void LibraryWidget::setLibrary(Library* lib)
 
     addSpecialItem("Frame", ":nodes/frame.png", PopupItemType::Frame);
     addSpecialItem("Comment", ":nodes/comment.png", PopupItemType::Comment);
-    // A texture's input port: a node of the graph, but in every library.
-    {
+    if (!lib)
+        return;
+
+    // A texture's input port, for when it's used as a node: library v4 on.
+    if (lib->textureNodes) {
         QListWidgetItem* item = new QListWidgetItem;
         item->setData(Qt::DisplayRole, "Graph Input");
         item->setData((int)Roles::ItemType, "LibraryItem");
@@ -136,8 +139,6 @@ void LibraryWidget::setLibrary(Library* lib)
         this->listWidget->addItem(item);
     }
 
-    if (!lib)
-        return;
 
     for (auto& libraryItem : lib->items) {
         QListWidgetItem* item = new QListWidgetItem;
