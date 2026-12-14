@@ -102,7 +102,7 @@ void PasteCommand::redo()
     // the instances using it, now with their connections in place.
     if (auto* document = _project->document)
         for (auto& texture : _textures)
-            document->insertTexture(document->textures.size(), texture);
+            document->insertTexture(document->textures.size(), texture, false);
 
     Telemetry::breadcrumb("graph.node", "nodes pasted",
                           {{"pasted_nodes", (int64_t)_nodes.size()},

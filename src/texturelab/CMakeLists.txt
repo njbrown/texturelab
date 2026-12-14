@@ -192,6 +192,8 @@ set(CORE_SOURCES
     ./exportnames.cpp
     ./undo/documentcommands.h
     ./undo/documentcommands.cpp
+    ./undo/extracttexturecommand.h
+    ./undo/extracttexturecommand.cpp
     ./telemetry.h
     ./telemetry.cpp
     ./systeminfo.h

@@ -108,7 +108,7 @@ QString TextureDocument::uniqueTextureName(const QString& base,
     }
 }
 
-void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture)
+void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture, bool open)
 {
     textures.insert(std::clamp(index, 0, int(textures.size())), texture);
     texture->document = this;
@@ -117,7 +117,7 @@ void TextureDocument::insertTexture(int index, const TextureProjectPtr& texture)
     if (texture->isShader() && resolveIncludesOf(texture))
         texture->shader->revision++;
     syncShaderInstances(texture->textureId);
-    emit textureAdded(texture);
+    emit textureAdded(texture, open);
     emit texturesChanged();
 }
 

@@ -15,6 +15,7 @@
 #include "../shadertexture.h"
 #include "../shaderconvert.h"
 #include "../undo/convertshadercommand.h"
+#include "../undo/extracttexturecommand.h"
 #include <QAction>
 #include <QActionGroup>
 #include <QCursor>
@@ -1087,6 +1088,69 @@ static QAction* withKeys(QAction* action, const QKeySequence& keys)
     return action;
 }
 
+void GraphWidget::addExtractAction(QMenu& menu)
+{
+    auto* extract = menu.addAction("Create Texture from Selection", this,
+                                   &GraphWidget::createTextureFromSelection);
+    const bool can = project && project->document && undoStack &&
+                     !ExtractTextureCommand::extractable(project, selectedNodeIds()).isEmpty();
+    extract->setEnabled(can);
+    extract->setToolTip("Move the selected nodes into a new texture and use it here as "
+                        "one node. Outputs and graph inputs stay.");
+}
+
+QStringList GraphWidget::selectedNodeIds() const
+{
+    QStringList ids;
+    if (!scene)
+        return ids;
+    for (auto* item : scene->selectedItems())
+        if (item->type() == (int)nodegraph::SceneItemType::Node)
+            if (auto* node = qgraphicsitem_cast<nodegraph::Node*>(item))
+                ids << node->id();
+    return ids;
+}
+
+void GraphWidget::createTextureFromSelection()
+{
+    if (!project || !project->document || !undoStack || !scene)
+        return;
+    syncPositionsToModel();
+    const QStringList ids = selectedNodeIds();
+    if (ExtractTextureCommand::extractable(project, ids).isEmpty())
+        return;
+
+    ExtractTextureCommand::SceneHooks hooks;
+    // This texture's scene, whichever is showing when undo runs.
+    auto hostScene = scene;
+    hooks.addNode = [hostScene](const TextureNodePtr& node) {
+        hostScene->addNode(createGraphNode(node));
+    };
+    hooks.removeNode = [hostScene](const QString& nodeId) {
+        if (auto gnode = hostScene->getNodeById(nodeId))
+            hostScene->removeNode(gnode);
+    };
+    hooks.connect = [hostScene](const QString& leftId, const QString& leftOutput,
+                                const QString& rightId, const QString& rightInput) {
+        auto scene = hostScene;
+        auto left = scene->getNodeById(leftId);
+        auto right = scene->getNodeById(rightId);
+        if (left && right)
+            scene->connectNodes(left, leftOutput, right, rightInput);
+    };
+    const QString name = project->document->uniqueTextureName(project->name + " Part");
+    auto* command = new ExtractTextureCommand(project->document, project, hooks, renderer,
+                                              ids, name);
+    if (!command->isValid()) {
+        delete command;
+        return;
+    }
+    const QString instanceId = command->instanceId();
+    undoStack->push(command);
+    syncInstanceNode(instanceId);
+    selectNode(instanceId);
+}
+
 void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& globalPos)
 {
     if (!project || !gnode)
@@ -1178,6 +1242,7 @@ void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& gl
     withKeys(menu.addAction("Copy", this, &GraphWidget::executeCopy), QKeySequence::Copy);
     withKeys(menu.addAction("Paste", this, &GraphWidget::executePaste), QKeySequence::Paste);
     menu.addSeparator();
+    addExtractAction(menu);
     withKeys(menu.addAction("Delete", this, [this]() { graph->deleteSelection(); }),
              QKeySequence::Delete);
 
@@ -1236,6 +1301,7 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
     withKeys(menu.addAction("Paste", this, &GraphWidget::executePaste), QKeySequence::Paste);
     if (scene && !scene->selectedItems().isEmpty()) {
         menu.addSeparator();
+        addExtractAction(menu);
         withKeys(menu.addAction("Delete", this, [this]() { graph->deleteSelection(); }),
                  QKeySequence::Delete);
     }

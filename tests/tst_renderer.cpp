@@ -15,6 +15,8 @@
 #include "package/assetstore.h"
 #include "props.h"
 #include "undo/documentcommands.h"
+#include "undo/extracttexturecommand.h"
+#include "variables.h"
 #include "textureinstancenode.h"
 #include "shadertexture.h"
 #include <QUndoStack>
@@ -239,6 +241,7 @@ private slots:
     void childEditsReachTheHost();
     void nestedGraphInstancesRender();
     void expansionBombsAreRefused();
+    void textureFromSelectionRendersTheSame();
 };
 
 void TestRenderer::initTestCase()
@@ -1324,6 +1327,99 @@ void TestRenderer::expansionBombsAreRefused()
     QCOMPARE(errors.size(), 1);
     QCOMPARE(renderer.instanceRenders, 1); // only the plain instance
 }
+
+
+// Create Texture from Selection (spec §A8): the host renders the same
+// through the new texture, its variable still drives the moved node, and
+// undo puts everything back.
+void TestRenderer::textureFromSelectionRendersTheSame()
+{
+    auto host = TextureProject::createEmpty();
+    host->name = "Host";
+    host->textureWidth = host->textureHeight = 64;
+    auto doc = TextureDocument::wrap(host);
+
+    auto noise = addNode(host, "gradientnoise", "h_noise", 0);
+    auto tint = addNode(host, "color", "h_tint", 100);
+    tint->setProp("color", QColor(255, 0, 0));
+    auto mask = addNode(host, "color", "h_mask", 200);
+    mask->setProp("color", QColor(128, 128, 128));
+    auto blend = addNode(host, "blend", "h_blend", 100);
+    host->addConnection(noise, blend, "colorA");
+    host->addConnection(tint, blend, "colorB");
+    host->addConnection(mask, blend, "opacity");
+    auto out = addNode(host, "output", "h_out", 100);
+    host->addConnection(blend, out, "image");
+    auto out2 = addNode(host, "output", "h_out2", 0);
+    host->addConnection(noise, out2, "image");
+    auto var = TextureVariable::createFromProp(tint->props.value("color"), "tint", "Tint");
+    var->links.append(VariableLink{"h_tint", "color"});
+    host->variables << var;
+    host->textureChannels[TextureChannel::Albedo] = ChannelRef("h_blend");
+
+    TextureRenderer renderer;
+    renderer.setTextures(doc->textures);
+    renderer.setProject(host);
+    QVERIFY(renderToCompletion(renderer));
+    const QImage before = renderer.readNodeImage(out);
+    const QImage before2 = renderer.readNodeImage(out2);
+
+    QUndoStack stack;
+    auto* command = new ExtractTextureCommand(doc.data(), host, {}, nullptr,
+                                              {"h_noise", "h_tint", "h_blend", "h_out"},
+                                              "Part");
+    QVERIFY(command->isValid());
+    auto part = command->texture();
+    const QString instanceId = command->instanceId();
+    stack.push(command);
+
+    QVERIFY(doc->textures.contains(part));
+    QCOMPARE(host->nodes.size(), 4); // mask, both outputs, the instance
+    auto instance = host->getNodeById(instanceId);
+    QVERIFY(instance && instance->isTextureInstance());
+    auto* bound = static_cast<TextureInstanceNode*>(instance.data());
+    QVERIFY(bound->isBound() && bound->refersToGraph());
+    QCOMPARE(bound->inputs.size(), 1);  // the mask
+    QCOMPARE(bound->outputs.size(), 2); // the blend and the noise
+    QVERIFY(bound->props.contains(var->id));
+    QCOMPARE(part->variables.size(), 1);
+    QVERIFY(part->variables.first()->exposed);
+    QCOMPARE(host->textureChannels.value(TextureChannel::Albedo).node, instanceId);
+    QCOMPARE(var->links.size(), 1);
+    QCOMPARE(var->links.first().nodeId, instanceId);
+
+    renderer.setTextures(doc->textures);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.instanceError(instance), QString());
+    QCOMPARE(renderer.readNodeImage(out), before);
+    QCOMPARE(renderer.readNodeImage(out2), before2);
+
+    // The host's variable reaches the moved node through the instance.
+    var->setValue(QColor(0, 0, 255));
+    host->applyVariable(var);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(renderer.readNodeImage(out) != before);
+    QCOMPARE(renderer.readNodeImage(out2), before2);
+    var->setValue(QColor(255, 0, 0));
+    host->applyVariable(var);
+
+    stack.undo();
+    QVERIFY(!doc->textures.contains(part));
+    QCOMPARE(host->nodes.size(), 6);
+    QCOMPARE(host->connections.size(), 5);
+    QCOMPARE(host->textureChannels.value(TextureChannel::Albedo).node, QString("h_blend"));
+    QCOMPARE(var->links.size(), 1);
+    QCOMPARE(var->links.first().nodeId, QString("h_tint"));
+    renderer.setTextures(doc->textures);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(out), before);
+
+    stack.redo();
+    renderer.setTextures(doc->textures);
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(renderer.readNodeImage(out), before);
+}
+
 
 
 int main(int argc, char** argv)

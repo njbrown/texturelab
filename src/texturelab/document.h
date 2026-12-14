@@ -81,7 +81,10 @@ public:
                               const TextureProjectPtr& except = {}) const;
 
     // Edits. Each emits the matching signal; undo commands call these.
-    void insertTexture(int index, const TextureProjectPtr& texture);
+    // `open`: the editor shows it (one added by the user); false for one
+    // added along with another edit (a paste, Create Texture from
+    // Selection), which stays on the texture being edited.
+    void insertTexture(int index, const TextureProjectPtr& texture, bool open = true);
     void removeTexture(const TextureProjectPtr& texture);
     void renameTexture(const TextureProjectPtr& texture, const QString& name);
     void setEntryTexture(const QString& id);
@@ -224,7 +227,7 @@ signals:
     void sceneChanged(const ScenePtr& scene);
     void activeSceneChanged();
     void texturesChanged();
-    void textureAdded(const TextureProjectPtr& texture);
+    void textureAdded(const TextureProjectPtr& texture, bool open);
     void textureRemoved(const TextureProjectPtr& texture);
     void textureRenamed(const TextureProjectPtr& texture);
     void entryTextureChanged();

@@ -779,9 +779,10 @@ void MainWindow::setDocument(TextureDocumentPtr doc)
         updateWindowTitle();
     });
     connect(d, &TextureDocument::textureAdded, this,
-            [this](const TextureProjectPtr& t) {
+            [this](const TextureProjectPtr& t, bool open) {
                 t->filePath = document->filePath;
-                setActiveTexture(t);
+                if (open)
+                    setActiveTexture(t);
             });
     connect(d, &TextureDocument::textureRemoved, this,
             [this](const TextureProjectPtr& t) {

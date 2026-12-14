@@ -67,6 +67,7 @@ public:
     // Right-click menus: on a node, and on empty space.
     void showNodeMenu(const nodegraph::NodePtr& node, const QPoint& globalPos);
     void showBackgroundMenu(const QPoint& globalPos);
+    void addExtractAction(QMenu& menu);
     // Centre the view on a node without changing the selection.
     void centerOnNode(const QString& nodeId);
 
@@ -96,6 +97,12 @@ public:
     // Duplicate as new shader (spec §B4.1): copies the node's shader into a
     // new shader texture and points only this node at it.
     void duplicateAsNewShader(const QString& nodeId);
+    // Create Texture from Selection (spec §A8): the selected nodes move into
+    // a new graph texture, used here by one node in their place. One undo
+    // step.
+    void createTextureFromSelection();
+    // The ids of the selected nodes.
+    QStringList selectedNodeIds() const;
     // Where a node goes when it isn't placed by the mouse.
     QPointF viewCenter() const;
 
