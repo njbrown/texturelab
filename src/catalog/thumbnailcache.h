@@ -99,7 +99,8 @@ public:
     int evictTo(qint64 budgetBytes = DefaultBudgetBytes);
 
 private:
-    bool createSchema();
+    // `replace`: drop the old tables first, in the same transaction.
+    bool createSchema(bool replace = false);
     bool recreate(const QString& path);
     // Schema version, 0 if the meta row is missing, or one of these.
     static constexpr int SchemaReadFailed = -1;

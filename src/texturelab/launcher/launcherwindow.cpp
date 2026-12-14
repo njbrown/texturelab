@@ -933,29 +933,28 @@ void LauncherWindow::removeSelectionFromLauncher()
     if (!catalog.isReady())
         return;
 
-    const QModelIndexList selection = grid->selectionModel()->selectedIndexes();
-    if (selection.isEmpty())
+    // Resolve the ids now, before the prompt: the background catalog check
+    // can refresh the model while it's open, and forget() resets it too, so
+    // indexes taken earlier may point at other rows by then.
+    QList<qint64> ids;
+    for (const QModelIndex& index : grid->selectionModel()->selectedIndexes()) {
+        const catalog::TextureRecord rec = model->recordAt(index);
+        if (rec.isValid() && !ids.contains(rec.id))
+            ids.append(rec.id);
+    }
+    if (ids.isEmpty())
         return;
 
     const auto answer = QMessageBox::question(
         this, tr("Remove from Launcher"),
         tr("Remove %n texture(s) from the launcher?\n\nThe files stay on disk — this only "
            "forgets them here.",
-           nullptr, int(selection.size())),
+           nullptr, int(ids.size())),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
 
     if (answer != QMessageBox::Yes)
         return;
 
-    // Resolve every id before forgetting any: each forget() emits
-    // catalogChanged, which resets the model and invalidates the remaining
-    // indexes mid-loop.
-    QList<qint64> ids;
-    for (const QModelIndex& index : selection) {
-        const catalog::TextureRecord rec = model->recordAt(index);
-        if (rec.isValid())
-            ids.append(rec.id);
-    }
     for (qint64 id : ids)
         catalog.forget(id);
 

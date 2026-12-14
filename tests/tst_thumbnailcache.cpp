@@ -57,6 +57,7 @@ private slots:
     void evictionIsNoOpUnderBudget();
 
     void rebuildsWhenSchemaVersionDiffers();
+    void leavesANewerSchemaAlone();
     void rebuildsWhenFileIsCorrupt();
     void deletingFileWhileClosedIsRecoverable();
 
@@ -308,25 +309,45 @@ void TestThumbnailCache::evictionIsNoOpUnderBudget()
 
 void TestThumbnailCache::rebuildsWhenSchemaVersionDiffers()
 {
-    // A cache has no history worth migrating, so a schema from another build
-    // is thrown away rather than upgraded. This is the difference that makes
-    // thumbs.db disposable and index.db not.
+    // A cache has no history worth migrating, so an older schema is thrown
+    // away rather than upgraded. This is the difference that makes thumbs.db
+    // disposable and index.db not. It's rebuilt inside the database, though:
+    // an older build may still have the file open.
     QVERIFY(cache->put(keyFor(1), fakeImage(1024), ThumbSource::Save, kT0));
     cache->close();
 
+    Database other; // that older build's connection, open throughout
+    QVERIFY(other.open(cachePath()));
+    QVERIFY(other.exec(QStringLiteral("UPDATE meta SET v = '0' WHERE k = 'schema_version'")));
+
+    QVERIFY(cache->open(cachePath()));
+    QVERIFY(cache->isOpen());
+    QCOMPARE(cache->rowCount(), 0);
+    QCOMPARE(other.scalar(QStringLiteral("SELECT count(*) FROM thumb"), -1), 0);
+
+    // And it's usable immediately afterwards.
+    QVERIFY(cache->put(keyFor(1), fakeImage(1024), ThumbSource::Save, kT0));
+    QCOMPARE(cache->rowCount(), 1);
+    QCOMPARE(other.scalar(QStringLiteral("SELECT count(*) FROM thumb"), -1), 1);
+}
+
+void TestThumbnailCache::leavesANewerSchemaAlone()
+{
+    // A newer build's cache: this one runs without, and doesn't touch it.
+    QVERIFY(cache->put(keyFor(1), fakeImage(1024), ThumbSource::Save, kT0));
+    cache->close();
     {
         Database raw;
         QVERIFY(raw.open(cachePath()));
         QVERIFY(raw.exec(QStringLiteral("UPDATE meta SET v = '99' WHERE k = 'schema_version'")));
     }
 
-    QVERIFY(cache->open(cachePath()));
-    QVERIFY(cache->isOpen());
-    QCOMPARE(cache->rowCount(), 0);
+    QVERIFY(!cache->open(cachePath()));
+    QVERIFY(!cache->isOpen());
 
-    // And it's usable immediately afterwards.
-    QVERIFY(cache->put(keyFor(1), fakeImage(1024), ThumbSource::Save, kT0));
-    QCOMPARE(cache->rowCount(), 1);
+    Database raw;
+    QVERIFY(raw.open(cachePath()));
+    QCOMPARE(raw.scalar(QStringLiteral("SELECT count(*) FROM thumb"), -1), 1);
 }
 
 void TestThumbnailCache::rebuildsWhenFileIsCorrupt()
