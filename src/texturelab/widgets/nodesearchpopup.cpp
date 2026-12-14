@@ -71,7 +71,7 @@ void NodeSearchPopup::setLibrary(Library* lib)
 
     // Library v4 on: older textures keep the nodes they were made with.
     if (lib && lib->textureNodes) {
-        auto graphInput = new QListWidgetItem(themedToolIcon(":/icons/graph-input.svg"), "Graph Input");
+        auto graphInput = new QListWidgetItem(themedToolIcon(":/icons/graph-input.svg"), "Input");
         graphInput->setData(Qt::UserRole, (int)PopupItemType::Node);
         graphInput->setData((int)Roles::LibraryItemName, GraphInputNode::kTypeName);
         itemList->addItem(graphInput);

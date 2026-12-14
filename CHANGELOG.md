@@ -29,7 +29,8 @@
 ### Textures as nodes
 
 - Use any texture of the project as a node in another, with its exposed
-  parameters. **Graph Input** nodes give a texture its own inputs.
+  parameters. **Input** nodes give a texture its own inputs, as **Output**
+  nodes give it outputs.
 - **Create Texture from Selection** moves part of a graph into its own
   texture and uses it in its place.
 - Cycles and runaway nesting are refused with an explanation.
@@ -51,7 +52,7 @@
 ### Node library v4
 
 - New textures use **node library v4**: every v3 node, plus shaders, textures
-  as nodes and Graph Input.
+  as nodes and Input nodes.
 - Older textures keep the library they were made with and render exactly as
   before. Opening one offers an upgrade; v3 to v4 changes nothing in the
   graph. The bundled examples open at v4.

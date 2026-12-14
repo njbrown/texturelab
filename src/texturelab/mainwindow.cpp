@@ -1812,7 +1812,7 @@ void MainWindow::exportLegacyTexture()
                     ".tlab instead.")
                 .arg(project->name,
                      shaders ? QStringLiteral("shader textures")
-                             : QStringLiteral("graph inputs or several outputs")));
+                             : QStringLiteral("Input nodes or several outputs")));
         return;
     }
     // A .texture holds one texture: the active one.

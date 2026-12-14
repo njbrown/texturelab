@@ -127,7 +127,7 @@ void LibraryWidget::setLibrary(Library* lib)
     // A texture's input port, for when it's used as a node: library v4 on.
     if (lib->textureNodes) {
         QListWidgetItem* item = new QListWidgetItem;
-        item->setData(Qt::DisplayRole, "Graph Input");
+        item->setData(Qt::DisplayRole, "Input");
         item->setData((int)Roles::ItemType, "LibraryItem");
         item->setData((int)Roles::LibraryItemName, GraphInputNode::kTypeName);
         item->setData(Qt::UserRole, (int)PopupItemType::Node);

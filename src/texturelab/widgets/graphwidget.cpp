@@ -1092,7 +1092,7 @@ static QAction* withKeys(QAction* action, const QKeySequence& keys)
 }
 
 static const char* kTextureNodesNeedV4 =
-    "Shaders, textures as nodes and graph inputs are new in node library v4. "
+    "Shaders, textures as nodes and Input nodes are new in node library v4. "
     "Upgrade this texture (Library panel) to use them.";
 
 bool GraphWidget::textureNodesAllowed(const QPointF* where) const
@@ -1112,7 +1112,7 @@ void GraphWidget::addExtractAction(QMenu& menu)
                      !ExtractTextureCommand::extractable(project, selectedNodeIds()).isEmpty();
     extract->setEnabled(can);
     extract->setToolTip("Move the selected nodes into a new texture and use it here as "
-                        "one node. Outputs and graph inputs stay.");
+                        "one node. Outputs and inputs stay.");
     if (project && !can && ExtractTextureCommand::routesOutside(project, selectedNodeIds()))
         extract->setToolTip("The selection feeds nodes outside it that feed back into it: "
                             "select those too, or the new node would feed itself.");
@@ -1134,7 +1134,8 @@ QStringList GraphWidget::selectedNodeIds() const
 
 void GraphWidget::createTextureFromSelection()
 {
-    if (!project || !project->document || !undoStack || !scene)
+    // It leaves a texture node behind: library v4, like the menu item.
+    if (!project || !project->document || !undoStack || !scene || !textureNodesAllowed())
         return;
     syncPositionsToModel();
     const QStringList ids = selectedNodeIds();
@@ -1301,7 +1302,7 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
     }
     // A port of the texture's interface (spec §A5), for when it's used as
     // a node in another texture.
-    auto* addInput = menu.addAction("Add Graph Input", this, [this, scenePos]() {
+    auto* addInput = menu.addAction("Add Input", this, [this, scenePos]() {
         if (!project || !textureNodesAllowed(&scenePos))
             return;
         if (undoStack)
