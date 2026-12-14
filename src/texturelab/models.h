@@ -94,6 +94,8 @@ public:
     // Channel -> the node output it shows.
     QMap<TextureChannel, ChannelRef> textureChannels;
 
+    // Not owned: libraryForVersion()'s shared instance, or one the creator
+    // keeps alive for as long as the project (createEmpty(library)).
     Library* library = nullptr;
     QString libraryVersion = "v3";
 
@@ -215,6 +217,9 @@ public:
     long randomSeed = 0;
     QString exportName;
 
+    // Owned: the node deletes its props and groups. Nothing else may keep a
+    // Prop* past the node (variables hold clones; the Properties panel's
+    // widgets keep the node alive through their connections).
     QMap<QString, Prop*> props;
     QList<PropertyGroup*> propertyGroups;
 
@@ -239,7 +244,9 @@ public:
     QString shaderSource;
 
     TextureNode();
-    virtual ~TextureNode() = default;
+    TextureNode(const TextureNode&) = delete;
+    TextureNode& operator=(const TextureNode&) = delete;
+    virtual ~TextureNode();
 
     virtual void init() {};
 

@@ -101,7 +101,13 @@ export class PerlinNoise3DNode extends TextureNode {
                 // Concentric rings centered on UV (0.5, 0.5), distorted by
                 // the noise turbulence.  Scale drives ring frequency;
                 // Distortion controls how wavy the rings become.
-                float rings = length(uv - 0.5) * float(prop_scale) * 2.0
+                // The radius is a periodic distance, 0.5 * |sin(pi * d)|
+                // per axis: it matches length(d) at the edge midpoints and
+                // corners but is smooth across the tile seam, where
+                // length(d) would mirror the rings into a crease.
+                vec2 sd = sin((uv - 0.5) * 3.14159265);
+                float radius = 0.5 * sqrt(dot(sd, sd));
+                float rings = radius * float(prop_scale) * 2.0
                             + f * prop_distortion;
                 result = 0.5 + 0.5 * cos(rings * 6.28318530);
 
@@ -109,9 +115,14 @@ export class PerlinNoise3DNode extends TextureNode {
                 // Horizontal bands distorted by noise turbulence — the
                 // canonical Perlin marble.  Scale controls vein frequency;
                 // Distortion controls how much the noise bends the veins.
+                // One full sine period per scale unit, so the bands repeat
+                // exactly across the tile for any scale (half a period per
+                // unit flipped the veins at the seam when scale was odd).
+                // The noise term is halved to bend the veins as much as
+                // before.
                 float vein = uv.x * float(prop_scale)
-                           + f * prop_distortion;
-                float m = sin(vein * 3.14159265);
+                           + f * prop_distortion * 0.5;
+                float m = sin(vein * 6.28318530);
                 // Gamma curve sharpens vein edges for a more realistic look
                 result = clamp(pow(abs(m), 0.6) * sign(m) * 0.5 + 0.5, 0.0, 1.0);
             }

@@ -253,8 +253,8 @@ static bool feedsInto(const NodePtr& node, const NodePtr& target)
             for (const auto& con : port->connections) {
                 auto upstream =
                     con->startPort == port ? con->endPort : con->startPort;
-                if (upstream && upstream->node)
-                    pending.append(upstream->node.data());
+                if (auto upstreamNode = upstream ? upstream->node.toStrongRef() : NodePtr())
+                    pending.append(upstreamNode.data());
             }
         }
     }
@@ -389,7 +389,6 @@ bool NodeGraph::eventFilter(QObject* o, QEvent* e)
 // todo: probably best to handle this in the views mousePressEvent
 bool NodeGraph::sceneMousePressEvent(QGraphicsSceneMouseEvent* event)
 {
-    // qDebug() << "Mouse Press!";
     if (event->button() == Qt::LeftButton)
         mbStates.left = true;
     if (event->button() == Qt::MiddleButton)
@@ -458,9 +457,6 @@ bool NodeGraph::sceneMousePressEvent(QGraphicsSceneMouseEvent* event)
                 setDragMode(QGraphicsView::NoDrag);
                 return true;
             }
-            else {
-                qDebug() << "trying to hit an Invalid socket";
-            }
 
             this->setDragMode(QGraphicsView::NoDrag);
         }
@@ -484,8 +480,9 @@ bool NodeGraph::sceneMouseMoveEvent(QGraphicsSceneMouseEvent* event)
         activeCon->updatePathFromPositions();
 
         // show socket names on nodes within proximity
-        for (auto node : _nodesWithSocketNamesShown)
-            node->setShowSocketNames(false);
+        for (const auto& node : std::as_const(_nodesWithSocketNamesShown))
+            if (node)
+                node->setShowSocketNames(false);
         _nodesWithSocketNamesShown.clear();
 
         for (auto& nodePtr : _scene->nodes) {
@@ -542,12 +539,10 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 
             if (leftPort == rightPort) {
                 isConValid = false;
-                qDebug() << "invalid port";
             }
 
             if (leftPort->portType == rightPort->portType) {
                 isConValid = false;
-                qDebug() << "ports are the same";
             }
 
             // it's okay to check this since the two prior checks
@@ -555,21 +550,23 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
             // todo: override connection
             if (rightPort->connections.count() != 0) {
                 isConValid = false;
-                qDebug() << "right port has existing connections";
             }
 
             // A back-edge or self-loop never renders: the nodes on the cycle
             // wait on each other forever and progress never reaches Ready.
-            if (isConValid && feedsInto(rightPort->node, leftPort->node)) {
+            const NodePtr leftNode = leftPort->node.toStrongRef();
+            const NodePtr rightNode = rightPort->node.toStrongRef();
+            if (!leftNode || !rightNode)
                 isConValid = false;
-                qDebug() << "connection would create a cycle";
+            if (isConValid && feedsInto(rightNode, leftNode)) {
+                isConValid = false;
             }
 
             if (isConValid) {
                 // actually make connection
                 auto con =
-                    _scene->connectNodes(leftPort->node, leftPort->name,
-                                         rightPort->node, rightPort->name);
+                    _scene->connectNodes(leftNode, leftPort->name,
+                                         rightNode, rightPort->name);
 
                 emit connectionAdded(con);
                 // todo: emit undo task
@@ -577,8 +574,9 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         }
 
         // clear proximity socket labels
-        for (auto node : _nodesWithSocketNamesShown)
-            node->setShowSocketNames(false);
+        for (const auto& node : std::as_const(_nodesWithSocketNamesShown))
+            if (node)
+                node->setShowSocketNames(false);
         _nodesWithSocketNamesShown.clear();
 
         // remove from scene

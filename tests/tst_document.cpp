@@ -5,6 +5,7 @@
 #include "document.h"
 #include "exportnames.h"
 #include "libraries/library.h"
+#include "libraries/libversion.h"
 #include "models.h"
 #include "package/assetstore.h"
 #include "package/tlab.h"
@@ -83,6 +84,8 @@ class TestDocument : public QObject {
 
 private slots:
     void wrapGivesOneTexture();
+    void nodeDeletesItsProps();
+    void sharedLibraryPerVersion();
     void sceneTemplates();
     void sceneCoverIsSavedInTheFile();
     void instanceEnumOffersOnlyEnabledOptions();
@@ -124,6 +127,56 @@ private slots:
     void graphInstanceDriftHeals();
     void pastedInstancesBringTheirTextures();
 };
+
+namespace {
+int deletedProps = 0;
+struct CountedProp : FloatProp {
+    ~CountedProp() override { ++deletedProps; }
+};
+} // namespace
+
+// A node owns its props and groups; a @texture node also frees the props an
+// earlier bind replaced, and nothing is freed twice (ASan builds check that).
+void TestDocument::nodeDeletesItsProps()
+{
+    deletedProps = 0;
+    {
+        TextureNodePtr node(new TextureNode());
+        auto* group = node->createGroup("g");
+        for (const char* name : {"a", "b", "c"}) {
+            auto* prop = new CountedProp();
+            prop->name = name;
+            node->props.insert(name, prop);
+        }
+        group->add(node->props.value("a"));
+    }
+    QCOMPARE(deletedProps, 3);
+
+    auto t = TextureProject::createEmpty();
+    auto instance = t->library->createNode(TextureInstanceNode::kTypeName);
+    QVERIFY(instance);
+    auto* p = new CountedProp();
+    p->name = "x";
+    instance->props.insert("x", p);
+    // Retires "x"; the node still frees it.
+    static_cast<TextureInstanceNode*>(instance.data())->setOverrides(QJsonObject());
+    QVERIFY(instance->props.isEmpty());
+    deletedProps = 0;
+    instance.clear();
+    QCOMPARE(deletedProps, 1);
+}
+
+// Every project at a version uses the one library for it.
+void TestDocument::sharedLibraryPerVersion()
+{
+    QCOMPARE(libraryForVersion(LibVersion::V1), libraryForVersion(LibVersion::V2));
+    QVERIFY(libraryForVersion(LibVersion::V2) != libraryForVersion(LibVersion::V3));
+    QCOMPARE(TextureProject::createEmpty()->library, libraryForVersion(LibVersion::V3));
+    auto a = Project::loadTextureFromJson(QJsonObject{{"libraryVersion", "v3"}});
+    auto b = Project::loadTextureFromJson(QJsonObject{{"libraryVersion", "v3"}});
+    QVERIFY(a && b);
+    QCOMPARE(a->library, b->library);
+}
 
 void TestDocument::wrapGivesOneTexture()
 {

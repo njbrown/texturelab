@@ -201,7 +201,10 @@ class Port : public QGraphicsObject, public QEnableSharedFromThis<Port> {
     QString _id;
 
 public:
-    NodePtr node;
+    // The node the port is on. Weak: the node owns its ports (inPorts,
+    // outPorts), so a strong pointer back would keep both alive forever.
+    // Null once the node is gone.
+    QWeakPointer<Node> node;
     QVector<ConnectionPtr> connections;
 
     PortType portType;

@@ -45,7 +45,8 @@ if [ -n "$hits" ]; then
 fi
 
 # 2) Hardcoded numeric QColor literals in paint code -> use a token.
-hits=$(grep -rnE 'QColor\((0x)?[0-9]' "${SCOPE[@]}" --include=*.cpp 2>/dev/null \
+# Both QColor(53, 53, 53) and a named constant, QColor Name(53, 53, 53).
+hits=$(grep -rnE 'QColor([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)?[[:space:]]*\((0x)?[0-9]' "${SCOPE[@]}" --include=*.cpp 2>/dev/null \
          | drop_noise)
 if [ -n "$hits" ]; then
   echo "FAIL: hardcoded QColor(...) literal in rendering code."

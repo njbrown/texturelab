@@ -4,6 +4,7 @@
 #include <QString>
 
 class QColor;
+class QPixmap;
 class QPainter;
 class QRect;
 class QRectF;
@@ -42,5 +43,10 @@ void paintStar(QPainter* painter, const QRectF& box, const QColor& color);
 // Size first so the caller can place it, then paint into that rect.
 QSize versionBadgeSize(const QString& version);
 void paintVersionBadge(QPainter* painter, const QRect& rect, const QString& version);
+
+// Paints `preview` covering `rect` (cropped, centered) at the device's pixel
+// ratio, so a 512px thumbnail stays sharp on a 2x screen instead of being
+// downsampled to the logical size first. The scaled copy is cached.
+void paintThumbnail(QPainter* painter, const QRect& rect, const QPixmap& preview);
 
 } // namespace launcherfmt

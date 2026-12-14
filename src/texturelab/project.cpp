@@ -212,7 +212,7 @@ TextureProjectPtr Project::loadTextureFromJson(
     // Callers that want the file upgraded should run it through
     // LibraryVersionMigrator first and pass in the migrated JSON.
     LibVersion version = LibraryVersionMigrator(json).sourceVersion();
-    Library* lib = createLibraryForVersion(version);
+    Library* lib = libraryForVersion(version);
     texture->libraryVersion = libVersionToString(version);
 
     // scene objects

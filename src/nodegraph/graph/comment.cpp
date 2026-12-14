@@ -34,7 +34,10 @@ void Comment::setText(const QString& text)
 
 QRectF Comment::calcTextRect() const
 {
-    QFont font("Arial", FONT_SIZE);
+    // The app's font, not a hard-coded family: Arial isn't on every Linux
+    // desktop, and a substitute measures differently from what's drawn.
+    QFont font;
+    font.setPointSize(FONT_SIZE);
     QFontMetrics fm(font);
 
     const QStringList lines = _text.split('\n');
@@ -76,7 +79,8 @@ void Comment::paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
     painter->drawRoundedRect(rect, 4, 4);
 
     // Text
-    QFont font("Arial", FONT_SIZE);
+    QFont font; // as calcTextRect()
+    font.setPointSize(FONT_SIZE);
     painter->setFont(font);
     painter->setPen(ntColor(Tokens::CommentText));
 

@@ -2,7 +2,6 @@
 #include "comment.h"
 #include "frame.h"
 #include "nodetheme.h"
-#include <QGraphicsDropShadowEffect>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QHash>
@@ -299,14 +298,6 @@ Node::Node()
     chFont.setPixelSize(12);
     channelText->setFont(chFont);
 
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect;
-    effect->setBlurRadius(20);
-    effect->setXOffset(0);
-    effect->setYOffset(0);
-    effect->setColor(QColor(00, 00, 00, 70)); // theme-exempt: unused shadow effect (setGraphicsEffect disabled)
-    // setGraphicsEffect(effect); // forces node to raster remder
-    // maybe render to node behind this to get same effect
-
     setAcceptHoverEvents(true);
     // setAcceptDrops(true);
 }
@@ -549,7 +540,6 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
     const int nodeWidth = width;
     const int nodeHeight = height;
     const int titleRadius = 4;
-    const QColor titleColor(0, 0, 0);
 
     // // https://doc.qt.io/qt-5/qpainter.html#beginNativePainting
     // https://github.com/liff-engineer/WeeklyARTS/blob/d8605aa3bfb2641d2a13621262024a1edff7b661/2018_9_4/Mixin2D%263DinQt.md
@@ -807,6 +797,18 @@ Node::~Node()
     // clean it up after it's been deleted
     if (this->scene())
         this->scene()->removeItem(this);
+
+    // The ports are child items, which ~QGraphicsItem would delete, but
+    // they're also PortPtrs a connection may still hold. Hand them to their
+    // shared pointers alone, and drop their connections: a port and a
+    // connection point at each other, so otherwise neither is ever freed.
+    for (auto* ports : {&inPorts, &outPorts}) {
+        for (const auto& port : std::as_const(*ports)) {
+            port->connections.clear();
+            port->setParentItem(nullptr);
+        }
+        ports->clear();
+    }
 }
 
 QString Port::id() const { return _id; }

@@ -108,7 +108,7 @@ int main(int argc, char* argv[])
             std::fprintf(stderr, "usage: texturelab-render --make-every-node v1|v2|v3 <out.tlab>\n");
             return 1;
         }
-        Library* library = createLibraryForVersion(LibVersion(versions.indexOf(version)));
+        Library* library = libraryForVersion(LibVersion(versions.indexOf(version)));
         auto texture = TextureProject::createEmpty(library);
         texture->libraryVersion = version;
         texture->name = "Every node " + version;

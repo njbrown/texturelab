@@ -13,7 +13,7 @@
 import type { NodeRenderContext, NodeTextureRenderer } from "../../gl/noderenderer.js";
 import { TextureNode } from "../../node.js";
 import type { FloatProp } from "../../props.js";
-import { floodFillIslands } from "../floodfill.js";
+import { belowThresholdMask, floodFill, wrapAround } from "../floodfill.js";
 
 interface FloodFillV2RenderData {
     threshold: number;
@@ -34,38 +34,35 @@ class FloodFillV2Renderer implements NodeTextureRenderer<FloodFillV2RenderData> 
             return;
         }
 
-        // Read input pixels via FBO
-        const readPixels = cache.readPixelsFloat(ctx.inputs[0]!.texture, w, h);
+        // Read input pixels via FBO. After the threshold pass the buffer is
+        // reused for the output, like the C++.
+        const pixels = cache.readPixelsFloat(ctx.inputs[0]!.texture, w, h);
+        const visited = belowThresholdMask(pixels, w, h, data.threshold);
 
-        const islands = floodFillIslands(readPixels, w, h, data.threshold);
-
-        // Build output texture
-        // Encoding: (origin_x, origin_y, bbox_w, bbox_h)
+        // Encoding: (origin_x, origin_y, bbox_w, bbox_h); background is zero.
         // origin is the top-left of the bbox, wrapped to [0,1] UV space,
         // quantized to texel centers for consistency across all pixels
-        const results = new Float32Array(w * h * 4);
+        const results = pixels.fill(0);
         const invW = Math.fround(1 / w);
         const invH = Math.fround(1 / h);
 
-        for (const island of islands) {
-            const bboxW = Math.fround(island.width * invW);
-            const bboxH = Math.fround(island.height * invH);
+        floodFill(visited, w, h, (b, qx, qy, count) => {
+            // Inclusive pixel extent: a one-pixel-wide island is 1 wide.
+            const bboxW = Math.fround((b.right - b.left + 1) * invW);
+            const bboxH = Math.fround((b.bottom - b.top + 1) * invH);
 
             // Origin in UV space, wrapped to [0,1] and quantized to texel center
-            const originLocalX = wrapAround(island.left, w);
-            const originLocalY = wrapAround(island.top, h);
-            const originU = Math.fround((originLocalX + 0.5) * invW);
-            const originV = Math.fround((originLocalY + 0.5) * invH);
+            const originU = Math.fround((wrapAround(b.left, w) + 0.5) * invW);
+            const originV = Math.fround((wrapAround(b.top, h) + 0.5) * invH);
 
-            const px = island.pixels;
-            for (let i = 0; i < px.length; i += 4) {
-                const idx = 4 * (w * px[i + 1]! + px[i]!);
+            for (let i = 0; i < count; i++) {
+                const idx = 4 * (w * wrapAround(qy[i]!, h) + wrapAround(qx[i]!, w));
                 results[idx + 0] = originU;
                 results[idx + 1] = originV;
                 results[idx + 2] = bboxW;
                 results[idx + 3] = bboxH;
             }
-        }
+        });
 
         // Upload result to output texture (LINEAR + REPEAT, like the C++).
         cache.uploadPixelsFloat(ctx.outputTexture, w, h, results);
@@ -77,8 +74,6 @@ class FloodFillV2Renderer implements NodeTextureRenderer<FloodFillV2RenderData> 
         gl.bindTexture(gl.TEXTURE_2D, null);
     }
 }
-
-const wrapAround = (value: number, bound: number) => ((value % bound) + bound) % bound;
 
 export class FloodFillV2Node extends TextureNode {
     override init(): void {

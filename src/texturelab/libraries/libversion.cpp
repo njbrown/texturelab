@@ -42,6 +42,23 @@ LibVersion nextLibVersion(LibVersion version)
     return static_cast<LibVersion>(static_cast<int>(version) + 1);
 }
 
+Library* libraryForVersion(LibVersion version)
+{
+    // Function-local statics: initialised once, thread-safely. V1 and V2
+    // build the same library, so they share one.
+    switch (version) {
+    case LibVersion::V1:
+    case LibVersion::V2: {
+        static Library* const v2 = createLibraryV2();
+        return v2;
+    }
+    case LibVersion::V3:
+        break;
+    }
+    static Library* const v3 = createLibraryV3();
+    return v3;
+}
+
 Library* createLibraryForVersion(LibVersion version)
 {
     switch (version) {

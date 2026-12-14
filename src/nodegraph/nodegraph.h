@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph/scene.h"
+#include <QPointer>
 #include <QSharedPointer>
 #include <QtCore/QPointF>
 #include <QtCore/QRectF>
@@ -131,7 +132,8 @@ private:
 
     QList<NodePtr> nodes;
     QList<ConnectionPtr> cons;
-    QList<Node*> _nodesWithSocketNamesShown;
+    // Guarded: a node can be deleted mid-drag.
+    QList<QPointer<Node>> _nodesWithSocketNamesShown;
 
     // Position tracking for move commands
     bool _trackingMove = false;

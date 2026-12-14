@@ -3,6 +3,7 @@
 #include "catalogindex.h"
 #include "thumbnailcache.h"
 
+#include <QGuiApplication>
 #include <QVariant>
 
 TextureListModel::TextureListModel(QObject* parent) : QAbstractListModel(parent)
@@ -211,12 +212,17 @@ QVariant TextureListModel::data(const QModelIndex& index, int role) const
 
         QPixmap pixmap;
         if (thumbnails && thumbnails->isOpen()) {
-            catalog::ThumbKey key;
-            key.textureId = rec.id;
-            key.size = 256;
-            const QByteArray bytes = thumbnails->get(key);
-            if (!bytes.isEmpty())
-                pixmap.loadFromData(bytes, "JPG");
+            // Cards are up to 256 logical px: on a HiDPI screen the 512 px
+            // capture is what keeps them sharp. 256 when that's all there is.
+            const bool hiDpi = qGuiApp && qGuiApp->devicePixelRatio() > 1.0;
+            for (int size : hiDpi ? QList<int>{512, 256} : QList<int>{256, 512}) {
+                catalog::ThumbKey key;
+                key.textureId = rec.id;
+                key.size = size;
+                const QByteArray bytes = thumbnails->get(key);
+                if (!bytes.isEmpty() && pixmap.loadFromData(bytes, "JPG"))
+                    break;
+            }
         }
 
         // A null pixmap is cached too — it means "asked and there wasn't one",

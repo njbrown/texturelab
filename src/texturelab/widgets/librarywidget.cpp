@@ -227,7 +227,6 @@ LibraryListWidget::mimeData(const QList<QListWidgetItem*>& items) const
 
     auto itemName = items[0]->data((int)Roles::LibraryItemName).toString();
     auto itemType = (PopupItemType)items[0]->data(Qt::UserRole).toInt();
-    qDebug() << "Mime Data Dragging: " << itemName;
 
     auto mimeData = new LibraryItemMimeData();
     mimeData->libraryItemName = itemName;

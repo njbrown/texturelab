@@ -36,8 +36,6 @@
 #include "../telemetry.h"
 #include "models.h"
 
-// #define RENDER_IN_MAIN_THREAD
-
 enum class VertexUsage : int {
     Position = 0,
     Color = 1,
@@ -121,7 +119,8 @@ void TextureRenderer::setup()
 
 #ifdef TEXTURELAB_DEV_BUILD
     // Debug context (and so this logger) only exists in dev builds.
-    QOpenGLDebugLogger* logger = new QOpenGLDebugLogger();
+    // Parented to the context: freed with it.
+    QOpenGLDebugLogger* logger = new QOpenGLDebugLogger(ctx);
     if (logger->initialize()) {
         QObject::connect(logger, &QOpenGLDebugLogger::messageLogged,
                          [](const QOpenGLDebugMessage& debugMessage) {
@@ -149,14 +148,12 @@ TextureRenderer::~TextureRenderer()
         renderWorker->kill();
     }
 
-#ifndef RENDER_IN_MAIN_THREAD
     if (renderThread) {
         renderThread->quit();
         renderThread->wait();
         delete renderThread;
         renderThread = nullptr;
     }
-#endif
 
     if (renderWorker) {
         delete renderWorker;
@@ -1115,7 +1112,6 @@ RenderCommand TextureRenderer::nodeCommand(const TextureNodePtr& node,
     RenderCommand cmd;
     cmd.textureWidth = width;
     cmd.textureHeight = height;
-    cmd.fboId = 0;
     cmd.textureId = outputs.value(0);
     cmd.outputNames = ports;
     cmd.outputTextureIds = outputs;
@@ -1258,10 +1254,6 @@ void TextureRenderer::queueNextBatch()
 
     renderWorker->submitBatch(commands);
     renderInFlight = true;
-
-#ifdef RENDER_IN_MAIN_THREAD
-    renderWorker->renderNextInQueue();
-#endif
 }
 
 bool TextureRenderer::createNodeTexture(RenderNode& rn, const TextureNodePtr& node,
@@ -1478,10 +1470,6 @@ void TextureRenderer::initRenderWorker()
     QObject::connect(renderWorker, &RenderWorker::batchRendered, this,
                      &TextureRenderer::batchRendered);
 
-#ifdef RENDER_IN_MAIN_THREAD
-    // ensure it creates its own context and resources on main thread
-    renderWorker->setup();
-#else
     renderThread = new QThread();
 
     renderWorker->moveToThread(renderThread);
@@ -1493,7 +1481,6 @@ void TextureRenderer::initRenderWorker()
                      &RenderWorker::run);
 
     renderThread->start();
-#endif
 }
 
 bool TextureRenderer::checkGraphicsReset(const QString& nodeId)

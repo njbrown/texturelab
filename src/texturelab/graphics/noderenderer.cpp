@@ -3,6 +3,7 @@
 #include "../telemetry.h"
 
 #include <QDebug>
+#include <QSet>
 #include <QOpenGLBuffer>
 #include <QOpenGLFunctions_3_2_Core>
 #include <QOpenGLShaderProgram>
@@ -28,6 +29,8 @@ void RenderResourceCache::cleanup()
             gl->glDeleteTextures(1, &tex.id);
     }
     texturePool.clear();
+    resolutionLastUsed.clear();
+    poolResolution = QSize();
 
     qDeleteAll(shaderCache);
     shaderCache.clear();
@@ -46,18 +49,67 @@ void RenderResourceCache::applyDefaultTextureParams(
 
 void RenderResourceCache::trimPool(int width, int height)
 {
-    if (width == poolWidth && height == poolHeight)
+    const QSize current(width, height);
+    const bool changed = current != poolResolution;
+    poolResolution = current;
+    resolutionLastUsed[current] = ++poolTick;
+    if (!changed)
         return;
-    poolWidth = width;
-    poolHeight = height;
 
-    for (int i = texturePool.size() - 1; i >= 0; --i) {
+    // Free bytes held per resolution.
+    QHash<QSize, qint64> freeBytes;
+    for (const auto& tex : std::as_const(texturePool))
+        if (!tex.inUse)
+            freeBytes[tex.resolution] += qint64(tex.width) * tex.height * 16; // RGBA32F
+
+    // The other resolutions, most recently used first.
+    QList<QSize> others;
+    for (auto it = resolutionLastUsed.cbegin(); it != resolutionLastUsed.cend(); ++it)
+        if (it.key() != current)
+            others.append(it.key());
+    std::sort(others.begin(), others.end(), [this](const QSize& a, const QSize& b) {
+        return resolutionLastUsed.value(a) > resolutionLastUsed.value(b);
+    });
+
+    QSet<QSize> evict;
+    qint64 kept = 0;
+    int keptCount = 1; // the current one
+    for (const auto& size : std::as_const(others)) {
+        const qint64 bytes = freeBytes.value(size);
+        if (bytes == 0) {
+            // Nothing pooled for it any more (reused at other resolutions):
+            // it shouldn't take a slot.
+            resolutionLastUsed.remove(size);
+            continue;
+        }
+        if (keptCount < kMaxPoolResolutions && kept + bytes <= kOtherResolutionsBudget) {
+            kept += bytes;
+            ++keptCount;
+        }
+        else {
+            evict.insert(size);
+            resolutionLastUsed.remove(size);
+        }
+    }
+    if (evict.isEmpty())
+        return;
+
+    for (int i = int(texturePool.size()) - 1; i >= 0; --i) {
         auto& tex = texturePool[i];
-        if (!tex.inUse) {
+        if (!tex.inUse && evict.contains(tex.resolution)) {
             gl->glDeleteTextures(1, &tex.id);
             texturePool.removeAt(i);
         }
     }
+}
+
+QList<QSize> RenderResourceCache::pooledResolutions() const
+{
+    QList<QSize> out;
+    for (const auto& tex : texturePool)
+        if (!out.contains(tex.resolution))
+            out.append(tex.resolution);
+    return out;
 }
 
 GLuint RenderResourceCache::acquireTexture(int width, int height)
@@ -66,6 +118,7 @@ GLuint RenderResourceCache::acquireTexture(int width, int height)
     for (auto& tex : texturePool) {
         if (!tex.inUse && tex.width == width && tex.height == height) {
             tex.inUse = true;
+            tex.resolution = poolResolution;
             // Reset here rather than trusting the previous user to have put
             // things back: a renderer that returned early, or simply forgot,
             // would otherwise hand the next one LINEAR or REPEAT sampling and
@@ -89,6 +142,7 @@ GLuint RenderResourceCache::acquireTexture(int width, int height)
     cached.width = width;
     cached.height = height;
     cached.inUse = true;
+    cached.resolution = poolResolution;
     texturePool.append(cached);
 
     return texId;

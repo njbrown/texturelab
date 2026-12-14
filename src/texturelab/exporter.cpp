@@ -48,11 +48,9 @@ ExportResult Exporter::exportTexture(QOpenGLFramebufferObject* texture,
     // Save image
     if (img.save(filePath)) {
         result.success = true;
-        qDebug() << "Exported:" << filePath;
     }
     else {
         result.errorMessage = "could not write the file (check the folder exists and is writable)";
-        qDebug() << result.errorMessage;
     }
 
     return result;

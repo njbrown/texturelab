@@ -1115,7 +1115,9 @@ std::shared_ptr<Mesh> Viewer3D::meshFor(const ViewObject& object)
         // Height subdivisions for displacement mapping.
         mesh = createCylinder(this->gl, 1, 1, 2, 1000, 1000, 0.1f, 16);
     else if (type == "cube")
-        mesh = createCube(this->gl, 2, 2, 2, 1000, 1000, 1000);
+        // 400 per face: about a plane's worth of vertices in all. At 1000 it
+        // was 6M quads (~300 MB), enough to stall a modest GPU.
+        mesh = createCube(this->gl, 2, 2, 2, 400, 400, 400);
     else if (type == "cubesphere")
         // A sphere with few segments, for a more cubic look.
         mesh = createSphere(this->gl, 2, 8, 8);

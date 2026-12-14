@@ -93,9 +93,13 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
 
     connect(graph, &nodegraph::NodeGraph::connectionAdded,
             [=](nodegraph::ConnectionPtr con) {
-                auto leftNodeId = con->startPort->node->id();
+                const auto leftNode = con->startPort->node.toStrongRef();
+                const auto rightNode = con->endPort->node.toStrongRef();
+                if (!leftNode || !rightNode)
+                    return;
+                auto leftNodeId = leftNode->id();
                 auto leftOutput = con->startPort->name;
-                auto rightNodeId = con->endPort->node->id();
+                auto rightNodeId = rightNode->id();
                 auto rightInput = con->endPort->name;
                 if (undoStack)
                     undoStack->push(new AddConnectionCommand(
@@ -113,9 +117,13 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
 
     connect(graph, &nodegraph::NodeGraph::connectionRemoved,
             [=](nodegraph::ConnectionPtr con) {
-                auto leftNodeId = con->startPort->node->id();
+                const auto leftNode = con->startPort->node.toStrongRef();
+                const auto rightNode = con->endPort->node.toStrongRef();
+                if (!leftNode || !rightNode)
+                    return;
+                auto leftNodeId = leftNode->id();
                 auto leftOutput = con->startPort->name;
-                auto rightNodeId = con->endPort->node->id();
+                auto rightNodeId = rightNode->id();
                 auto rightInput = con->endPort->name;
                 if (undoStack)
                     undoStack->push(new RemoveConnectionCommand(
@@ -133,15 +141,12 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
     connect(graph, &nodegraph::NodeGraph::nodeSelectionChanged,
             [=](nodegraph::NodePtr node) {
                 if (!!node) {
-                    qDebug() << "NODE SELECTED";
-
                     if (!!project) {
                         auto texNode = project->getNodeById(node->id());
                         emit nodeSelectionChanged(texNode);
                     }
                 }
                 else {
-                    qDebug() << "NODE DESELECTED";
                     emit nodeSelectionChanged(TextureNodePtr(nullptr));
                 }
             });
@@ -149,7 +154,6 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
     connect(graph, &nodegraph::NodeGraph::nodeDoubleClicked,
             [=](nodegraph::NodePtr node) {
                 if (!!node) {
-                    // qDebug() << "NODE DOUBLE CLICKED";
 
                     if (!!project) {
                         auto texNode = project->getNodeById(node->id());
@@ -162,7 +166,6 @@ GraphWidget::GraphWidget() : QMainWindow(nullptr)
                     }
                 }
                 else {
-                    // qDebug() << "NODE DESELECTED";
                     emit nodeDoubleClicked(TextureNodePtr(nullptr));
                 }
             });

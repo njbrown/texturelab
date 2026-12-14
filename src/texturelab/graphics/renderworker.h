@@ -19,7 +19,6 @@ class QOpenGLVertexArrayObject;
 class QOpenGLBuffer;
 class QOpenGLShader;
 class QOpenGLShaderProgram;
-class QOpenGLFramebufferObject;
 
 struct RenderNodeInput {
     QString nodeId;
@@ -43,8 +42,6 @@ struct RenderCommand {
     QList<GLuint> outputTextureIds;
     GLuint shaderId;
     bool shaderLinked;
-
-    GLuint fboId;
 
     int textureWidth;
     int textureHeight;
@@ -77,7 +74,6 @@ class RenderWorker : public QObject {
     QOpenGLBuffer* vbo;
     QOpenGLShader* vshader;
     QOpenGLShader* fshader;
-    QOpenGLFramebufferObject* fbo;
 
     // use custom dbo that gets shared across render textures
     GLuint fboId;
@@ -95,7 +91,7 @@ class RenderWorker : public QObject {
 
     // Frees every GL object setup() created, then the context. Must run on
     // the thread that owns the context (the worker thread, at the end of
-    // run(); or the GUI thread in RENDER_IN_MAIN_THREAD builds).
+    // run().
     void cleanup();
 
     void renderSinglePass(const RenderCommand& command);
@@ -114,7 +110,6 @@ public:
     void run();
     void kill();
     void processRenderCommand(const RenderCommand& command);
-    void renderNextInQueue();
 
     // Must be called from main thread before run() - Windows requires surface creation on GUI thread
     void initSurface();

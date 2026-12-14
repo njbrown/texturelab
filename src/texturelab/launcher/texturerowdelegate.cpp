@@ -78,10 +78,7 @@ void TextureRowDelegate::paint(QPainter* painter, const QStyleOptionViewItem& op
         QPainterPath clip;
         clip.addRoundedRect(thumb, radius, radius);
         painter->setClipPath(clip);
-        const QPixmap scaled = preview.scaled(thumb.size(), Qt::KeepAspectRatioByExpanding,
-                                              Qt::SmoothTransformation);
-        painter->drawPixmap(thumb.center() - QPoint(scaled.width() / 2, scaled.height() / 2),
-                            scaled);
+        launcherfmt::paintThumbnail(painter, thumb, preview);
         painter->restore();
     }
 

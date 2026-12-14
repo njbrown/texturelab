@@ -41,9 +41,6 @@
 #include "./utils.h"
 #include "toast.h"
 
-const QColor BackgroundColor(53, 53, 53);
-const QColor FineGridColor(60, 60, 60);
-const QColor CoarseGridColor(25, 25, 25);
 
 View2DWidget::View2DWidget() : QMainWindow()
 {
@@ -400,12 +397,9 @@ void View2DGraph::drawBackground(QPainter* painter, const QRectF& r)
 
     QBrush bBrush = backgroundBrush();
 
-    // QPen pfine(FineGridColor, 1.0);
-
-    // painter->setPen(pfine);
-    // drawGrid(15);
-
-    QPen p(CoarseGridColor, 1.0);
+    // The node graph's coarse grid colour, read each paint so it follows
+    // theme changes.
+    QPen p(ThemeManager::instance().theme().color(Tokens::GridCoarse), 1.0);
     painter->setPen(p);
     drawGrid(1000);
 };

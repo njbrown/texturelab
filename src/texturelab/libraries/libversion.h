@@ -26,5 +26,11 @@ LibVersion nextLibVersion(LibVersion version);
 
 // Returns the node library that should be used to load/edit a project at
 // the given version. V1 and V2 currently share createLibraryV2() since the
-// v1->v2 step never removed or renamed anything.
+// v1->v2 step never removed or renamed anything. The caller owns it.
 Library* createLibraryForVersion(LibVersion version);
+
+// The node library for a version, shared by every project at that version.
+// Built on first use and never freed: a library is a read-only table of
+// node factories, and projects, their copies and the widgets showing them
+// keep plain pointers to it. Safe to call from any thread.
+Library* libraryForVersion(LibVersion version);

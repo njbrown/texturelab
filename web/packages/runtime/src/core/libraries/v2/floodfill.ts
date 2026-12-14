@@ -6,7 +6,7 @@
 
 import type { NodeRenderContext } from "../../gl/noderenderer.js";
 import { TextureNode } from "../../node.js";
-import { floodFillIslands, type IntensityFn } from "../floodfill.js";
+import { belowThresholdMask, floodFill, wrapAround, type IntensityFn } from "../floodfill.js";
 
 // (r + g + b) * (1.0f / 3.0f) * ONE_OVER_VALUE_MAX, in float32 like the C++.
 const ONE_THIRD = Math.fround(1 / 3);
@@ -40,24 +40,32 @@ export class FloodFillNode extends TextureNode {
 
         // Process flood fill
         const threshold = Math.fround(0.1);
-        const rects = floodFillIslands(readPixels, width, height, threshold, intensity);
+        const visited = belowThresholdMask(readPixels, width, height, threshold, intensity);
 
-        // Render output
-        const results = new Float32Array(width * height * 4);
-        for (const rect of rects) {
-            const sx = Math.fround(rect.width * Math.fround(1 / width));
-            const sy = Math.fround(rect.height * Math.fround(1 / height));
-            const px = rect.pixels;
-            for (let i = 0; i < px.length; i += 4) {
-                const u = Math.fround((px[i + 2]! - rect.left) / rect.width);
-                const v = Math.fround((px[i + 3]! - rect.top) / rect.height);
-                const idx = 4 * (width * px[i + 1]! + px[i]!);
+        // Render output (into the input buffer, which the fill no longer reads)
+        const results = readPixels.fill(0);
+        const invW = Math.fround(1 / width);
+        const invH = Math.fround(1 / height);
+        floodFill(visited, width, height, (rect, qx, qy, count) => {
+            // Exclusive extent: islands one pixel wide or tall are dropped,
+            // as in the C++.
+            const rw = rect.right - rect.left;
+            const rh = rect.bottom - rect.top;
+            if (rw <= 0 || rh <= 0) return;
+            const sx = Math.fround(rw * invW);
+            const sy = Math.fround(rh * invH);
+            for (let i = 0; i < count; i++) {
+                const gx = qx[i]!;
+                const gy = qy[i]!;
+                const u = Math.fround((gx - rect.left) / rw);
+                const v = Math.fround((gy - rect.top) / rh);
+                const idx = 4 * (width * wrapAround(gy, height) + wrapAround(gx, width));
                 results[idx + 0] = u;
                 results[idx + 1] = v;
                 results[idx + 2] = sx;
                 results[idx + 3] = sy;
             }
-        }
+        });
 
         // Upload result to texture (LINEAR + REPEAT, like the C++).
         const gl = ctx.gl;

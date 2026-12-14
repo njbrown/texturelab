@@ -16,8 +16,10 @@ TextureNodePtr Library::createNode(QString name)
     if (name == QLatin1String(GraphInputNode::kTypeName))
         return TextureNodePtr(new GraphInputNode());
 
-    if (this->items.contains(name)) {
-        auto& item = items[name];
+    // Read-only: a library is shared between threads (libraryForVersion).
+    const auto it = items.constFind(name);
+    if (it != items.cend()) {
+        const auto& item = it.value();
         if (item.name == name) {
             auto node = item.factoryFunction();
             node->typeName = name;

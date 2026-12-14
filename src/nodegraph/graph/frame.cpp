@@ -205,7 +205,9 @@ void Frame::paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
 
     // Draw title if enabled
     if (_showTitle && !_title.isEmpty()) {
-        QFont font("Arial", 10, QFont::Bold);
+        QFont font; // the app's font
+        font.setPointSize(10);
+        font.setBold(true);
         painter->setFont(font);
 
         // shadow pass
