@@ -549,7 +549,6 @@ void Node::paint(QPainter* painter, QStyleOptionGraphicsItem const* option,
     const int nodeWidth = width;
     const int nodeHeight = height;
     const int titleRadius = 4;
-    const QColor titleColor(0, 0, 0);
 
     // // https://doc.qt.io/qt-5/qpainter.html#beginNativePainting
     // https://github.com/liff-engineer/WeeklyARTS/blob/d8605aa3bfb2641d2a13621262024a1edff7b661/2018_9_4/Mixin2D%263DinQt.md

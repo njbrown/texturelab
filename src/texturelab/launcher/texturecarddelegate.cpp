@@ -122,10 +122,7 @@ void TextureCardDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
         // The stored image is square and so is the well, but the card can be
         // resized to anything — scale to cover and center rather than letting a
         // rounding difference letterbox it.
-        const QPixmap scaled = preview.scaled(thumb.size(), Qt::KeepAspectRatioByExpanding,
-                                              Qt::SmoothTransformation);
-        painter->drawPixmap(thumb.center() - QPoint(scaled.width() / 2, scaled.height() / 2),
-                            scaled);
+        launcherfmt::paintThumbnail(painter, thumb, preview);
         painter->restore();
     }
 

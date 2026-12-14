@@ -8,6 +8,9 @@
 #include <QColor>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPaintDevice>
+#include <QPixmap>
+#include <QPixmapCache>
 #include <QtMath>
 #include <QDateTime>
 #include <QFontMetrics>
@@ -167,6 +170,27 @@ void paintVersionBadge(QPainter* painter, const QRect& rect, const QString& vers
     painter->drawText(rect, Qt::AlignCenter | Qt::TextSingleLine, version);
 
     painter->restore();
+}
+
+void paintThumbnail(QPainter* painter, const QRect& rect, const QPixmap& preview)
+{
+    const qreal dpr = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
+    const QSize target = rect.size() * dpr;
+    const QString key = QStringLiteral("tl-thumb-%1-%2x%3")
+                            .arg(preview.cacheKey())
+                            .arg(target.width())
+                            .arg(target.height());
+    QPixmap scaled;
+    if (!QPixmapCache::find(key, &scaled)) {
+        scaled = preview.scaled(target, Qt::KeepAspectRatioByExpanding,
+                                Qt::SmoothTransformation);
+        scaled.setDevicePixelRatio(dpr);
+        QPixmapCache::insert(key, scaled);
+    }
+    const QSizeF logical = scaled.deviceIndependentSize();
+    const QPointF topLeft(rect.center().x() + 0.5 - logical.width() / 2.0,
+                          rect.center().y() + 0.5 - logical.height() / 2.0);
+    painter->drawPixmap(topLeft, scaled);
 }
 
 } // namespace launcherfmt

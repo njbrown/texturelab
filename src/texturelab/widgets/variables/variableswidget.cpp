@@ -822,7 +822,7 @@ QWidget* VariablesWidget::createLinksEditor(const TextureVariablePtr& var)
         h->setContentsMargins(0, 0, 0, 0);
         auto select = new QPushButton(text);
         select->setFlat(true);
-        select->setStyleSheet("text-align: left");
+        select->setObjectName(QStringLiteral("VariableLinkTarget")); // left-aligned, app.qss
         select->setToolTip(QString("%1 (click to select the node)").arg(text));
         // Long node/prop names mustn't widen the panel; the tooltip has the
         // full text.

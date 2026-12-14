@@ -350,6 +350,8 @@ QProgressBar::chunk { background: {{accent}}; border-radius: {{radius.sm}}px; }
 }
 #VariableLinkButton[linked="true"]:hover { background: {{accent.hover}}; }
 #VariableLinkButton::menu-indicator { image: none; width: 0; }
+/* A linked prop in the Variables panel: reads as a label, left-aligned. */
+#VariableLinkTarget { text-align: left; }
 
 /* Variables tab: one row per variable, a gear that reveals its settings,
    and the preset bar on top. */
