@@ -54,13 +54,13 @@ struct SceneLight {
     QVector3D target = {0, 0, 0};
     float innerAngle = 20.0f;
     float outerAngle = 35.0f;
-    // Point lights cast none yet (cube maps are C-4).
+    // Point lights use a depth cube map.
     SceneShadow shadow;
     bool visible = true;
 
     // The way a directional or spot light travels.
     QVector3D aimDirection() const;
-    bool castsShadow() const { return shadow.enabled && type != Type::Point; }
+    bool castsShadow() const { return shadow.enabled; }
 
     QJsonObject extra; // keys this version doesn't know
 

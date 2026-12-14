@@ -345,6 +345,81 @@ private slots:
         compareWithReference(image, "spot-cube");
     }
 
+    // A point light above and to the left: its own cube map (spec §C4, C-4).
+    static ViewLight bulb(bool shadow = true)
+    {
+        ViewLight light;
+        light.type = ViewLight::Type::Point;
+        light.position = QVector3D(-2.0f, 3.0f, 1.0f);
+        light.intensity = 40.0f;
+        light.shadow.enabled = shadow;
+        light.shadow.resolution = 1024;
+        return light;
+    }
+
+    void pointLightCastsAShadow()
+    {
+        auto capture = [&](bool shadow) {
+            viewer->setLights({bulb(shadow)});
+            viewer->setFloor(floorUnder(-1.5f));
+            viewer->setCamera({0, 60, 10, {0, -0.5f, 0}, 45});
+            ViewSettings s;
+            s.background = ViewSettings::Background::Transparent;
+            s.environmentLighting = false;
+            return render(s, 2);
+        };
+        const QImage lit = capture(false);
+        const QImage shadowed = capture(true);
+        resetScene();
+
+        // The floor shows the shadow, on the side away from the light (the
+        // camera looks back along z: the light's -x is on screen right).
+        int left = 0, right = 0;
+        double sphereDiff = 0;
+        int spherePixels = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const QColor a = lit.pixelColor(x, y);
+                const QColor b = shadowed.pixelColor(x, y);
+                if (a.alpha() == 0) {
+                    if (b.alpha() > 128)
+                        (x < size.width() / 2 ? left : right)++;
+                    continue;
+                }
+                // The sphere: where it faces the light it's as lit as
+                // without shadows (no acne).
+                if (a.red() > 60) {
+                    sphereDiff += qAbs(a.red() - b.red());
+                    ++spherePixels;
+                }
+            }
+        QVERIFY2(left > 100, qPrintable(QString("%1 / %2").arg(left).arg(right)));
+        QVERIFY2(left > right * 4, qPrintable(QString("%1 / %2").arg(left).arg(right)));
+        QVERIFY(spherePixels > 100);
+        QVERIFY2(sphereDiff / spherePixels < 2.0, qPrintable(QString::number(sphereDiff / spherePixels)));
+    }
+
+    void shadowFixturePointAndSun()
+    {
+        // A 2D map and a cube map in one shader: slot 0 the sun, slot 1 the
+        // bulb.
+        ViewLight sunLight = sun();
+        sunLight.intensity = 1.5f;
+        ViewLight bulbLight = bulb();
+        bulbLight.position = QVector3D(2.5f, 2.5f, -1.5f);
+        viewer->setModel("cube");
+        viewer->setLights({sunLight, bulbLight});
+        viewer->setFloor(floorUnder(-1.0f));
+        viewer->setCamera({-30, 25, 9, {0, -0.5f, 0}, 45});
+        ViewSettings s;
+        s.background = ViewSettings::Background::Transparent;
+        s.environmentIntensity = 0.3f;
+        viewer->setViewSettings(s);
+        const QImage image = viewer->renderImage(QSize(160, 120), 2);
+        resetScene();
+        compareWithReference(image, "point-and-sun");
+    }
+
     void shadowFixtureDisplacedPlane()
     {
         // The depth pass displaces like the visible mesh: ridges of a height

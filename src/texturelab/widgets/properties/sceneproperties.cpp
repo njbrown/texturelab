@@ -437,15 +437,9 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
                      });
         }
 
-        // Shadows (spec §C4): directional and spot. At most four lights
-        // cast; past that the toggle explains why it does nothing.
-        if (light->type == SceneLight::Type::Point) {
-            auto* note = new QLabel("Point lights don't cast shadows yet.");
-            note->setWordWrap(true);
-            note->setEnabled(false);
-            layout->addWidget(note);
-        }
-        else {
+        // Shadows (spec §C4). At most four lights cast; past that the
+        // toggle explains why it does nothing.
+        {
             title("Shadow");
             addBool("Cast Shadows", light->shadow.enabled, [=](PresentationScene& x, bool v) {
                 with(x, [&](SceneLight& l) { l.shadow.enabled = v; });

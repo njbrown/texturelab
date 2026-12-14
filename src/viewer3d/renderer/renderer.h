@@ -139,12 +139,15 @@ public:
         QMatrix4x4 matrix;  // world -> texture space (0..1)
         QVector4D params;   // see shadows.glsl
         float perspective = 0.0f;
+        // A point light's: a depth cube map of distance over far.
+        bool cube = false;
+        QVector4D light; // xyz: position, w: far
     };
     QList<ShadowMap> shadowMaps;
-    // Depth programs, keyed by whether the mesh is displaced.
-    std::map<bool, QOpenGLShaderProgram*> depthPrograms;
+    // Depth programs, keyed by displaced (1) and point light (2).
+    std::map<int, QOpenGLShaderProgram*> depthPrograms;
     // Pick programs, keyed by whether the mesh is displaced.
-    std::map<bool, QOpenGLShaderProgram*> pickPrograms;
+    std::map<int, QOpenGLShaderProgram*> pickPrograms;
     // Shadow catcher programs, keyed by their flags.
     std::map<QString, QOpenGLShaderProgram*> catcherPrograms;
     // PBR programs, keyed by their flags: objects with the same maps share
@@ -220,9 +223,10 @@ public:
 
 private:
     QOpenGLShaderProgram* postShader(ViewSettings::Tonemapper tonemapper);
-    QOpenGLShaderProgram* depthProgram(bool displaced);
-    QOpenGLShaderProgram* meshProgram(std::map<bool, QOpenGLShaderProgram*>& cache, bool displaced,
-                                      const QString& frag);
+    QOpenGLShaderProgram* depthProgram(bool displaced, bool cube);
+    QOpenGLShaderProgram* meshProgram(std::map<int, QOpenGLShaderProgram*>& cache, bool displaced,
+                                      const QString& frag, const QStringList& extraFlags = {},
+                                      int key = -1);
     // The light flags (USE_PUNCTUAL, LIGHT_COUNT, SHADOW_COUNT).
     QStringList lightFlags() const;
     // Light uniforms and the shadow maps, for a bound program.
