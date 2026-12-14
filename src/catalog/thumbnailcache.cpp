@@ -72,9 +72,24 @@ bool ThumbnailCache::open(const QString& path)
         db.close();
         return false;
     }
+    if (version > SchemaVersion) {
+        // A newer build's cache: not ours to rebuild.
+        qInfo("catalog: thumbnail cache %s is from a newer version; running without it",
+              qPrintable(path));
+        db.close();
+        return false;
+    }
     if (version != SchemaVersion) {
-        qInfo("catalog: thumbnail cache schema mismatch; rebuilding %s", qPrintable(path));
-        return recreate(path);
+        // An older schema. Rebuilt inside the database, in one transaction,
+        // not by deleting the file: another (older) build may have it open,
+        // and removing a live database's files under it corrupts its WAL.
+        qInfo("catalog: thumbnail cache schema is older; rebuilding %s", qPrintable(path));
+        if (createSchema(true))
+            return true;
+        qWarning("catalog: could not rebuild thumbnail cache %s; running without it",
+                 qPrintable(path));
+        db.close();
+        return false;
     }
 
     return true;
@@ -84,8 +99,7 @@ bool ThumbnailCache::recreate(const QString& path)
 {
     db.close();
 
-    // A cache has no history worth saving, so anything unexpected — a corrupt
-    // file, an unreadable one, a schema from another build — is resolved by
+    // A cache has no history worth saving, so a corrupt file is resolved by
     // starting over. Delete the WAL sidecars too, or SQLite will try to replay
     // them into the new file.
     QFile::remove(path);
@@ -103,9 +117,12 @@ bool ThumbnailCache::recreate(const QString& path)
     return createSchema();
 }
 
-bool ThumbnailCache::createSchema()
+bool ThumbnailCache::createSchema(bool replace)
 {
     QStringList statements;
+    if (replace)
+        statements << QStringLiteral("DROP TABLE IF EXISTS thumb")
+                   << QStringLiteral("DROP TABLE IF EXISTS meta");
 
     statements << QStringLiteral(R"(
         CREATE TABLE thumb (
