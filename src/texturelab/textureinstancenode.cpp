@@ -130,6 +130,8 @@ void clampToBounds(Prop* prop)
     else if (prop->type == PropType::Enum) {
         auto* e = static_cast<EnumProp*>(prop);
         e->index = qBound(0, e->index, qMax(0, int(e->values.size()) - 1));
+        if (!e->offered.isEmpty() && !e->offered.contains(e->index))
+            e->index = e->offered.first();
     }
 }
 } // namespace
@@ -294,9 +296,13 @@ void TextureInstanceNode::bindGraph(const TextureProjectPtr& graph)
         if (var->type == VariableType::Enum && !var->options.isEmpty()) {
             // The labels the variable gives its options.
             auto* e = static_cast<EnumProp*>(prop);
+            // Only those are offered.
+            e->offered.clear();
             for (const auto& option : var->options)
-                if (option.index >= 0 && option.index < e->values.size())
+                if (option.index >= 0 && option.index < e->values.size()) {
                     e->values[option.index] = option.label;
+                    e->offered.append(option.index);
+                }
         }
         const QString typeName = param.value("type").toString();
         const QString hash = param.value("optionsHash").toString();

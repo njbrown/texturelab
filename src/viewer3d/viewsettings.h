@@ -5,8 +5,8 @@
 #include <QVector3D>
 
 // A light's shadow map (spec §C4): directional lights get an orthographic
-// map fitted to the scene, spots a perspective one. Point lights cast none
-// yet (cube maps are phase C-4).
+// map fitted to the scene, spots a perspective one, point lights a depth
+// cube map (faces half the resolution).
 struct ViewShadow {
     bool enabled = false;
     int resolution = 2048; // clamped to 2048, the WebGL2 baseline
@@ -37,7 +37,7 @@ struct ViewLight {
     float outerAngle = 35.0f;
     ViewShadow shadow;
 
-    bool castsShadow() const { return shadow.enabled && type != Type::Point; }
+    bool castsShadow() const { return shadow.enabled; }
     bool operator==(const ViewLight& o) const
     {
         return type == o.type && direction == o.direction && position == o.position &&
@@ -91,6 +91,11 @@ struct ViewSettings {
     // In stops (EV): the image is multiplied by 2^exposure before tonemapping.
     float exposure = 0.0f;
     Tonemapper tonemapper = Tonemapper::Aces;
+    // After tonemapping (spec §C4 step 4), 0 off .. 1 strong. Vignette
+    // darkens towards the corners of the whole image; sharpen is an
+    // unsharp mask on the final (downsampled) pixels. Alpha is untouched.
+    float vignette = 0.0f;
+    float sharpen = 0.0f;
 
     // Clamped to what the GPU supports. 0 or 1 turns MSAA off.
     int msaaSamples = 4;
@@ -102,7 +107,8 @@ struct ViewSettings {
                gradientBottom == o.gradientBottom &&
                environmentIntensity == o.environmentIntensity &&
                environmentLighting == o.environmentLighting && exposure == o.exposure &&
-               tonemapper == o.tonemapper && msaaSamples == o.msaaSamples;
+               tonemapper == o.tonemapper && vignette == o.vignette && sharpen == o.sharpen &&
+               msaaSamples == o.msaaSamples;
     }
     bool operator!=(const ViewSettings& o) const { return !(*this == o); }
 

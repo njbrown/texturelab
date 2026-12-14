@@ -13,6 +13,7 @@
 #include "scene.h"
 #include "shadertexture.h"
 
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QSharedPointer>
@@ -209,6 +210,16 @@ public:
     void setSceneData(const ScenePtr& scene, const PresentationScene& data);
     void setActiveScene(const ScenePtr& scene);
 
+    // A scene's saved render (PNG bytes), keyed by scene id: the file's
+    // gallery cover, written as <sceneId>.render.png. Kept out of the scene
+    // data so scene edits (and their undo) don't carry images around.
+    QHash<QString, QByteArray> sceneCovers;
+    // Empty removes it. Emits sceneCoverChanged.
+    void setSceneCover(const QString& sceneId, const QByteArray& png);
+    // The cover the web gallery shows: the active scene's render, else the
+    // first saved scene's that has one, else empty.
+    QByteArray galleryCover() const;
+
 private:
     // Each graph's interface as instances were last bound to it.
     QHash<QString, QJsonObject> boundInterfaces;
@@ -226,6 +237,7 @@ signals:
     void scenesChanged();
     void sceneChanged(const ScenePtr& scene);
     void activeSceneChanged();
+    void sceneCoverChanged(const QString& sceneId);
     void texturesChanged();
     void textureAdded(const TextureProjectPtr& texture, bool open);
     void textureRemoved(const TextureProjectPtr& texture);

@@ -5,6 +5,7 @@
 #include "libraries/library.h"
 #include "project.h"
 #include "props.h"
+#include "shadertexture.h"
 #include "package/assetstore.h"
 #include "package/tlab.h"
 #include <QApplication>
@@ -146,6 +147,35 @@ void Clipboard::copyItems(TextureProjectPtr project,
     if (!textureArray.isEmpty())
         root["textures"] = textureArray;
 
+    // The shader libraries those shaders include, and the ones those include.
+    if (project->document) {
+        QStringList todo;
+        for (const auto& v : textureArray) {
+            const QJsonObject entry = v.toObject();
+            if (entry["kind"].toString() != QLatin1String("shader"))
+                continue;
+            if (auto t = project->document->textureById(entry["id"].toString()); t && t->shader)
+                todo << t->shader->definition.includes;
+        }
+        QJsonArray libraryArray;
+        QSet<QString> done;
+        while (!todo.isEmpty()) {
+            const QString name = todo.takeFirst();
+            if (done.contains(name))
+                continue;
+            done.insert(name);
+            const ShaderLibrary* lib = project->document->shaderLibrary(name);
+            if (!lib)
+                continue;
+            libraryArray.append(QJsonObject{{"name", lib->name},
+                                            {"code", lib->code},
+                                            {"includes", QJsonArray::fromStringList(lib->includes)}});
+            todo << lib->includes;
+        }
+        if (!libraryArray.isEmpty())
+            root["shaderLibraries"] = libraryArray;
+    }
+
     // The images the copied nodes (and textures) use travel with them, so
     // pasting into another TextureLab (or after this one restarts) still
     // has the bytes. Within one session the store already has them.
@@ -195,7 +225,8 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
                            QList<CommentPtr>& outComments,
                            QList<FramePtr>& outFrames,
                            QList<PastedVariableLink>* outLinks,
-                           QList<TextureProjectPtr>* outTextures)
+                           QList<TextureProjectPtr>* outTextures,
+                           QList<ShaderLibrary>* outLibraries)
 {
     if (!project || !project->library)
         return false;
@@ -275,6 +306,22 @@ bool Clipboard::pasteItems(TextureProjectPtr project,
         if (!id.isEmpty() && !(document && document->textureById(id)))
             textureIdMap.insert(id, tlab::newTextureId());
     }
+    // Libraries the pasted shaders include that this file doesn't have. One
+    // it has under that name stays as it is: it's what this file means by it.
+    if (outLibraries && document)
+        for (const auto& v : root["shaderLibraries"].toArray()) {
+            const QJsonObject o = v.toObject();
+            ShaderLibrary lib;
+            lib.name = o["name"].toString();
+            lib.code = o["code"].toString();
+            for (const auto& inc : o["includes"].toArray())
+                if (inc.isString())
+                    lib.includes << inc.toString();
+            const bool listed = std::any_of(outLibraries->begin(), outLibraries->end(),
+                                            [&](const ShaderLibrary& l) { return l.name == lib.name; });
+            if (isValidLibraryName(lib.name) && !listed && !document->shaderLibrary(lib.name))
+                outLibraries->append(lib);
+        }
     auto remapRef = [&](QJsonObject& nodeObj) {
         if (nodeObj["typeName"].toString() != QLatin1String(TextureInstanceNode::kTypeName))
             return;

@@ -37,6 +37,8 @@ public:
     bool isRendering() const { return rendering; }
     void copyToClipboard();
     void saveToFile();
+    // Stores the last render in the file as its scene's gallery cover.
+    void useAsCover();
     const QImage& lastImage() const { return image; }
 
     // The file name Save suggests, without extension. Set by the host.
@@ -67,6 +69,8 @@ private:
     QPushButton* renderButton;
     QPushButton* copyButton;
     QPushButton* saveButton;
+    QPushButton* coverButton;
+    QLabel* coverNote;
     QProgressBar* progress;
     QLabel* preview;
     QLabel* info;
@@ -74,4 +78,5 @@ private:
     bool rendering = false;
     bool cancelled = false;
     QImage image;
+    QString imageSceneId; // the scene `image` is a render of
 };

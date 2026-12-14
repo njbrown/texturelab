@@ -11,6 +11,7 @@
 #include <QtTest>
 
 #include "viewer3d.h"
+#include "iblsampler.h"
 
 class TestViewer3D : public QObject {
     Q_OBJECT
@@ -343,6 +344,205 @@ private slots:
         const QImage image = viewer->renderImage(QSize(160, 120), 2);
         resetScene();
         compareWithReference(image, "spot-cube");
+    }
+
+    // Vignette and sharpen (spec §C4 step 4).
+
+    void vignetteDarkensTheCornersOnly()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Color;
+        s.backgroundColor = QColor(200, 200, 200);
+        const QImage plain = render(s, 1);
+        s.vignette = 1.0f;
+        const QImage vignetted = render(s, 1);
+        const QPoint centre(size.width() / 2, size.height() / 2 - 60); // background above the sphere
+        QCOMPARE(vignetted.pixelColor(centre), plain.pixelColor(centre));
+        QVERIFY2(vignetted.pixelColor(1, 1).red() < plain.pixelColor(1, 1).red() - 60,
+                 qPrintable(vignetted.pixelColor(1, 1).name()));
+
+        // Tiles join without a seam: the vignette is of the whole image.
+        viewer->setMaxRenderTile(64);
+        const QImage tiled = viewer->renderImage(size, 2);
+        viewer->setMaxRenderTile(0);
+        const QImage whole = viewer->renderImage(size, 2);
+        int off = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                off += qAbs(tiled.pixelColor(x, y).red() - whole.pixelColor(x, y).red()) > 2;
+        QVERIFY2(off < size.width() * size.height() / 200, qPrintable(QString::number(off)));
+
+        // Alpha is untouched.
+        s.background = ViewSettings::Background::Transparent;
+        const QImage clear = render(s, 1);
+        viewer->setViewSettings(ViewSettings());
+        QCOMPARE(clear.pixelColor(1, 1).alpha(), 0);
+    }
+
+    void sharpenRaisesEdgeContrast()
+    {
+        ViewSettings s;
+        s.background = ViewSettings::Background::Transparent;
+        const QImage soft = render(s, 2);
+        s.sharpen = 1.0f;
+        const QImage sharp = render(s, 2);
+        // Contrast across neighbours goes up; alpha stays as it was.
+        auto contrast = [&](const QImage& image) {
+            double sum = 0;
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 1; x < size.width(); ++x)
+                    sum += qAbs(image.pixelColor(x, y).red() - image.pixelColor(x - 1, y).red());
+            return sum;
+        };
+        QVERIFY2(contrast(sharp) > contrast(soft) * 1.1,
+                 qPrintable(QString("%1 vs %2").arg(contrast(sharp)).arg(contrast(soft))));
+        for (int y = 0; y < size.height(); y += 7)
+            for (int x = 0; x < size.width(); x += 7)
+                QCOMPARE(sharp.pixelColor(x, y).alpha(), soft.pixelColor(x, y).alpha());
+        // Supersampled or not, it works on the final pixels: tiling doesn't
+        // change it.
+        viewer->setMaxRenderTile(64);
+        const QImage tiled = viewer->renderImage(size, 2);
+        viewer->setMaxRenderTile(0);
+        int off = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                off += qAbs(tiled.pixelColor(x, y).red() - sharp.pixelColor(x, y).red()) > 2;
+        QVERIFY2(off < size.width() * size.height() / 200, qPrintable(QString::number(off)));
+        viewer->setViewSettings(ViewSettings());
+    }
+
+    // A point light above and to the left: its own cube map (spec §C4, C-4).
+    static ViewLight bulb(bool shadow = true)
+    {
+        ViewLight light;
+        light.type = ViewLight::Type::Point;
+        light.position = QVector3D(-2.0f, 3.0f, 1.0f);
+        light.intensity = 40.0f;
+        light.shadow.enabled = shadow;
+        light.shadow.resolution = 1024;
+        return light;
+    }
+
+    // Where the image is brightest on the sphere: the mean of its top pixels.
+    static QPointF brightSpot(const QImage& image)
+    {
+        QList<QPair<int, QPoint>> pixels;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                pixels.append({c.red() * 2 + c.green() * 7 + c.blue(), QPoint(x, y)});
+            }
+        std::sort(pixels.begin(), pixels.end(),
+                  [](const auto& a, const auto& b) { return a.first > b.first; });
+        QPointF sum;
+        const int n = 20;
+        for (int i = 0; i < n; ++i)
+            sum += pixels[i].second;
+        return sum / n;
+    }
+
+    // Outdoor Daylight's sun (spec §C7): a directional light from the HDRI's
+    // brightest spot lights the sphere where the HDRI itself does, however the
+    // environment is turned.
+    void sunFollowsTheBrightestSpotOfTheHdri()
+    {
+        QFile file(":assets/panorama.hdr");
+        QVERIFY(file.open(QFile::ReadOnly));
+        const QVector3D spot = brightestPanoramaDirection(file.readAll());
+        QVERIFY(!spot.isNull());
+        QVERIFY2(spot.y() > 0.0f, "the sun is in the sky");
+
+        for (float rotation : {0.0f, 60.0f, 120.0f, 180.0f, 240.0f, 300.0f}) {
+            const QVector3D toSun = rotatePanoramaDirection(spot, rotation);
+            viewer->loadEnvironment(":assets/panorama.hdr", rotation);
+            viewer->setCamera({0, 10, 7, {}, 45});
+            ViewSettings s;
+            s.background = ViewSettings::Background::Color;
+            s.backgroundColor = Qt::black;
+            const QPointF fromEnv = brightSpot(render(s, 2));
+
+            ViewLight sunLight;
+            sunLight.direction = -toSun;
+            sunLight.intensity = 3.0f;
+            viewer->setLights({sunLight});
+            s.environmentLighting = false;
+            const QPointF fromLight = brightSpot(render(s, 2));
+            viewer->setLights({});
+            const QPointF d = fromEnv - fromLight;
+            QVERIFY2(std::hypot(d.x(), d.y()) < size.width() * 0.08,
+                     qPrintable(QString("rotation %1: env %2,%3 light %4,%5")
+                                    .arg(rotation)
+                                    .arg(fromEnv.x())
+                                    .arg(fromEnv.y())
+                                    .arg(fromLight.x())
+                                    .arg(fromLight.y())));
+        }
+        viewer->loadEnvironment(":assets/panorama.hdr", 0.0f);
+        resetScene();
+    }
+
+    void pointLightCastsAShadow()
+    {
+        auto capture = [&](bool shadow) {
+            viewer->setLights({bulb(shadow)});
+            viewer->setFloor(floorUnder(-1.5f));
+            viewer->setCamera({0, 60, 10, {0, -0.5f, 0}, 45});
+            ViewSettings s;
+            s.background = ViewSettings::Background::Transparent;
+            s.environmentLighting = false;
+            return render(s, 2);
+        };
+        const QImage lit = capture(false);
+        const QImage shadowed = capture(true);
+        resetScene();
+
+        // The floor shows the shadow, on the side away from the light (the
+        // camera looks back along z: the light's -x is on screen right).
+        int left = 0, right = 0;
+        double sphereDiff = 0;
+        int spherePixels = 0;
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const QColor a = lit.pixelColor(x, y);
+                const QColor b = shadowed.pixelColor(x, y);
+                if (a.alpha() == 0) {
+                    if (b.alpha() > 128)
+                        (x < size.width() / 2 ? left : right)++;
+                    continue;
+                }
+                // The sphere: where it faces the light it's as lit as
+                // without shadows (no acne).
+                if (a.red() > 60) {
+                    sphereDiff += qAbs(a.red() - b.red());
+                    ++spherePixels;
+                }
+            }
+        QVERIFY2(left > 100, qPrintable(QString("%1 / %2").arg(left).arg(right)));
+        QVERIFY2(left > right * 4, qPrintable(QString("%1 / %2").arg(left).arg(right)));
+        QVERIFY(spherePixels > 100);
+        QVERIFY2(sphereDiff / spherePixels < 2.0, qPrintable(QString::number(sphereDiff / spherePixels)));
+    }
+
+    void shadowFixturePointAndSun()
+    {
+        // A 2D map and a cube map in one shader: slot 0 the sun, slot 1 the
+        // bulb.
+        ViewLight sunLight = sun();
+        sunLight.intensity = 1.5f;
+        ViewLight bulbLight = bulb();
+        bulbLight.position = QVector3D(2.5f, 2.5f, -1.5f);
+        viewer->setModel("cube");
+        viewer->setLights({sunLight, bulbLight});
+        viewer->setFloor(floorUnder(-1.0f));
+        viewer->setCamera({-30, 25, 9, {0, -0.5f, 0}, 45});
+        ViewSettings s;
+        s.background = ViewSettings::Background::Transparent;
+        s.environmentIntensity = 0.3f;
+        viewer->setViewSettings(s);
+        const QImage image = viewer->renderImage(QSize(160, 120), 2);
+        resetScene();
+        compareWithReference(image, "point-and-sun");
     }
 
     void shadowFixtureDisplacedPlane()

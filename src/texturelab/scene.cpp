@@ -3,6 +3,12 @@
 #include "meshdata.h"
 #include "package/assetstore.h"
 
+#include "iblsampler.h"
+
+#include <QBuffer>
+#include <QFile>
+#include <QImage>
+
 #include <QQuaternion>
 #include <QtMath>
 #include <QSet>
@@ -496,6 +502,8 @@ QJsonObject PresentationScene::toJson() const
     QJsonObject post = o.value("post").toObject();
     post.insert("tonemapper", tonemapperName(view.tonemapper));
     post.insert("exposure", double(view.exposure));
+    post.insert("vignette", double(view.vignette));
+    post.insert("sharpen", double(view.sharpen));
     o.insert("post", post);
 
     QJsonObject renderJson = o.value("render").toObject();
@@ -572,6 +580,8 @@ PresentationScene PresentationScene::fromJson(const QJsonObject& json)
     const QJsonObject post = json.value("post").toObject();
     s.view.tonemapper = tonemapperFromName(post.value("tonemapper").toString(), s.view.tonemapper);
     s.view.exposure = number(post, "exposure", s.view.exposure);
+    s.view.vignette = qBound(0.0f, float(number(post, "vignette", s.view.vignette)), 1.0f);
+    s.view.sharpen = qBound(0.0f, float(number(post, "sharpen", s.view.sharpen)), 1.0f);
 
     const QJsonObject render = json.value("render").toObject();
     s.supersampling = qBound(1, render.value("supersampling").toInt(s.supersampling), 4);
@@ -710,6 +720,141 @@ PresentationScene PresentationScene::defaultStudio()
     s.floor.snapToObject = true;
     s.floor.opacity = 0.85f;
     return s;
+}
+
+PresentationScene PresentationScene::productOnWhite()
+{
+    PresentationScene s;
+    s.name = QStringLiteral("Product");
+    s.view.background = ViewSettings::Background::Gradient;
+    s.view.gradientTop = QColor(252, 252, 252);
+    s.view.gradientBottom = QColor(226, 226, 230);
+    s.view.environmentIntensity = 0.7f;
+    s.camera().fov = 30.0f;
+    s.camera().distance = 12.0f;
+    s.camera().pitch = 18.0f;
+    s.camera().yaw = -25.0f;
+
+    // Large and soft: a wide cone from high above, slightly in front.
+    SceneLight top;
+    top.id = QStringLiteral("l1");
+    top.name = QStringLiteral("Overhead");
+    top.type = SceneLight::Type::Spot;
+    top.position = QVector3D(0.0f, 7.0f, -1.5f);
+    top.target = QVector3D(0.0f, 0.0f, 0.0f);
+    top.innerAngle = 30.0f;
+    top.outerAngle = 55.0f;
+    top.color = QVector3D(1.0f, 0.98f, 0.96f);
+    top.intensity = 110.0f;
+    top.shadow.enabled = true;
+    top.shadow.softness = 6.0f;
+    s.lights = {top};
+
+    s.hasFloor = true;
+    s.floor.snapToObject = true;
+    s.floor.opacity = 0.55f;
+
+    s.render.transparentBackground = true;
+    return s;
+}
+
+PresentationScene PresentationScene::darkDramatic()
+{
+    PresentationScene s;
+    s.name = QStringLiteral("Dramatic");
+    s.view.background = ViewSettings::Background::Gradient;
+    s.view.gradientTop = QColor(30, 30, 36);
+    s.view.gradientBottom = QColor(6, 6, 8);
+    s.view.environmentLighting = false;
+    s.view.vignette = 0.4f;
+    s.camera().fov = 35.0f;
+    s.camera().distance = 11.0f;
+    s.camera().pitch = 8.0f;
+    s.camera().yaw = -15.0f;
+
+    // Behind the object (the default camera is at -Z), up and to the side,
+    // so it draws a bright edge; a hard shadow falls towards the camera.
+    SceneLight rim;
+    rim.id = QStringLiteral("l1");
+    rim.name = QStringLiteral("Rim");
+    rim.type = SceneLight::Type::Spot;
+    rim.position = QVector3D(-4.0f, 2.5f, 3.0f);
+    rim.target = QVector3D(0.0f, 0.0f, 0.0f);
+    rim.innerAngle = 18.0f;
+    rim.outerAngle = 28.0f;
+    rim.color = QVector3D(1.0f, 0.93f, 0.85f);
+    rim.intensity = 160.0f;
+    rim.shadow.enabled = true;
+    rim.shadow.softness = 0.5f;
+    s.lights = {rim};
+
+    s.hasFloor = true;
+    s.floor.snapToObject = true;
+    s.floor.opacity = 0.9f;
+    return s;
+}
+
+PresentationScene PresentationScene::outdoorDaylight(const QByteArray& hdr)
+{
+    PresentationScene s;
+    s.name = QStringLiteral("Outdoor");
+    s.environment = QString::fromLatin1(OutdoorEnvironment);
+    const BuiltinEnvironment* env = findEnvironment(s.environment);
+    s.environmentRotation = env ? env->rotation : 0.0f;
+    s.view.background = ViewSettings::Background::Blurred;
+    s.view.backgroundBlur = 0.15f;
+    s.view.environmentIntensity = 0.8f;
+    s.camera().fov = 35.0f;
+    s.camera().distance = 11.0f;
+    s.camera().pitch = 12.0f;
+    s.camera().yaw = -20.0f;
+
+    SceneLight sun;
+    sun.id = QStringLiteral("l1");
+    sun.name = QStringLiteral("Sun");
+    sun.color = QVector3D(1.0f, 0.95f, 0.86f);
+    sun.intensity = 3.0f;
+    sun.shadow.enabled = true;
+    sun.shadow.softness = 1.0f;
+
+    QByteArray bytes = hdr;
+    if (bytes.isEmpty() && env) {
+        QFile file(env->resourcePath);
+        if (file.open(QFile::ReadOnly))
+            bytes = file.readAll();
+    }
+    const QVector3D spot = brightestPanoramaDirection(bytes);
+    if (!spot.isNull()) {
+        // Light travels from the spot, as the panorama is turned in the scene.
+        sun.direction = -rotatePanoramaDirection(spot, s.environmentRotation);
+        // Shadows need it above the horizon (an overcast sky can peak low).
+        if (sun.elevation() < 10.0f)
+            sun.setAngles(sun.azimuth(), 10.0f);
+    } else {
+        sun.setAngles(-40.0f, 45.0f);
+    }
+    s.lights = {sun};
+
+    s.hasFloor = true;
+    s.floor.snapToObject = true;
+    s.floor.opacity = 0.8f;
+    return s;
+}
+
+QByteArray PresentationScene::coverFromRender(const QImage& render)
+{
+    if (render.isNull())
+        return QByteArray();
+    QImage image = render.convertToFormat(render.hasAlphaChannel() ? QImage::Format_RGBA8888
+                                                                   : QImage::Format_RGB888);
+    if (image.width() > CoverMaxSize || image.height() > CoverMaxSize)
+        image = image.scaled(CoverMaxSize, CoverMaxSize, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return png;
 }
 
 const QList<BuiltinEnvironment>& PresentationScene::builtinEnvironments()

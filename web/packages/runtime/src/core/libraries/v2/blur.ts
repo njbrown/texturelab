@@ -25,9 +25,18 @@ export class BlurNodeV2 extends TextureNode {
             vec2 offset;
 
             float sigma = float(prop_samples) * 0.25;
-            
-            for (int x = -prop_samples / 2; x < prop_samples / 2; ++x) {
-                for (int y = -prop_samples / 2; y < prop_samples / 2; ++y) {
+            int half_samples = prop_samples / 2;
+            // 0 or 1 samples: nothing to average (it was 0/0, a NaN).
+            if (half_samples < 1)
+                return texture(sp, uv).rgb;
+
+            // As the desktop: ~1e10 fetches per draw stays under GPU watchdogs.
+            float tapBudget = 1.0e10 / (_textureSize.x * _textureSize.y);
+            int maxHalf = max(1, int(sqrt(tapBudget) * 0.5));
+            int stride = (half_samples + maxHalf - 1) / maxHalf;
+
+            for (int x = -half_samples; x < half_samples; x += stride) {
+                for (int y = -half_samples; y < half_samples; y += stride) {
                     offset = vec2(x, y);
                     weight = gaussian(offset, sigma);
                     col += texture(sp, uv + scale * offset).rgb * weight;

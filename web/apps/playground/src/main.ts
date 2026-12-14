@@ -259,8 +259,10 @@ function showGate(project: TextureProject, lost?: { title?: string }): void {
             ui.gateNotes.append(li);
         }
     }
-    ui.gateThumb.hidden = !project.thumbnailUrl;
-    if (project.thumbnailUrl) ui.gateThumb.src = project.thumbnailUrl;
+    // The scene render saved as the file's cover, else the texture thumbnail.
+    const still = project.coverUrl || project.thumbnailUrl;
+    ui.gateThumb.hidden = !still;
+    if (still) ui.gateThumb.src = still;
     ui.gate.hidden = false;
 }
 

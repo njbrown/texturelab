@@ -59,6 +59,9 @@ void setContext(const char* name, const Fields& fields);
 
 // Capture a handled exception (e.g. from a catch block) as a Sentry error event.
 void captureException(const std::string& message);
+// `text` with file paths and file: URLs replaced by "<path>". Every message
+// and string field sent goes through it.
+std::string scrubPaths(const std::string& text);
 void captureException(const std::string& message, const Fields& data);
 
 } // namespace Telemetry

@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "ajv": "^8.20.0",
     "playwright-core": "^1.55.0",
     "typescript": "~5.9.3"
   }

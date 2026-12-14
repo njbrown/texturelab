@@ -469,9 +469,17 @@ ReadResult readPackage(const QByteArray& bytes)
         auto scene = ScenePtr::create(PresentationScene::fromJson(sceneDoc.object()));
         scene->id = id;
         scene->name = entry.value("name").toString(scene->name);
+        // Its saved render, the gallery cover: only under its own flat
+        // name, and only a PNG. A bad one is dropped, not the scene.
+        const QString render = entry.value("render").toString();
+        if (render == id + QStringLiteral(".render.png"))
+            if (const auto png = entryBytes(render);
+                png && AssetStore::sniffImageMime(*png) == QLatin1String("image/png"))
+                r.sceneCovers.insert(id, *png);
         entry.remove("id");
         entry.remove("name");
         entry.remove("path");
+        entry.remove("render");
         scene->manifestEntry = entry;
         sceneIds.insert(id);
         r.scenes.append(scene);
@@ -771,6 +779,12 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
         entry.insert("id", scene->id);
         entry.insert("name", scene->name);
         entry.insert("path", name);
+        entry.remove("render");
+        if (const QByteArray cover = document.sceneCovers.value(scene->id); !cover.isEmpty()) {
+            const QString renderName = scene->id + QStringLiteral(".render.png");
+            entry.insert("render", renderName);
+            sceneFiles.append({renderName, cover});
+        }
         sceneEntries.append(entry);
     }
     QJsonArray optional;
@@ -807,7 +821,7 @@ WriteResult write(TextureDocument& document, const QByteArray& thumbnailPng,
     for (const auto& [name, bytes] : graphs)
         add(name, bytes, true);
     for (const auto& [name, bytes] : sceneFiles)
-        add(name, bytes, true);
+        add(name, bytes, !name.endsWith(QLatin1String(".png"))); // PNGs are compressed
     result.thumbnail = thumbnailPng.isEmpty() ? pkg.thumbnail : thumbnailPng;
     if (!result.thumbnail.isEmpty())
         add(QStringLiteral("thumbnail.png"), result.thumbnail, false);

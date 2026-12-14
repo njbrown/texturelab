@@ -85,6 +85,8 @@ struct ReadResult {
     // manifest order, and the one the 3D view showed.
     QList<ScenePtr> scenes;
     QString activeSceneId;
+    // Their saved renders (<sceneId>.render.png), by scene id.
+    QHash<QString, QByteArray> sceneCovers;
 
     // Shared shader libraries (§B3.4), in manifest order.
     QList<ShaderLibrary> shaderLibraries;

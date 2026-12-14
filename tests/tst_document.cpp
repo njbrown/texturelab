@@ -13,6 +13,9 @@
 #include "props.h"
 #include "textureinstancenode.h"
 #include "undo/documentcommands.h"
+#include "telemetry.h"
+#include "undo/extracttexturecommand.h"
+#include "iblsampler.h"
 
 #include <QBuffer>
 #include <QJsonArray>
@@ -80,6 +83,11 @@ class TestDocument : public QObject {
 
 private slots:
     void wrapGivesOneTexture();
+    void sceneTemplates();
+    void sceneCoverIsSavedInTheFile();
+    void instanceEnumOffersOnlyEnabledOptions();
+    void extractRefusesASelectionThatLoopsOutside();
+    void telemetryScrubsPaths();
     void ensureTextureIdsMakesThemUnique();
     void uniqueTextureNames();
     void savesAndOpensSeveralTextures();
@@ -526,7 +534,12 @@ void TestDocument::sceneKeepsUnknownKeys()
 
     auto scene = PresentationScene::fromJson(json);
     scene.view.exposure = 1.0f; // an edit
+    scene.view.vignette = 0.25f;
+    scene.view.sharpen = 0.5f;
     const QJsonObject out = scene.toJson();
+    const auto back = PresentationScene::fromJson(out);
+    QCOMPARE(back.view.vignette, 0.25f);
+    QCOMPARE(back.view.sharpen, 0.5f);
     QCOMPARE(out.value("timeline").toObject().value("frames").toInt(), 120);
     QVERIFY(out.value("environment").toObject().value("future").toBool());
     QVERIFY(out.value("lights").toArray()[0].toObject().contains("shadow"));
@@ -711,6 +724,117 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
     QVERIFY(studio.hasFloor && studio.floor.snapToObject);
     QCOMPARE(studio.shadowCasterCount(), 1);
     QVERIFY(studio.lights[0].castsShadow());
+}
+
+// Spec §C8: a scene's saved render goes in the file as <sceneId>.render.png,
+// the web gallery's cover.
+void TestDocument::sceneCoverIsSavedInTheFile()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    QUndoStack stack;
+    const auto preview = doc->activeScene;
+    QVERIFY(preview->implicit);
+    QVERIFY(doc->galleryCover().isEmpty());
+
+    // Big renders shrink to fit; alpha stays.
+    QImage render(3200, 1000, QImage::Format_RGBA64);
+    render.fill(QColor(10, 200, 30, 128));
+    const QByteArray png = PresentationScene::coverFromRender(render);
+    const QImage cover = QImage::fromData(png, "PNG");
+    QCOMPARE(cover.size(), QSize(1600, 500));
+    QVERIFY(cover.hasAlphaChannel());
+    QCOMPARE(cover.pixelColor(5, 5).alpha(), 128);
+
+    // On the unedited Preview: it becomes a saved scene, or the cover would
+    // be lost. Undo puts both back.
+    QSignalSpy changed(doc.data(), &TextureDocument::sceneCoverChanged);
+    stack.push(new SceneCoverCommand(doc, preview, png));
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(!preview->implicit);
+    QCOMPARE(doc->galleryCover(), png);
+    stack.undo();
+    QVERIFY(preview->implicit);
+    QVERIFY(doc->sceneCovers.isEmpty());
+    stack.redo();
+
+    auto read = tlab::readBytes(tlab::write(*doc, {}, "test").bytes);
+    QVERIFY(read.ok);
+    QCOMPARE(read.sceneCovers.value(preview->id), png);
+    QVERIFY(!read.scenes[0]->manifestEntry.contains("render"));
+    auto again = Project::loadDocument(read);
+    QCOMPARE(again->sceneCovers.value(preview->id), png);
+    QCOMPARE(again->galleryCover(), png);
+
+    // The active scene's cover wins; removing it falls back to another's.
+    auto studio = ScenePtr::create(PresentationScene::defaultStudio());
+    studio->id = again->newSceneId();
+    QUndoStack stack2;
+    stack2.push(new AddSceneCommand(again, studio, 1));
+    QCOMPARE(again->galleryCover(), png);
+    const QByteArray other = PresentationScene::coverFromRender(QImage(4, 4, QImage::Format_RGB32));
+    stack2.push(new SceneCoverCommand(again, studio, other));
+    QCOMPARE(again->galleryCover(), other);
+    stack2.push(new SceneCoverCommand(again, studio, QByteArray()));
+    QCOMPARE(again->galleryCover(), png);
+
+    // A removed scene's cover isn't written; neither is one that isn't a PNG.
+    again->setSceneCover(studio->id, "not a png");
+    const auto reread = tlab::readBytes(tlab::write(*again, {}, "test").bytes);
+    QCOMPARE(reread.sceneCovers.size(), 1);
+    QVERIFY(!reread.sceneCovers.contains(studio->id));
+    stack2.push(new RemoveSceneCommand(again, studio));
+    QCOMPARE(tlab::readBytes(tlab::write(*again, {}, "test").bytes).sceneCovers.keys(),
+             QList<QString>{preview->id});
+}
+
+// Spec §C7: the New Scene templates, each saved and read back unchanged.
+void TestDocument::sceneTemplates()
+{
+    QFile hdr(TEXTURELAB_FIXTURES_DIR "/../../public/assets/env/sunny_rose_garden_1k.hdr");
+    QVERIFY(hdr.open(QFile::ReadOnly));
+    const QByteArray bytes = hdr.readAll();
+
+    const auto product = PresentationScene::productOnWhite();
+    const auto dramatic = PresentationScene::darkDramatic();
+    const auto outdoor = PresentationScene::outdoorDaylight(bytes);
+    for (const auto* scene : {&product, &dramatic, &outdoor}) {
+        QCOMPARE(PresentationScene::fromJson(scene->toJson()), *scene);
+        QVERIFY(scene->hasFloor && scene->floor.snapToObject);
+        QCOMPARE(scene->shadowCasterCount(), 1);
+    }
+
+    // Product on White: one big soft overhead spot, a light gradient, a
+    // transparent render.
+    QCOMPARE(product.lights[0].type, SceneLight::Type::Spot);
+    QVERIFY(product.lights[0].position.y() > 5.0f);
+    QVERIFY(product.lights[0].shadow.softness >= 4.0f);
+    QCOMPARE(product.view.background, ViewSettings::Background::Gradient);
+    QVERIFY(product.view.gradientTop.lightness() > 240);
+    QVERIFY(product.render.transparentBackground);
+
+    // Dark Dramatic: lights only, a hard spot from behind (the camera is at
+    // -Z), dark.
+    QVERIFY(!dramatic.view.environmentLighting);
+    QCOMPARE(dramatic.lights[0].type, SceneLight::Type::Spot);
+    QVERIFY(dramatic.lights[0].position.z() > 0.0f);
+    QVERIFY(dramatic.lights[0].shadow.softness <= 1.0f);
+    QVERIFY(dramatic.view.gradientTop.lightness() < 50);
+
+    // Outdoor Daylight: the sun comes from the HDRI's brightest spot as the
+    // environment is turned (tst_viewer3d checks that against a render).
+    QCOMPARE(outdoor.environment, QString(PresentationScene::OutdoorEnvironment));
+    QCOMPARE(outdoor.environmentRotation,
+             PresentationScene::findEnvironment(outdoor.environment)->rotation);
+    const QVector3D spot = brightestPanoramaDirection(bytes);
+    QVERIFY(spot.y() > 0.2f);
+    const QVector3D expected = -rotatePanoramaDirection(spot, outdoor.environmentRotation);
+    QVERIFY2((outdoor.lights[0].direction - expected).length() < 1e-4f,
+             qPrintable(QString("az %1 el %2")
+                            .arg(outdoor.lights[0].azimuth())
+                            .arg(outdoor.lights[0].elevation())));
+    // Without the panorama (no app resources here) it still has a sun.
+    const auto fallback = PresentationScene::outdoorDaylight(QByteArray("not an hdr"));
+    QCOMPARE(qRound(fallback.lights[0].elevation()), 45);
 }
 
 // Spec §C3 (C-3): several objects with transforms and channel bindings,
@@ -1013,6 +1137,76 @@ void TestDocument::graphInstanceTakesTheInterface()
     // Renamed: the node follows.
     doc->renameTexture(tile, "Brick");
     QCOMPARE(node->title, QString("Brick"));
+}
+
+// A graph used as a node offers only the enum options its variable enables,
+// under the variable's labels.
+void TestDocument::instanceEnumOffersOnlyEnabledOptions()
+{
+    auto host = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(host);
+    auto child = TextureProject::createEmpty();
+    child->name = "Child";
+    doc->insertTexture(1, child);
+    auto blend = addGraphNode(child, "blend", "c_blend");
+    addGraphNode(child, "output", "o_out");
+    Prop* enumProp = nullptr;
+    for (auto* p : blend->props)
+        if (p->type == PropType::Enum && static_cast<EnumProp*>(p)->values.size() >= 3)
+            enumProp = p;
+    QVERIFY(enumProp);
+    auto mode = TextureVariable::createFromProp(enumProp, "mode", "Mode");
+    mode->id = "v_mode";
+    mode->links.append(VariableLink{"c_blend", enumProp->name});
+    mode->options = {EnumOption{2, "Two"}, EnumOption{0, "Zero"}};
+    child->variables << mode;
+
+    auto node = useTexture(host, child, "inst");
+    doc->bindAllInstances();
+    auto* e = static_cast<EnumProp*>(node->props.value("v_mode"));
+    QVERIFY(e);
+    QCOMPARE(e->offered, QList<int>({2, 0}));
+    QCOMPARE(e->values[2], QString("Two"));
+
+}
+
+// The crash-report consent promises no file names or folder paths: every
+// message and string field goes through scrubPaths.
+void TestDocument::telemetryScrubsPaths()
+{
+    auto scrub = [](const char* s) { return QString::fromStdString(Telemetry::scrubPaths(s)); };
+    QCOMPARE(scrub("Could not open /home/ann/Projects/secret.tlab for writing"),
+             QString("Could not open <path> for writing"));
+    QCOMPARE(scrub("Failed to load \"/home/ann/My Textures/a b.tlab\": denied"),
+             QString("Failed to load \"<path>\": denied"));
+    QCOMPARE(scrub("C:\\Users\\ann\\Desktop\\x.png missing"), QString("<path> missing"));
+    QCOMPARE(scrub("url file:///Users/ann/x.hdr"), QString("url <path>"));
+    QCOMPARE(scrub("saved to ~/Documents/x.tlab"), QString("saved to <path>"));
+    QCOMPARE(scrub("unc \\\\server\\share\\x"), QString("unc <path>"));
+    // Not paths: ratios, GLSL logs, sizes, a lone slash.
+    QCOMPARE(scrub("changed resolution to 4096 (1/2 speed)"),
+               QString("changed resolution to 4096 (1/2 speed)"));
+    QCOMPARE(scrub("0:12(3): error: `input' undeclared"),
+             QString("0:12(3): error: `input' undeclared"));
+    QCOMPARE(scrub("a / b and and/or"), QString("a / b and and/or"));
+}
+
+// Create Texture from Selection on A and C of A -> B -> C would make B feed
+// the new node and the node feed B: refused, as a cycle.
+void TestDocument::extractRefusesASelectionThatLoopsOutside()
+{
+    auto t = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(t);
+    auto a = addGraphNode(t, "color", "a");
+    auto b = addGraphNode(t, "blend", "b");
+    auto c = addGraphNode(t, "blend", "c");
+    t->addConnection(a, b, "source");
+    t->addConnection(b, c, "source");
+    QVERIFY(ExtractTextureCommand::routesOutside(t, {"a", "c"}));
+    QVERIFY(ExtractTextureCommand::extractable(t, {"a", "c"}).isEmpty());
+    QVERIFY(!ExtractTextureCommand::routesOutside(t, {"a", "b", "c"}));
+    QCOMPARE(ExtractTextureCommand::extractable(t, {"a", "b", "c"}).size(), 3);
+    QCOMPARE(ExtractTextureCommand::extractable(t, {"a", "b"}).size(), 2);
 }
 
 // Overrides, the seed offset and connections to any output survive a save

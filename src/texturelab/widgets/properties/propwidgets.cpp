@@ -224,19 +224,30 @@ EnumPropWidget::EnumPropWidget()
 
     this->setFixedHeight(80);
 
-    connect(comboBox, &QComboBox::currentIndexChanged,
-            [=](int val) { emit valueChanged(val); });
+    connect(comboBox, &QComboBox::currentIndexChanged, [=](int item) {
+        if (item >= 0)
+            emit valueChanged(comboBox->itemData(item).toInt());
+    });
 }
 
 void EnumPropWidget::setProp(EnumProp* prop)
 {
     label->setText(prop->displayName);
 
-    for (auto item : prop->values) {
-        comboBox->addItem(item);
-    }
-
-    comboBox->setCurrentIndex(prop->index);
+    // Items carry the enum index they stand for, so a subset maps back.
+    QList<int> indices = prop->offered;
+    if (indices.isEmpty())
+        for (int i = 0; i < prop->values.size(); ++i)
+            indices.append(i);
+    for (int i : indices)
+        if (i >= 0 && i < prop->values.size())
+            comboBox->addItem(prop->values[i], i);
+    if (!indices.contains(prop->index))
+        comboBox->addItem(prop->index >= 0 && prop->index < prop->values.size()
+                              ? prop->values[prop->index]
+                              : QString::number(prop->index),
+                          prop->index); // shown as it is, not silently changed
+    comboBox->setCurrentIndex(comboBox->findData(prop->index));
 
     this->prop = prop;
 }

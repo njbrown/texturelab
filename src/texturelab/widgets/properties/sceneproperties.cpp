@@ -338,6 +338,10 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
                 });
         addFloat("Exposure", s.view.exposure, -5, 5, 0.05, "exposure",
                  [](PresentationScene& x, float v) { x.view.exposure = v; });
+        addFloat("Vignette", s.view.vignette, 0, 1, 0.01, "vignette",
+                 [](PresentationScene& x, float v) { x.view.vignette = v; });
+        addFloat("Sharpen", s.view.sharpen, 0, 1, 0.01, "sharpen",
+                 [](PresentationScene& x, float v) { x.view.sharpen = v; });
         const QList<int> samples = {0, 2, 4, 8};
         addEnum("Antialiasing", {"Off", "2x MSAA", "4x MSAA", "8x MSAA"},
                 samples.indexOf(s.view.msaaSamples <= 1 ? 0 : s.view.msaaSamples),
@@ -437,15 +441,9 @@ void PropertiesWidget::setSceneItem(const TextureDocumentPtr& documentRef,
                      });
         }
 
-        // Shadows (spec §C4): directional and spot. At most four lights
-        // cast; past that the toggle explains why it does nothing.
-        if (light->type == SceneLight::Type::Point) {
-            auto* note = new QLabel("Point lights don't cast shadows yet.");
-            note->setWordWrap(true);
-            note->setEnabled(false);
-            layout->addWidget(note);
-        }
-        else {
+        // Shadows (spec §C4). At most four lights cast; past that the
+        // toggle explains why it does nothing.
+        {
             title("Shadow");
             addBool("Cast Shadows", light->shadow.enabled, [=](PresentationScene& x, bool v) {
                 with(x, [&](SceneLight& l) { l.shadow.enabled = v; });

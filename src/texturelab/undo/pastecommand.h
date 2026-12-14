@@ -2,6 +2,7 @@
 
 #include "../clipboard.h"
 #include "../models.h"
+#include "../shadertexture.h"
 #include <QPointF>
 #include <QUndoCommand>
 
@@ -39,4 +40,6 @@ private:
     // Textures the pasted nodes use that the file didn't have: added with
     // the paste, removed by its undo.
     QList<TextureProjectPtr> _textures;
+    // Shader libraries those textures include that the file didn't have.
+    QList<ShaderLibrary> _libraries;
 };

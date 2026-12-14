@@ -54,13 +54,13 @@ struct SceneLight {
     QVector3D target = {0, 0, 0};
     float innerAngle = 20.0f;
     float outerAngle = 35.0f;
-    // Point lights cast none yet (cube maps are C-4).
+    // Point lights use a depth cube map.
     SceneShadow shadow;
     bool visible = true;
 
     // The way a directional or spot light travels.
     QVector3D aimDirection() const;
-    bool castsShadow() const { return shadow.enabled && type != Type::Point; }
+    bool castsShadow() const { return shadow.enabled; }
 
     QJsonObject extra; // keys this version doesn't know
 
@@ -282,6 +282,22 @@ struct PresentationScene {
     // A blurred studio background at lower intensity, with a warm key, a
     // cool fill and a rim light.
     static PresentationScene defaultStudio();
+    // A white gradient, one large soft spot from overhead and a catcher
+    // floor with a soft contact shadow; renders on transparent by default.
+    static PresentationScene productOnWhite();
+    // Lights only (no image based lighting): a hard rim spot from behind
+    // against a dark gradient, with a vignette.
+    static PresentationScene darkDramatic();
+    // An outdoor HDRI with a sun lined up with its brightest spot. `hdr` is
+    // the panorama's file; empty reads the built-in one. If it can't be
+    // decoded the sun keeps a fixed afternoon angle.
+    static PresentationScene outdoorDaylight(const QByteArray& hdr = QByteArray());
+    static constexpr const char* OutdoorEnvironment = "builtin:sunny_rose_garden";
+
+    // A render as a gallery cover (<sceneId>.render.png): an 8-bit PNG,
+    // alpha kept, scaled down to fit CoverMaxSize on its longer side.
+    static constexpr int CoverMaxSize = 1600;
+    static QByteArray coverFromRender(const QImage& render);
 
     static const QList<BuiltinEnvironment>& builtinEnvironments();
     static const BuiltinEnvironment* findEnvironment(const QString& id);

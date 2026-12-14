@@ -15,6 +15,7 @@
 #include "shaderconvert.h"
 #include "libraries/libversion.h"
 #include "undo/documentcommands.h"
+#include "clipboard.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -156,6 +157,7 @@ private slots:
     void multiOutputCodeRewrites();
     void multiOutputShadersSaveAndRequireTheFeature();
     void includesResolveInDependencyOrder();
+    void pastedShadersBringTheirLibraries();
     void includeProblemsAndLibraryLines();
     void librariesRoundTripAndRequireTheFeature();
     void libraryEditsUndo();
@@ -1093,6 +1095,59 @@ void TestShaderTexture::libraryEditsUndo()
     stack.undo();
     QVERIFY(f.doc->shaderLibraries.isEmpty());
     QVERIFY(f.shader->shader->includeProblems.isEmpty());
+}
+
+// A shader pasted into another file brings the libraries it includes, and
+// the ones those include, unless that file has a library of the name.
+void TestShaderTexture::pastedShadersBringTheirLibraries()
+{
+    auto graph = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(graph);
+    doc->insertShaderLibrary(0, lib("base", "float base1() { return 1.0; }"));
+    doc->insertShaderLibrary(1, lib("noise", "float noise1() { return base1(); }", {"base"}));
+    doc->insertShaderLibrary(2, lib("unused", "float unused1() { return 0.0; }"));
+    auto def = shadersource::filterTemplateDefinition().toJson();
+    def["includes"] = QJsonArray{"noise"};
+    auto shader = Project::createShaderTexture(def, shadersource::filterTemplateCode());
+    shader->name = "Uses Noise";
+    doc->insertTexture(1, shader);
+    auto* inst = new TextureInstanceNode();
+    inst->refTextureId = shader->textureId;
+    inst->id = "inst";
+    graph->addNode(TextureNodePtr(inst));
+    doc->bindAllInstances();
+    Clipboard::copyItems(graph, {"inst"}, {}, {});
+
+    auto other = TextureProject::createEmpty();
+    auto otherDoc = TextureDocument::wrap(other);
+    otherDoc->insertShaderLibrary(0, lib("base", "float base1() { return 2.0; }"));
+    QList<TextureNodePtr> nodes;
+    QList<ConnectionPtr> connections;
+    QList<CommentPtr> comments;
+    QList<FramePtr> frames;
+    QList<TextureProjectPtr> textures;
+    QList<ShaderLibrary> libraries;
+    QVERIFY(Clipboard::pasteItems(other, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures, &libraries));
+    QCOMPARE(textures.size(), 1);
+    // "base" is the other file's own; "unused" isn't included by anything.
+    QCOMPARE(libraries.size(), 1);
+    QCOMPARE(libraries[0], lib("noise", "float noise1() { return base1(); }", {"base"}));
+
+    // Added as the paste command does, the shader resolves its includes.
+    for (const auto& l : libraries)
+        otherDoc->insertShaderLibrary(int(otherDoc->shaderLibraries.size()), l);
+    otherDoc->insertTexture(1, textures[0], false);
+    QCOMPARE(textures[0]->shader->includes.size(), 2);
+    QVERIFY(textures[0]->shader->includeProblems.isEmpty());
+
+    // The same file: nothing comes along.
+    libraries.clear();
+    textures.clear();
+    nodes.clear();
+    QVERIFY(Clipboard::pasteItems(graph, {}, nodes, connections, comments, frames, nullptr,
+                                  &textures, &libraries));
+    QVERIFY(libraries.isEmpty());
 }
 
 QTEST_MAIN(TestShaderTexture)

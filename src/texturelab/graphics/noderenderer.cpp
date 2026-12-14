@@ -474,6 +474,10 @@ ScopedTextureParams::ScopedTextureParams(QOpenGLFunctions_3_2_Core* glFuncs,
     : gl(glFuncs), tex(textureId)
 {
     gl->glBindTexture(GL_TEXTURE_2D, tex);
+    gl->glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &saved[0]);
+    gl->glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &saved[1]);
+    gl->glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &saved[2]);
+    gl->glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &saved[3]);
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
@@ -483,7 +487,12 @@ ScopedTextureParams::ScopedTextureParams(QOpenGLFunctions_3_2_Core* glFuncs,
 
 ScopedTextureParams::~ScopedTextureParams()
 {
-    RenderResourceCache::applyDefaultTextureParams(gl, tex);
+    gl->glBindTexture(GL_TEXTURE_2D, tex);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, saved[0]);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, saved[1]);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, saved[2]);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, saved[3]);
+    gl->glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 // ============================================================================

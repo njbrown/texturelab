@@ -1,0 +1,187 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/njbrown/texturelab/master/docs/schema/shader.schema.json",
+    "title": "TextureLab shader texture interface (<textureId>.shader.json)",
+    "description": "The interface of a shader texture (spec §B3.1): its inputs, parameters and outputs. The GLSL is the sibling <textureId>.shader.glsl. Unknown keys are kept on round-trip at the top level and in every port and parameter, so they are allowed. Some rules can't be expressed here and are checked by ShaderDefinition::validate() (desktop) and validateShaderDefinition() (web): ids unique across inputs, params and outputs; GLSL names unique (inputs as <name> and <name>_connected, params as prop_<name>, outputs as out_<name>); input names not reserved; numeric defaults inside min..max; the WebGL2 budgets of 200 uniform vectors and 15 samplers. A shader.json that fails those still loads (the texture shows its problems) and is written back unchanged until edited.",
+    "type": "object",
+    "required": ["outputs"],
+    "properties": {
+        "version": {
+            "description": "Version of this definition's layout; 1.",
+            "type": "integer",
+            "minimum": 1
+        },
+        "inputs": {
+            "description": "Image inputs, sampled as uniforms named after them (plus a bool <name>_connected).",
+            "type": "array",
+            "items": { "$ref": "#/$defs/port" }
+        },
+        "params": {
+            "description": "Parameters, as prop_<name> uniforms. They are the texture's public parameters when used through an `@texture` node.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/param" }
+        },
+        "outputs": {
+            "description": "1 to 4 outputs (WebGL2's guaranteed draw buffers). More than one needs the multiOutput feature.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": { "$ref": "#/$defs/port" }
+        },
+        "clampOutput": {
+            "description": "Clamp the outputs to 0..1. true when absent.",
+            "type": "boolean"
+        },
+        "includes": {
+            "description": "Names of the manifest's shaderLibraries this shader includes, in order. Unknown names are reported as problems, not file errors.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/flatId" }
+        },
+        "preview": {
+            "description": "Standalone preview settings (spec §B4.3): what feeds each input when the shader is shown on its own. Written only when set.",
+            "type": "object",
+            "properties": {
+                "inputs": {
+                    "description": "Input id -> its preview source.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "required": ["source"],
+                        "properties": {
+                            "source": { "enum": ["color", "image"] },
+                            "color": { "description": "source \"color\": the colour.", "$ref": "#/$defs/rgba" },
+                            "image": { "description": "source \"image\": an embedded image.", "$ref": "#/$defs/assetRef" }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "$defs": {
+        "flatId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "itemId": {
+            "description": "Stable id, never shown; connections and overrides are keyed by it. The Interface panel makes \"i_…\", \"p_…\" and \"o_…\" ids.",
+            "type": "string",
+            "minLength": 1
+        },
+        "glslName": {
+            "description": "A GLSL identifier: a letter then letters, digits and _, without \"__\" and not starting with \"gl_\".",
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+            "not": { "pattern": "__|^gl_" }
+        },
+        "assetRef": {
+            "description": "\"asset:sha256:<hex>\", an embedded asset of the manifest.",
+            "type": "string",
+            "pattern": "^asset:sha256:[0-9a-f]{64}$"
+        },
+        "rgba": {
+            "description": "A colour, 0..1 per component.",
+            "type": "object",
+            "required": ["r", "g", "b"],
+            "properties": {
+                "r": { "type": "number" },
+                "g": { "type": "number" },
+                "b": { "type": "number" },
+                "a": { "description": "1 when absent.", "type": "number" }
+            }
+        },
+        "port": {
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": {
+                "id": { "$ref": "#/$defs/itemId" },
+                "name": { "$ref": "#/$defs/glslName" },
+                "label": { "description": "Display label; the name when absent.", "type": "string" },
+                "kind": { "description": "\"color\" when absent.", "enum": ["color", "grayscale"] }
+            }
+        },
+        "param": {
+            "type": "object",
+            "required": ["id", "name", "type"],
+            "properties": {
+                "id": { "$ref": "#/$defs/itemId" },
+                "name": { "$ref": "#/$defs/glslName" },
+                "label": { "description": "Display label; the name when absent.", "type": "string" },
+                "group": { "description": "Properties panel group.", "type": "string" },
+                "type": {
+                    "description": "An unknown type is a definition problem.",
+                    "enum": ["float", "int", "bool", "color", "enum", "string", "gradient", "image", "curve"]
+                },
+                "default": { "description": "The default value in the property's value form; the type's own default when absent." },
+                "min": { "description": "float and int: lower bound (0 when absent).", "type": "number" },
+                "max": { "description": "float and int: upper bound (1 for float, 100 for int when absent). Not below min.", "type": "number" },
+                "step": { "description": "float and int: slider step.", "type": "number" },
+                "options": {
+                    "description": "enum: the option labels; at least one.",
+                    "type": "array",
+                    "items": { "type": "string" }
+                }
+            },
+            "allOf": [
+                { "if": { "properties": { "type": { "const": "float" } } }, "then": { "properties": { "default": { "type": "number" } } } },
+                { "if": { "properties": { "type": { "const": "int" } } }, "then": { "properties": { "default": { "type": "integer" } } } },
+                { "if": { "properties": { "type": { "const": "bool" } } }, "then": { "properties": { "default": { "type": "boolean" } } } },
+                { "if": { "properties": { "type": { "const": "string" } } }, "then": { "properties": { "default": { "type": "string" } } } },
+                { "if": { "properties": { "type": { "const": "color" } } }, "then": { "properties": { "default": { "$ref": "#/$defs/rgba" } } } },
+                {
+                    "if": { "properties": { "type": { "const": "enum" } } },
+                    "then": {
+                        "required": ["options"],
+                        "properties": { "default": { "type": "integer", "minimum": 0 }, "options": { "minItems": 1 } }
+                    }
+                },
+                {
+                    "if": { "properties": { "type": { "const": "gradient" } } },
+                    "then": {
+                        "properties": {
+                            "default": {
+                                "type": "object",
+                                "required": ["points"],
+                                "properties": {
+                                    "points": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "required": ["t", "color"],
+                                            "properties": {
+                                                "t": { "description": "Position, 0..1.", "type": "number" },
+                                                "color": { "$ref": "#/$defs/rgba" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "if": { "properties": { "type": { "const": "curve" } } },
+                    "then": {
+                        "properties": {
+                            "default": {
+                                "type": "object",
+                                "required": ["points"],
+                                "properties": { "points": { "type": "array", "items": { "type": "object" } } }
+                            }
+                        }
+                    }
+                },
+                {
+                    "if": { "properties": { "type": { "const": "image" } } },
+                    "then": {
+                        "properties": {
+                            "default": {
+                                "description": "Written as null when unset.",
+                                "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/assetRef" }]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

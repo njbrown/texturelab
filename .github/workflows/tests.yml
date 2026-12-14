@@ -69,6 +69,17 @@ jobs:
         working-directory: web
         run: node --import ./tests/ts-resolve.mjs tests/instances.ts
 
+      # The gallery cover: a scene's saved render, read from the manifest.
+      - name: Web gallery cover
+        working-directory: web
+        run: node --import ./tests/ts-resolve.mjs tests/cover.ts
+
+      # The .tlab JSON Schemas (docs/schema/): every fixture's JSON entries
+      # validate, and bad documents are rejected.
+      - name: Web schema
+        working-directory: web
+        run: node --import ./tests/ts-resolve.mjs tests/schema.ts
+
       # 16-bit PNGs decoded at full precision (browsers make them 8-bit).
       - name: Web 16-bit PNG decoder
         working-directory: web

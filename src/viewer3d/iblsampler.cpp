@@ -569,3 +569,66 @@ void IblSampler::sampleGGXLut()
     this->sampleLut(1, this->ggxLutTextureID, this->lutResolution);
 }
 
+
+QVector3D brightestPanoramaDirection(const QByteArray& hdr)
+{
+    int width = 0, height = 0, components = 0;
+    float* data = hdr.isEmpty() ? nullptr
+                                : stbi_loadf_from_memory((const unsigned char*)hdr.constData(),
+                                                         hdr.size(), &width, &height,
+                                                         &components, 3);
+    if (!data)
+        return QVector3D();
+
+    auto luminance = [&](int x, int y) {
+        const float* p = data + 3 * (size_t(y) * width + x);
+        return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+    };
+
+    // The brightest block (about 2.8 degrees at 1k) ...
+    const int block = qMax(1, width / 128);
+    float best = -1.0f;
+    int bestX = 0, bestY = 0;
+    for (int by = 0; by < height; by += block)
+        for (int bx = 0; bx < width; bx += block) {
+            float sum = 0.0f;
+            int n = 0;
+            for (int y = by; y < qMin(by + block, height); ++y)
+                for (int x = bx; x < qMin(bx + block, width); ++x, ++n)
+                    sum += luminance(x, y);
+            if (n && sum / n > best) {
+                best = sum / n;
+                bestX = bx;
+                bestY = by;
+            }
+        }
+    // ... then the brightest pixel in it.
+    float peak = -1.0f;
+    int px = bestX, py = bestY;
+    for (int y = bestY; y < qMin(bestY + block, height); ++y)
+        for (int x = bestX; x < qMin(bestX + block, width); ++x)
+            if (luminance(x, y) > peak) {
+                peak = luminance(x, y);
+                px = x;
+                py = y;
+            }
+    stbi_image_free(data);
+
+    // The inverse of panorama_to_cubemap.frag's dirToUV, rows top-down.
+    const float u = (px + 0.5f) / width;
+    const float v = (py + 0.5f) / height;
+    const float phi = (u - 0.5f) * 2.0f * float(M_PI);
+    const float theta = v * float(M_PI); // from straight up
+    return QVector3D(std::cos(phi) * std::sin(theta), std::cos(theta),
+                     std::sin(phi) * std::sin(theta))
+        .normalized();
+}
+
+QVector3D rotatePanoramaDirection(const QVector3D& d, float rotationDegrees)
+{
+    // The shaders look up R * view, R = Renderer::envRotationMatrix(), so
+    // content at panorama direction d is seen at R^T * d.
+    const float rad = rotationDegrees * float(M_PI) / 180.0f;
+    const float c = std::cos(rad), s = std::sin(rad);
+    return QVector3D(c * d.x() - s * d.z(), d.y(), s * d.x() + c * d.z());
+}

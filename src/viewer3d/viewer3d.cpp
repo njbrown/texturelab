@@ -320,7 +320,7 @@ void Viewer3D::paintGL()
     gl->glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
     gl->glViewport(0, 0, size.width(), size.height());
     vao->bind();
-    renderer->renderPost(settings, viewTargets.resolve->texture(), true);
+    renderer->renderPost(settings, viewTargets.resolve->texture(), true, QRectF(0, 0, 1, 1), true);
 
     shownViewProj = projectionFor(size) * viewMatrix;
     if (helpersVisible)
@@ -413,6 +413,36 @@ void downsampleInto(const QVector<quint16>& tile, const QSize& tileSize, int fac
 
 } // namespace
 
+// The post pass's unsharp mask (post.frag), on a capture's final pixels:
+// each colour channel pushed away from the mean of its four neighbours
+// (edges repeat). Alpha is untouched.
+static void sharpenImage(QImage& image, float amount)
+{
+    const QImage source = image.copy();
+    const int w = image.width(), h = image.height();
+    const bool wide = image.format() == QImage::Format_RGBA64;
+    const double top = wide ? 65535.0 : 255.0;
+    auto at = [&](int x, int y, int c) -> double {
+        x = qBound(0, x, w - 1);
+        y = qBound(0, y, h - 1);
+        if (wide)
+            return reinterpret_cast<const quint16*>(source.constScanLine(y))[x * 4 + c];
+        return source.constScanLine(y)[x * 4 + c];
+    };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const double v = at(x, y, c);
+                const double mean =
+                    (at(x + 1, y, c) + at(x - 1, y, c) + at(x, y + 1, c) + at(x, y - 1, c)) * 0.25;
+                const double out = qBound(0.0, v + amount * (v - mean), top);
+                if (wide)
+                    reinterpret_cast<quint16*>(image.scanLine(y))[x * 4 + c] = quint16(out + 0.5);
+                else
+                    image.scanLine(y)[x * 4 + c] = uchar(out + 0.5);
+            }
+}
+
 QImage Viewer3D::renderImage(const QSize& outSize, int supersampling, bool opaque,
                              bool sixteenBit, const std::function<bool(int, int)>& progress)
 {
@@ -496,6 +526,8 @@ QImage Viewer3D::renderImage(const QSize& outSize, int supersampling, bool opaqu
     targets.release();
     settings = saved;
     doneCurrent();
+    if (ok && settings.sharpen > 0.0f)
+        sharpenImage(image, qBound(0.0f, settings.sharpen, 1.0f));
     return ok ? image : QImage();
 }
 
