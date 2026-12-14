@@ -132,6 +132,7 @@ TextureDocumentPtr Project::loadDocument(const tlab::ReadResult& read,
     // With every texture there: cycles and nesting checked (spec §A6.3).
     doc->bindAllInstances();
     doc->scenes = read.scenes;
+    doc->sceneCovers = read.sceneCovers;
     doc->activeScene = doc->sceneById(read.activeSceneId);
     doc->ensureScene();
     if (auto entry = doc->entryTexture()) {

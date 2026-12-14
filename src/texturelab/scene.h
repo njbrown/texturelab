@@ -294,6 +294,11 @@ struct PresentationScene {
     static PresentationScene outdoorDaylight(const QByteArray& hdr = QByteArray());
     static constexpr const char* OutdoorEnvironment = "builtin:sunny_rose_garden";
 
+    // A render as a gallery cover (<sceneId>.render.png): an 8-bit PNG,
+    // alpha kept, scaled down to fit CoverMaxSize on its longer side.
+    static constexpr int CoverMaxSize = 1600;
+    static QByteArray coverFromRender(const QImage& render);
+
     static const QList<BuiltinEnvironment>& builtinEnvironments();
     static const BuiltinEnvironment* findEnvironment(const QString& id);
     static const QList<BuiltinMesh>& builtinMeshes();

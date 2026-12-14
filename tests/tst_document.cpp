@@ -82,6 +82,7 @@ class TestDocument : public QObject {
 private slots:
     void wrapGivesOneTexture();
     void sceneTemplates();
+    void sceneCoverIsSavedInTheFile();
     void ensureTextureIdsMakesThemUnique();
     void uniqueTextureNames();
     void savesAndOpensSeveralTextures();
@@ -718,6 +719,67 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
     QVERIFY(studio.hasFloor && studio.floor.snapToObject);
     QCOMPARE(studio.shadowCasterCount(), 1);
     QVERIFY(studio.lights[0].castsShadow());
+}
+
+// Spec §C8: a scene's saved render goes in the file as <sceneId>.render.png,
+// the web gallery's cover.
+void TestDocument::sceneCoverIsSavedInTheFile()
+{
+    auto doc = twoTextureDocument(addPng(Qt::red), addPng(Qt::blue));
+    QUndoStack stack;
+    const auto preview = doc->activeScene;
+    QVERIFY(preview->implicit);
+    QVERIFY(doc->galleryCover().isEmpty());
+
+    // Big renders shrink to fit; alpha stays.
+    QImage render(3200, 1000, QImage::Format_RGBA64);
+    render.fill(QColor(10, 200, 30, 128));
+    const QByteArray png = PresentationScene::coverFromRender(render);
+    const QImage cover = QImage::fromData(png, "PNG");
+    QCOMPARE(cover.size(), QSize(1600, 500));
+    QVERIFY(cover.hasAlphaChannel());
+    QCOMPARE(cover.pixelColor(5, 5).alpha(), 128);
+
+    // On the unedited Preview: it becomes a saved scene, or the cover would
+    // be lost. Undo puts both back.
+    QSignalSpy changed(doc.data(), &TextureDocument::sceneCoverChanged);
+    stack.push(new SceneCoverCommand(doc, preview, png));
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(!preview->implicit);
+    QCOMPARE(doc->galleryCover(), png);
+    stack.undo();
+    QVERIFY(preview->implicit);
+    QVERIFY(doc->sceneCovers.isEmpty());
+    stack.redo();
+
+    auto read = tlab::readBytes(tlab::write(*doc, {}, "test").bytes);
+    QVERIFY(read.ok);
+    QCOMPARE(read.sceneCovers.value(preview->id), png);
+    QVERIFY(!read.scenes[0]->manifestEntry.contains("render"));
+    auto again = Project::loadDocument(read);
+    QCOMPARE(again->sceneCovers.value(preview->id), png);
+    QCOMPARE(again->galleryCover(), png);
+
+    // The active scene's cover wins; removing it falls back to another's.
+    auto studio = ScenePtr::create(PresentationScene::defaultStudio());
+    studio->id = again->newSceneId();
+    QUndoStack stack2;
+    stack2.push(new AddSceneCommand(again, studio, 1));
+    QCOMPARE(again->galleryCover(), png);
+    const QByteArray other = PresentationScene::coverFromRender(QImage(4, 4, QImage::Format_RGB32));
+    stack2.push(new SceneCoverCommand(again, studio, other));
+    QCOMPARE(again->galleryCover(), other);
+    stack2.push(new SceneCoverCommand(again, studio, QByteArray()));
+    QCOMPARE(again->galleryCover(), png);
+
+    // A removed scene's cover isn't written; neither is one that isn't a PNG.
+    again->setSceneCover(studio->id, "not a png");
+    const auto reread = tlab::readBytes(tlab::write(*again, {}, "test").bytes);
+    QCOMPARE(reread.sceneCovers.size(), 1);
+    QVERIFY(!reread.sceneCovers.contains(studio->id));
+    stack2.push(new RemoveSceneCommand(again, studio));
+    QCOMPARE(tlab::readBytes(tlab::write(*again, {}, "test").bytes).sceneCovers.keys(),
+             QList<QString>{preview->id});
 }
 
 // Spec §C7: the New Scene templates, each saved and read back unchanged.

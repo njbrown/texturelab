@@ -70,6 +70,12 @@ export interface TextureProject {
     usesCustomShaders: boolean;
     /** thumbnail.png from the package, as a blob: URL ("" if none). */
     thumbnailUrl: string;
+    /**
+     * The gallery cover: a scene's saved render (`<sceneId>.render.png`,
+     * spec §C8), the active scene's if it has one, else the first scene's
+     * that does. A blob: URL, "" if none; fall back to thumbnailUrl.
+     */
+    coverUrl: string;
     assets: Map<string, PackageAsset>;
     manifest: Record<string, unknown>;
     /** Revoke the assets' blob URLs once the document is no longer rendered. */
@@ -235,6 +241,25 @@ function mapAssetRefs(value: unknown, urls: Map<string, string>): unknown {
  * damaged file, or one that needs a newer TextureLab (unknown
  * requiredFeatures, formatVersion or library version) — never a partial load.
  */
+/**
+ * The bytes of the cover render: only under a scene's own flat name and only
+ * a readable PNG. A bad one is skipped (scenes are optional), never fatal.
+ */
+function sceneCover(manifest: Record<string, unknown>, files: Record<string, Uint8Array>): Uint8Array | null {
+    const scenes = Array.isArray(manifest.scenes) ? manifest.scenes.filter(isObject) : [];
+    const active = scenes.findIndex((sc) => sc.id === manifest.activeScene);
+    if (active > 0) scenes.unshift(...scenes.splice(active, 1));
+    for (const sc of scenes) {
+        if (typeof sc.id !== "string" || sc.render !== `${sc.id}.render.png` || !isSafeEntryName(sc.render)) continue;
+        const data = files[sc.render];
+        if (!data || sniffImageMime(data) !== "image/png") continue;
+        const size = imageSize(data, "image/png");
+        if (!size || size.width < 1 || size.height < 1 || size.width > MAX_IMAGE_SIDE || size.height > MAX_IMAGE_SIDE) continue;
+        return data;
+    }
+    return null;
+}
+
 export async function parseProject(data: ArrayBuffer | Uint8Array, options: ProjectParseOptions = {}): Promise<TextureProject> {
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     if (!isPackage(bytes)) throw damaged("not a zip");
@@ -306,9 +331,11 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
     // Assets: verified, then exposed as blob URLs.
     const assets = new Map<string, PackageAsset>();
     let thumbnailUrl = "";
+    let coverUrl = "";
     const dispose = () => {
         for (const a of assets.values()) URL.revokeObjectURL(a.url);
         if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
+        if (coverUrl) URL.revokeObjectURL(coverUrl);
     };
     try {
         for (const a of Array.isArray(manifest.assets) ? manifest.assets.filter(isObject) : []) {
@@ -375,6 +402,8 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
         const thumb = files["thumbnail.png"];
         if (thumb && sniffImageMime(thumb) === "image/png")
             thumbnailUrl = URL.createObjectURL(new Blob([thumb as Uint8Array<ArrayBuffer>], { type: "image/png" }));
+        const cover = sceneCover(manifest, files);
+        if (cover) coverUrl = URL.createObjectURL(new Blob([cover as Uint8Array<ArrayBuffer>], { type: "image/png" }));
         return {
             document,
             textureId: entryId,
@@ -383,6 +412,7 @@ export async function parseProject(data: ArrayBuffer | Uint8Array, options: Proj
             shaders,
             usesCustomShaders: usesShaders(document, shaders, graphEntries),
             thumbnailUrl,
+            coverUrl,
             assets,
             manifest,
             dispose,

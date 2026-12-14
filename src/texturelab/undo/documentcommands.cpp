@@ -233,6 +233,34 @@ bool SceneEditCommand::mergeWith(const QUndoCommand* other)
     return true;
 }
 
+SceneCoverCommand::SceneCoverCommand(TextureDocumentPtr doc, ScenePtr scene, QByteArray png)
+    : doc(std::move(doc)), scene(std::move(scene)), after(std::move(png))
+{
+    before = this->doc->sceneCovers.value(this->scene->id);
+    wasImplicit = this->scene->implicit;
+    setText(after.isEmpty() ? QStringLiteral("Remove Cover") : QStringLiteral("Set Cover"));
+}
+
+void SceneCoverCommand::redo()
+{
+    if (wasImplicit) {
+        PresentationScene data = *scene;
+        data.implicit = false;
+        doc->setSceneData(scene, data);
+    }
+    doc->setSceneCover(scene->id, after);
+}
+
+void SceneCoverCommand::undo()
+{
+    doc->setSceneCover(scene->id, before);
+    if (wasImplicit) {
+        PresentationScene data = *scene;
+        data.implicit = true;
+        doc->setSceneData(scene, data);
+    }
+}
+
 AddSceneCommand::AddSceneCommand(TextureDocumentPtr doc, ScenePtr scene, int index,
                                  const QString& text)
     : doc(std::move(doc)), scene(std::move(scene)), index(index)

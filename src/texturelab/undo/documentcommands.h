@@ -157,6 +157,21 @@ private:
     QString mergeKey;
 };
 
+// Sets or removes (empty `png`) a scene's saved render, the file's gallery
+// cover. An implicit Preview becomes a saved scene, so the cover is kept.
+class SceneCoverCommand : public QUndoCommand {
+public:
+    SceneCoverCommand(TextureDocumentPtr doc, ScenePtr scene, QByteArray png);
+    void redo() override;
+    void undo() override;
+
+private:
+    TextureDocumentPtr doc;
+    ScenePtr scene;
+    QByteArray before, after;
+    bool wasImplicit;
+};
+
 // Adds a scene and makes it the active one; undo restores the previous one.
 class AddSceneCommand : public QUndoCommand {
 public:

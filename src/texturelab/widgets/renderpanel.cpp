@@ -91,10 +91,21 @@ RenderPanel::RenderPanel(Viewer3D* viewer, QWidget* parent) : QWidget(parent), v
     renderButton->setToolTip("Render at these settings (F12); Esc cancels");
     copyButton = new QPushButton("Copy", this);
     saveButton = new QPushButton("Save...", this);
+    coverButton = new QPushButton("Use as Cover", this);
+    coverButton->setToolTip("Keep this render in the file, as the cover the web gallery shows");
     buttons->addWidget(renderButton, 1);
     buttons->addWidget(copyButton);
     buttons->addWidget(saveButton);
+    buttons->addWidget(coverButton);
     layout->addLayout(buttons);
+
+    coverNote = new QLabel(this);
+    coverNote->setWordWrap(true);
+    coverNote->setTextFormat(Qt::RichText);
+    coverNote->setText("This scene's render is the file's gallery cover. "
+                       "<a href=\"remove\">Remove</a>");
+    coverNote->hide();
+    layout->addWidget(coverNote);
 
     progress = new QProgressBar(this);
     progress->setTextVisible(false);
@@ -113,6 +124,7 @@ RenderPanel::RenderPanel(Viewer3D* viewer, QWidget* parent) : QWidget(parent), v
 
     copyButton->setEnabled(false);
     saveButton->setEnabled(false);
+    coverButton->setEnabled(false);
 
     connect(preset, &QComboBox::activated, this, [this](int index) {
         const QSize size = preset->itemData(index).toSize();
@@ -153,6 +165,11 @@ RenderPanel::RenderPanel(Viewer3D* viewer, QWidget* parent) : QWidget(parent), v
     });
     connect(copyButton, &QPushButton::clicked, this, &RenderPanel::copyToClipboard);
     connect(saveButton, &QPushButton::clicked, this, &RenderPanel::saveToFile);
+    connect(coverButton, &QPushButton::clicked, this, &RenderPanel::useAsCover);
+    connect(coverNote, &QLabel::linkActivated, this, [this]() {
+        if (document && document->activeScene && stack)
+            stack->push(new SceneCoverCommand(document, document->activeScene, QByteArray()));
+    });
 }
 
 void RenderPanel::setDocument(const TextureDocumentPtr& doc, QUndoStack* documentStack)
@@ -166,7 +183,11 @@ void RenderPanel::setDocument(const TextureDocumentPtr& doc, QUndoStack* documen
     info->clear();
     copyButton->setEnabled(false);
     saveButton->setEnabled(false);
+    coverButton->setEnabled(false);
+    imageSceneId.clear();
     if (document) {
+        connect(document.data(), &TextureDocument::sceneCoverChanged, this,
+                &RenderPanel::refresh);
         connect(document.data(), &TextureDocument::activeSceneChanged, this,
                 &RenderPanel::refresh);
         connect(document.data(), &TextureDocument::sceneChanged, this, [this](const ScenePtr& s) {
@@ -185,6 +206,9 @@ void RenderPanel::refresh()
                        static_cast<QWidget*>(format), static_cast<QWidget*>(transparent),
                        static_cast<QWidget*>(frameGuide), static_cast<QWidget*>(renderButton)})
         w->setEnabled(has && (!rendering || w == renderButton));
+    coverNote->setVisible(has && document->sceneCovers.contains(document->activeScene->id));
+    coverButton->setEnabled(has && !rendering && !image.isNull() &&
+                            document->sceneById(imageSceneId));
     if (!has)
         return;
     updating = true;
@@ -249,6 +273,7 @@ void RenderPanel::render()
     renderButton->setText("Cancel");
     copyButton->setEnabled(false);
     saveButton->setEnabled(false);
+    coverButton->setEnabled(false);
     progress->setRange(0, 0);
     progress->show();
     refresh();
@@ -283,8 +308,10 @@ void RenderPanel::render()
         return;
     }
     image = result;
+    imageSceneId = document->activeScene ? document->activeScene->id : QString();
     copyButton->setEnabled(true);
     saveButton->setEnabled(true);
+    refresh();
     preview->setPixmap(QPixmap::fromImage(
         image.convertToFormat(QImage::Format_RGBA8888)
             .scaled(QSize(qMax(64, preview->width()), qMax(48, preview->height())),
@@ -361,4 +388,13 @@ void RenderPanel::saveToFile()
         return;
     }
     showToast(this, "Saved " + QFileInfo(path).fileName());
+}
+
+void RenderPanel::useAsCover()
+{
+    const ScenePtr scene = document ? document->sceneById(imageSceneId) : ScenePtr();
+    if (image.isNull() || !scene || !stack)
+        return;
+    stack->push(new SceneCoverCommand(document, scene, PresentationScene::coverFromRender(image)));
+    showToast(this, "Saved in the file as the gallery cover");
 }

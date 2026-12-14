@@ -752,6 +752,28 @@ void TextureDocument::setSceneData(const ScenePtr& scene, const PresentationScen
     emit sceneChanged(scene);
 }
 
+void TextureDocument::setSceneCover(const QString& sceneId, const QByteArray& png)
+{
+    if (sceneCovers.value(sceneId) == png)
+        return;
+    if (png.isEmpty())
+        sceneCovers.remove(sceneId);
+    else
+        sceneCovers.insert(sceneId, png);
+    emit sceneCoverChanged(sceneId);
+}
+
+QByteArray TextureDocument::galleryCover() const
+{
+    const auto saved = savedScenes();
+    if (activeScene && saved.contains(activeScene) && sceneCovers.contains(activeScene->id))
+        return sceneCovers.value(activeScene->id);
+    for (const auto& scene : saved)
+        if (sceneCovers.contains(scene->id))
+            return sceneCovers.value(scene->id);
+    return QByteArray();
+}
+
 void TextureDocument::setActiveScene(const ScenePtr& scene)
 {
     if (!scene || scene == activeScene || !scenes.contains(scene))

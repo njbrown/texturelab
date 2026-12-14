@@ -5,7 +5,9 @@
 
 #include "iblsampler.h"
 
+#include <QBuffer>
 #include <QFile>
+#include <QImage>
 
 #include <QQuaternion>
 #include <QtMath>
@@ -837,6 +839,22 @@ PresentationScene PresentationScene::outdoorDaylight(const QByteArray& hdr)
     s.floor.snapToObject = true;
     s.floor.opacity = 0.8f;
     return s;
+}
+
+QByteArray PresentationScene::coverFromRender(const QImage& render)
+{
+    if (render.isNull())
+        return QByteArray();
+    QImage image = render.convertToFormat(render.hasAlphaChannel() ? QImage::Format_RGBA8888
+                                                                   : QImage::Format_RGB888);
+    if (image.width() > CoverMaxSize || image.height() > CoverMaxSize)
+        image = image.scaled(CoverMaxSize, CoverMaxSize, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return png;
 }
 
 const QList<BuiltinEnvironment>& PresentationScene::builtinEnvironments()
