@@ -202,7 +202,8 @@ void RenderWorker::setup()
     // Dev builds surface GL errors in the console. Never fatal: drivers raise
     // errors for benign things, and GL_OUT_OF_MEMORY has its own recovery
     // path (TextureRenderer::rollBackResolution) that an abort would bypass.
-    QOpenGLDebugLogger* logger = new QOpenGLDebugLogger();
+    // Parented to the context: freed with it.
+    QOpenGLDebugLogger* logger = new QOpenGLDebugLogger(ctx);
     if (logger->initialize()) {
         QObject::connect(logger, &QOpenGLDebugLogger::messageLogged,
                          [](const QOpenGLDebugMessage& debugMessage) {

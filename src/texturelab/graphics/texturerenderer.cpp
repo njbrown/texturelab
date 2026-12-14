@@ -119,7 +119,8 @@ void TextureRenderer::setup()
 
 #ifdef TEXTURELAB_DEV_BUILD
     // Debug context (and so this logger) only exists in dev builds.
-    QOpenGLDebugLogger* logger = new QOpenGLDebugLogger();
+    // Parented to the context: freed with it.
+    QOpenGLDebugLogger* logger = new QOpenGLDebugLogger(ctx);
     if (logger->initialize()) {
         QObject::connect(logger, &QOpenGLDebugLogger::messageLogged,
                          [](const QOpenGLDebugMessage& debugMessage) {

@@ -2,7 +2,6 @@
 #include "comment.h"
 #include "frame.h"
 #include "nodetheme.h"
-#include <QGraphicsDropShadowEffect>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QHash>
@@ -298,14 +297,6 @@ Node::Node()
     QFont chFont = channelText->font();
     chFont.setPixelSize(12);
     channelText->setFont(chFont);
-
-    QGraphicsDropShadowEffect* effect = new QGraphicsDropShadowEffect;
-    effect->setBlurRadius(20);
-    effect->setXOffset(0);
-    effect->setYOffset(0);
-    effect->setColor(QColor(00, 00, 00, 70)); // theme-exempt: unused shadow effect (setGraphicsEffect disabled)
-    // setGraphicsEffect(effect); // forces node to raster remder
-    // maybe render to node behind this to get same effect
 
     setAcceptHoverEvents(true);
     // setAcceptDrops(true);
