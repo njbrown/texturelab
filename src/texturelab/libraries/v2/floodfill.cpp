@@ -170,18 +170,27 @@ void FloodFillRenderer::render(NodeRenderContext& ctx, const NodeRenderData&)
             Box rect;
             rect.negativeInfinity();
 
+            // Pixels are marked visited when queued, not when popped, so
+            // each is queued at most once. With a FIFO queue a pixel's first
+            // push is also its first pop, so the visit order and the global
+            // (unwrapped) coordinates match marking on pop.
             std::queue<Vector2i> queue;
-            queue.push(Vector2i(x, y));
+            auto enqueue = [&](int gx, int gy) {
+                Vector2i local = mapPixelToLocal(Vector2i(gx, gy), width,
+                                                 height);
+                size_t idx = (size_t)local.y * width + local.x;
+                if (visited[idx])
+                    return;
+                visited[idx] = true;
+                queue.push(Vector2i(gx, gy));
+            };
+            enqueue(x, y);
 
             while (!queue.empty()) {
                 Vector2i globalPixel = queue.front();
                 queue.pop();
 
                 Vector2i pixel = mapPixelToLocal(globalPixel, width, height);
-
-                if (visited[pixel.y * width + pixel.x])
-                    continue;
-                visited[pixel.y * width + pixel.x] = true;
 
                 float intensity =
                     getIntensity(pixel.x, pixel.y, readPixels, width, height);
@@ -192,10 +201,10 @@ void FloodFillRenderer::render(NodeRenderContext& ctx, const NodeRenderData&)
                 rect.pixels.emplace_back(pixel.x, pixel.y, globalPixel.x,
                                          globalPixel.y);
 
-                queue.push(Vector2i(globalPixel.x + 1, globalPixel.y));
-                queue.push(Vector2i(globalPixel.x - 1, globalPixel.y));
-                queue.push(Vector2i(globalPixel.x, globalPixel.y + 1));
-                queue.push(Vector2i(globalPixel.x, globalPixel.y - 1));
+                enqueue(globalPixel.x + 1, globalPixel.y);
+                enqueue(globalPixel.x - 1, globalPixel.y);
+                enqueue(globalPixel.x, globalPixel.y + 1);
+                enqueue(globalPixel.x, globalPixel.y - 1);
             }
 
             if (rect.width() > 0 && rect.height() > 0) {
