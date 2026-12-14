@@ -35,7 +35,7 @@ CrashConsentDialog::CrashConsentDialog(QWidget* parent) : QDialog(parent)
 
     auto* body = new QLabel(
         tr("If TextureLab crashes, it can send a report so the bug can be found and fixed. "
-           "Nothing is sent unless it crashes."),
+           "Nothing is sent unless it crashes or hits a serious graphics error."),
         this);
     body->setObjectName(QStringLiteral("ConsentBody"));
     body->setWordWrap(true);

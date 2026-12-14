@@ -13,6 +13,8 @@
 #include "props.h"
 #include "textureinstancenode.h"
 #include "undo/documentcommands.h"
+#include "telemetry.h"
+#include "undo/extracttexturecommand.h"
 #include "iblsampler.h"
 
 #include <QBuffer>
@@ -84,6 +86,8 @@ private slots:
     void sceneTemplates();
     void sceneCoverIsSavedInTheFile();
     void instanceEnumOffersOnlyEnabledOptions();
+    void extractRefusesASelectionThatLoopsOutside();
+    void telemetryScrubsPaths();
     void ensureTextureIdsMakesThemUnique();
     void uniqueTextureNames();
     void savesAndOpensSeveralTextures();
@@ -1164,6 +1168,45 @@ void TestDocument::instanceEnumOffersOnlyEnabledOptions()
     QCOMPARE(e->offered, QList<int>({2, 0}));
     QCOMPARE(e->values[2], QString("Two"));
 
+}
+
+// The crash-report consent promises no file names or folder paths: every
+// message and string field goes through scrubPaths.
+void TestDocument::telemetryScrubsPaths()
+{
+    auto scrub = [](const char* s) { return QString::fromStdString(Telemetry::scrubPaths(s)); };
+    QCOMPARE(scrub("Could not open /home/ann/Projects/secret.tlab for writing"),
+             QString("Could not open <path> for writing"));
+    QCOMPARE(scrub("Failed to load \"/home/ann/My Textures/a b.tlab\": denied"),
+             QString("Failed to load \"<path>\": denied"));
+    QCOMPARE(scrub("C:\\Users\\ann\\Desktop\\x.png missing"), QString("<path> missing"));
+    QCOMPARE(scrub("url file:///Users/ann/x.hdr"), QString("url <path>"));
+    QCOMPARE(scrub("saved to ~/Documents/x.tlab"), QString("saved to <path>"));
+    QCOMPARE(scrub("unc \\\\server\\share\\x"), QString("unc <path>"));
+    // Not paths: ratios, GLSL logs, sizes, a lone slash.
+    QCOMPARE(scrub("changed resolution to 4096 (1/2 speed)"),
+               QString("changed resolution to 4096 (1/2 speed)"));
+    QCOMPARE(scrub("0:12(3): error: `input' undeclared"),
+             QString("0:12(3): error: `input' undeclared"));
+    QCOMPARE(scrub("a / b and and/or"), QString("a / b and and/or"));
+}
+
+// Create Texture from Selection on A and C of A -> B -> C would make B feed
+// the new node and the node feed B: refused, as a cycle.
+void TestDocument::extractRefusesASelectionThatLoopsOutside()
+{
+    auto t = TextureProject::createEmpty();
+    auto doc = TextureDocument::wrap(t);
+    auto a = addGraphNode(t, "color", "a");
+    auto b = addGraphNode(t, "blend", "b");
+    auto c = addGraphNode(t, "blend", "c");
+    t->addConnection(a, b, "source");
+    t->addConnection(b, c, "source");
+    QVERIFY(ExtractTextureCommand::routesOutside(t, {"a", "c"}));
+    QVERIFY(ExtractTextureCommand::extractable(t, {"a", "c"}).isEmpty());
+    QVERIFY(!ExtractTextureCommand::routesOutside(t, {"a", "b", "c"}));
+    QCOMPARE(ExtractTextureCommand::extractable(t, {"a", "b", "c"}).size(), 3);
+    QCOMPARE(ExtractTextureCommand::extractable(t, {"a", "b"}).size(), 2);
 }
 
 // Overrides, the seed offset and connections to any output survive a save

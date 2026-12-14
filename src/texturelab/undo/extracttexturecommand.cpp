@@ -48,7 +48,38 @@ QStringList ExtractTextureCommand::extractable(const TextureProjectPtr& project,
             continue;
         ids << id;
     }
+    if (routesOutside(project, ids))
+        return {};
     return ids;
+}
+
+bool ExtractTextureCommand::routesOutside(const TextureProjectPtr& project,
+                                          const QStringList& ids)
+{
+    // From what the selection feeds outside it, downstream through nodes
+    // outside it: reaching the selection again means the new node would
+    // feed itself (A -> B -> C with A and C taken makes B <-> instance).
+    const QSet<QString> inside(ids.cbegin(), ids.cend());
+    QStringList todo;
+    for (const auto& con : std::as_const(project->connections))
+        if (con && con->leftNode && con->rightNode && inside.contains(con->leftNode->id) &&
+            !inside.contains(con->rightNode->id))
+            todo << con->rightNode->id;
+    QSet<QString> seen;
+    while (!todo.isEmpty()) {
+        const QString id = todo.takeLast();
+        if (seen.contains(id))
+            continue;
+        seen.insert(id);
+        for (const auto& con : std::as_const(project->connections)) {
+            if (!con || !con->leftNode || !con->rightNode || con->leftNode->id != id)
+                continue;
+            if (inside.contains(con->rightNode->id))
+                return true;
+            todo << con->rightNode->id;
+        }
+    }
+    return false;
 }
 
 ExtractTextureCommand::ExtractTextureCommand(TextureDocument* document,

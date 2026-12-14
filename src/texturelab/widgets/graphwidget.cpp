@@ -1097,6 +1097,9 @@ void GraphWidget::addExtractAction(QMenu& menu)
     extract->setEnabled(can);
     extract->setToolTip("Move the selected nodes into a new texture and use it here as "
                         "one node. Outputs and graph inputs stay.");
+    if (project && !can && ExtractTextureCommand::routesOutside(project, selectedNodeIds()))
+        extract->setToolTip("The selection feeds nodes outside it that feed back into it: "
+                            "select those too, or the new node would feed itself.");
 }
 
 QStringList GraphWidget::selectedNodeIds() const

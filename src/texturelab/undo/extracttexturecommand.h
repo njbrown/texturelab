@@ -36,9 +36,13 @@ public:
     };
 
     // The nodes of `nodeIds` that can move: not the texture's own outputs
-    // or graph inputs, which stay its interface.
+    // or graph inputs, which stay its interface. None when the selection
+    // routes out through other nodes and back in (see routesOutside).
     static QStringList extractable(const TextureProjectPtr& project,
                                    const QStringList& nodeIds);
+    // Some path leaves `ids` and comes back into them through nodes outside:
+    // the new node would feed itself, a cycle.
+    static bool routesOutside(const TextureProjectPtr& project, const QStringList& ids);
 
     ExtractTextureCommand(TextureDocument* document, TextureProjectPtr project,
                           SceneHooks scene, TextureRenderer* renderer,

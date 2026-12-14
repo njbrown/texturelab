@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QRegularExpression>
 #include <QString>
 
 #include <cstdint>
@@ -51,7 +52,7 @@ sentry_value_t toSentryObject(const Telemetry::Fields& fields)
             [](const auto& held) -> sentry_value_t {
                 using T = std::decay_t<decltype(held)>;
                 if constexpr (std::is_same_v<T, std::string>)
-                    return sentry_value_new_string(held.c_str());
+                    return sentry_value_new_string(Telemetry::scrubPaths(held).c_str());
                 else if constexpr (std::is_same_v<T, int64_t>)
                     // sentry_value_new_int32 would silently truncate byte
                     // counts, so anything that doesn't fit goes as a double.
@@ -91,6 +92,9 @@ void Telemetry::init(bool enabled)
                                         "-" TEXTURELAB_BUILD_HASH);
     sentry_options_set_environment(options, TEXTURELAB_SENTRY_ENVIRONMENT);
     sentry_options_set_debug(options, 0);
+    // Only crashes (and the few serious errors captured explicitly) are
+    // sent: no session pings on every launch.
+    sentry_options_set_auto_session_tracking(options, 0);
 
     // Writable per-user directory for Crashpad's crash database
     QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
@@ -165,6 +169,21 @@ void Telemetry::recordConsent(bool allowed)
     settings.setValue(QLatin1String(kAskedVersionKey), QLatin1String(kConsentVersion));
 }
 
+std::string Telemetry::scrubPaths(const std::string& text)
+{
+    // file: URLs, Windows drive and UNC paths, ~/ paths, and Unix paths of at
+    // least two segments ("/home/x", not "a/b" or a lone "/").
+    static const QRegularExpression path(
+        QStringLiteral(R"((?:file:/+|[A-Za-z]:[\\/]|\\\\|~[\\/]|(?<![\w.])/(?=[^\s/'"]+/))[^\s'"<>|]*)"));
+    // A quoted path is taken whole, spaces and all.
+    static const QRegularExpression quoted(
+        QStringLiteral(R"((["'])(?:file:/|[A-Za-z]:[\\/]|\\\\|~[\\/]|/)[^"'\n]*\1)"));
+    QString s = QString::fromStdString(text);
+    s.replace(quoted, QStringLiteral("\\1<path>\\1"));
+    s.replace(path, QStringLiteral("<path>"));
+    return s.toStdString();
+}
+
 void Telemetry::breadcrumb(const char* category, const std::string& message)
 {
     Telemetry::breadcrumb(category, message, {});
@@ -176,7 +195,9 @@ void Telemetry::breadcrumb(const char* category, const std::string& message,
     if (!g_enabled)
         return;
 
-    sentry_value_t crumb = sentry_value_new_breadcrumb("default", message.c_str());
+    // The consent prompt promises no file names or folder paths.
+    sentry_value_t crumb =
+        sentry_value_new_breadcrumb("default", scrubPaths(message).c_str());
     sentry_value_set_by_key(crumb, "category", sentry_value_new_string(category));
     if (!data.empty())
         sentry_value_set_by_key(crumb, "data", toSentryObject(data));
@@ -218,7 +239,8 @@ void Telemetry::captureException(const std::string& message, const Fields& data)
         return;
 
     sentry_value_t event = sentry_value_new_event();
-    sentry_value_t exc = sentry_value_new_exception("Exception", message.c_str());
+    sentry_value_t exc =
+        sentry_value_new_exception("Exception", scrubPaths(message).c_str());
     sentry_event_add_exception(event, exc);
     if (!data.empty())
         sentry_value_set_by_key(event, "extra", toSentryObject(data));
