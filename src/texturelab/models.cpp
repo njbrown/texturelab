@@ -2,6 +2,7 @@
 #include "document.h"
 #include "models.h"
 #include "libraries/library.h"
+#include "libraries/libversion.h"
 #include "props.h"
 #include <QOpenGLFramebufferObject>
 #include <QQueue>
@@ -283,7 +284,7 @@ TextureProjectPtr TextureProject::createEmpty(Library* library)
     if (library != nullptr)
         project->library = library;
     else
-        project->library = createLibraryV3();
+        project->library = libraryForVersion(LibVersion::V3);
 
     return TextureProjectPtr(project);
 }
@@ -292,6 +293,14 @@ TextureNode::TextureNode()
 {
     id = createGuid();
     markDirty();
+}
+
+TextureNode::~TextureNode()
+{
+    qDeleteAll(props);
+    props.clear();
+    qDeleteAll(propertyGroups);
+    propertyGroups.clear();
 }
 
 void TextureNode::markDirty()

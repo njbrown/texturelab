@@ -37,9 +37,28 @@ PropertiesWidget::PropertiesWidget() : QWidget()
     randomSeedProp->step = 1;
     randomSeedProp->setValue(0);
 
+    frameTitleProp = new StringProp();
+    frameTitleProp->displayName = "Title";
+    frameColorProp = new ColorProp();
+    frameColorProp->displayName = "Color";
+    commentTextProp = new StringProp();
+    commentTextProp->displayName = "Text";
+
     auto layout = new QVBoxLayout(this);
     layout->addStretch(1);
     this->setLayout(layout);
+}
+
+PropertiesWidget::~PropertiesWidget()
+{
+    // The widgets point at the props below: delete them first.
+    qDeleteAll(findChildren<QWidget*>(Qt::FindDirectChildrenOnly));
+    delete textureChannelProp;
+    qDeleteAll(portChannelProps);
+    delete randomSeedProp;
+    delete frameTitleProp;
+    delete frameColorProp;
+    delete commentTextProp;
 }
 
 // Helper: push PropertyChangeCommand if undoStack is set; otherwise apply directly.
@@ -593,11 +612,9 @@ void PropertiesWidget::setSelectedFrame(const FramePtr& frame)
     titleLabel->setObjectName("PropSectionTitle"); // styled in app.qss.in
     layout->addWidget(titleLabel);
 
-    auto titleProp = new StringProp();
-    titleProp->displayName = "Title";
-    titleProp->value = frame->text;
+    frameTitleProp->value = frame->text;
     auto titleWidget = new StringPropWidget();
-    titleWidget->setProp(titleProp);
+    titleWidget->setProp(frameTitleProp);
     propWidgets.append(titleWidget);
 
     connect(titleWidget, &StringPropWidget::valueChanged, [=](const QString& value) {
@@ -615,11 +632,9 @@ void PropertiesWidget::setSelectedFrame(const FramePtr& frame)
     });
     layout->addWidget(titleWidget);
 
-    auto colorProp = new ColorProp();
-    colorProp->displayName = "Color";
-    colorProp->value = frame->color;
+    frameColorProp->value = frame->color;
     auto colorWidget = new ColorPropWidget();
-    colorWidget->setProp(colorProp);
+    colorWidget->setProp(frameColorProp);
     propWidgets.append(colorWidget);
 
     // Color before the current pick; previews change frame->color live.
@@ -662,11 +677,9 @@ void PropertiesWidget::setSelectedComment(const CommentPtr& comment)
     titleLabel->setObjectName("PropSectionTitle"); // styled in app.qss.in
     layout->addWidget(titleLabel);
 
-    auto textProp = new StringProp();
-    textProp->displayName = "Text";
-    textProp->value = comment->text;
+    commentTextProp->value = comment->text;
     auto textWidget = new StringPropWidget();
-    textWidget->setProp(textProp);
+    textWidget->setProp(commentTextProp);
     textWidget->setMultiline(true);
     propWidgets.append(textWidget);
 

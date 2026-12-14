@@ -46,7 +46,7 @@ void CleanUpInstanceCommand::redo()
         if (auto right = _scene ? _scene->getNodeById(l.right) : nodegraph::NodePtr())
             if (auto port = right->getInPortByName(l.rightInput))
                 for (const auto& c : port->connections)
-                    if (c->startPort && c->startPort->node->id() == l.left &&
+                    if (c->startPort && c->startPort->node && c->startPort->node.toStrongRef()->id() == l.left &&
                         c->startPort->name == l.leftOutput) {
                         _scene->removeConnection(c);
                         break;

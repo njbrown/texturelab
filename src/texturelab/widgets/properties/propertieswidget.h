@@ -28,6 +28,8 @@ typedef QSharedPointer<nodegraph::Scene> NgScenePtr;
 class Prop;
 class EnumProp;
 class IntProp;
+class StringProp;
+class ColorProp;
 class TextureRenderer;
 
 enum class TextureChannel : int;
@@ -62,11 +64,17 @@ class PropertiesWidget : public QWidget {
     QUndoStack* sceneStack = nullptr;
     bool pushingSceneEdit = false;
 
+    // The panel's own props, owned and reused: the widgets showing them
+    // are deleted later, so they outlive each selection.
     // base props
     EnumProp* textureChannelProp;
     // A node with several outputs gets a channel row per output.
     QList<EnumProp*> portChannelProps;
     IntProp* randomSeedProp;
+    // A frame's and a comment's.
+    StringProp* frameTitleProp;
+    ColorProp* frameColorProp;
+    StringProp* commentTextProp;
 
     // Value each displayed prop held before the edit in progress. The color,
     // gradient, image and curve widgets write prop->value themselves before
@@ -77,6 +85,7 @@ class PropertiesWidget : public QWidget {
 
 public:
     PropertiesWidget();
+    ~PropertiesWidget() override;
 
     void setSelectedNode(const TextureNodePtr& node);
     void setSelectedFrame(const FramePtr& frame);

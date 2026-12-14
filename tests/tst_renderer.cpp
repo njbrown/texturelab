@@ -618,7 +618,7 @@ void TestRenderer::everyParamTypeRendersOnTheDriver()
 void TestRenderer::convertedNodesMatchPixelForPixel()
 {
     for (auto version : {LibVersion::V2, LibVersion::V3}) {
-        Library* lib = createLibraryForVersion(version);
+        Library* lib = libraryForVersion(version);
         auto graph = TextureProject::createEmpty(lib);
         graph->textureWidth = graph->textureHeight = 128;
         auto doc = TextureDocument::wrap(graph);

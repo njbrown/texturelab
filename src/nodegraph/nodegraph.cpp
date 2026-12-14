@@ -253,8 +253,8 @@ static bool feedsInto(const NodePtr& node, const NodePtr& target)
             for (const auto& con : port->connections) {
                 auto upstream =
                     con->startPort == port ? con->endPort : con->startPort;
-                if (upstream && upstream->node)
-                    pending.append(upstream->node.data());
+                if (auto upstreamNode = upstream ? upstream->node.toStrongRef() : NodePtr())
+                    pending.append(upstreamNode.data());
             }
         }
     }
@@ -553,15 +553,19 @@ bool NodeGraph::sceneMouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 
             // A back-edge or self-loop never renders: the nodes on the cycle
             // wait on each other forever and progress never reaches Ready.
-            if (isConValid && feedsInto(rightPort->node, leftPort->node)) {
+            const NodePtr leftNode = leftPort->node.toStrongRef();
+            const NodePtr rightNode = rightPort->node.toStrongRef();
+            if (!leftNode || !rightNode)
+                isConValid = false;
+            if (isConValid && feedsInto(rightNode, leftNode)) {
                 isConValid = false;
             }
 
             if (isConValid) {
                 // actually make connection
                 auto con =
-                    _scene->connectNodes(leftPort->node, leftPort->name,
-                                         rightPort->node, rightPort->name);
+                    _scene->connectNodes(leftNode, leftPort->name,
+                                         rightNode, rightPort->name);
 
                 emit connectionAdded(con);
                 // todo: emit undo task
