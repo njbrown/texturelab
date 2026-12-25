@@ -17,6 +17,7 @@ interface DistanceTransformRenderData {
     threshold: number;
     spread: number;
     invert: boolean;
+    tiling: boolean;
 }
 
 class DistanceTransformRenderer implements NodeTextureRenderer<DistanceTransformRenderData> {
@@ -32,8 +33,12 @@ class DistanceTransformRenderer implements NodeTextureRenderer<DistanceTransform
         }
 
         const seedShader = cache.getOrCompileShader("jfadt_seed", standardVertexSource, seedFrag);
-        const jfaShader = cache.getOrCompileShader("jfadt_step", standardVertexSource, jfaFrag);
-        const distShader = cache.getOrCompileShader("jfadt_dist", standardVertexSource, distFrag);
+        const jfaShader = data.tiling
+            ? cache.getOrCompileShader("jfadt_step_tiling", standardVertexSource, tiling(jfaFrag))
+            : cache.getOrCompileShader("jfadt_step", standardVertexSource, jfaFrag);
+        const distShader = data.tiling
+            ? cache.getOrCompileShader("jfadt_dist_tiling", standardVertexSource, tiling(distFrag))
+            : cache.getOrCompileShader("jfadt_dist", standardVertexSource, distFrag);
 
         let texA = cache.acquireTexture(w, h);
         let texB = cache.acquireTexture(w, h);
@@ -69,6 +74,17 @@ class DistanceTransformRenderer implements NodeTextureRenderer<DistanceTransform
         cache.releaseTexture(texA);
         cache.releaseTexture(texB);
     }
+}
+
+// The same pass on a tile that repeats: a neighbour past one edge is read
+// from the opposite side, and every distance to a seed is the shortest one
+// round the tile. The passes below are left as they are, so the v3 node
+// renders exactly as it did.
+function tiling(frag: string): string {
+    return frag
+        .replace("void main()", "vec2 shortest(vec2 d) { return d - floor(d + 0.5); }\n            void main()")
+        .replace("texture(u_input, sampleUV)", "texture(u_input, fract(sampleUV))")
+        .replace("length(v_texCoord - seedUV)", "length(shortest(v_texCoord - seedUV))");
 }
 
 // Seed pass: store UV in RG if foreground, sentinel (-1,-1) if background
@@ -181,6 +197,13 @@ export class DistanceTransformNode extends TextureNode {
             threshold: threshold ? Math.fround(threshold.value) : 0.5,
             spread: spread ? Math.fround(spread.value) : 0.5,
             invert: invert ? invert.value : false,
+            tiling: this.tiles(),
         };
+    }
+
+    // Whether distances are measured round the tile's edges. Never, here;
+    // library v4's node (DistanceTransformV4Node) has a property for it.
+    protected tiles(): boolean {
+        return false;
     }
 }

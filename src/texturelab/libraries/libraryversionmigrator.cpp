@@ -52,6 +52,9 @@ const QVector<NodeTypeMigration>& v2ToV3Table()
 //    map somewhere else (see nodesThatLookDifferent()). It also gained
 //    "smooth", on by default; an upgraded node gets it off.
 //  - bevelv2 gained "tiling", on by default; an upgraded node gets it off.
+//  - distancetransform gained "tiling" the same way.
+//  - stripes gained "smooth", on by default; an upgraded node gets it off.
+//  - directionalscratches gained an "Any" angle; nothing to migrate.
 const QVector<NodeTypeMigration>& v3ToV4Table()
 {
     static const QVector<NodeTypeMigration> table = {
@@ -67,6 +70,19 @@ const QVector<NodeTypeMigration>& v3ToV4Table()
         {"bevelv2", "bevelv2", {}, QJsonObject{
             {"tiling", false},
         }},
+        // Same name, new class (DistanceTransformV4Node): the same, for the
+        // distance field.
+        {"distancetransform", "distancetransform", {}, QJsonObject{
+            {"tiling", false},
+        }},
+        // Same name, new class (StripesV4Node). It draws its edges smooth; an
+        // upgraded node keeps the hard step the v2 node drew.
+        {"stripes", "stripes", {}, QJsonObject{
+            {"smooth", false},
+        }},
+        // Same name, new class (DirectionalScratchesV4Node): the four fixed
+        // angles are unchanged, "Any" is new.
+        {"directionalscratches", "directionalscratches", {}},
     };
     return table;
 }

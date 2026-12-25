@@ -162,8 +162,11 @@ set(LIBRARYV3
 
 set(LIBRARYV4
     ./libraries/v4/bevelv4.cpp
+    ./libraries/v4/directionalscratchesv4.cpp
+    ./libraries/v4/distancetransformv4.cpp
     ./libraries/v4/maprangev4.cpp
     ./libraries/v4/strands.cpp
+    ./libraries/v4/stripesv4.cpp
     ./libraries/v4/tilesamplerv4.cpp
 )
 

@@ -319,6 +319,11 @@ private slots:
     void tileSamplerV4SmoothsSmallStamps();
     void mapRangeV4ClampsWhenAsked();
     void bevelV4MeasuresRoundTheTile();
+    void distanceTransformV4MeasuresRoundTheTile();
+    void tileSamplerV4TurnsEveryOtherStamp();
+    void stripesV4SmoothsItsEdgesAndLeansEitherWay();
+    void directionalScratchesV4GoAnyWayAndTile();
+    void v4NodesRenderAsTheirPredecessorsWhenSetTo();
     void strandsGrowUpFromTheRootAndStayInside();
     void strandsKeepTheirThicknessAndFadeWhenThin();
     void exportsMatchTheReadback();
@@ -1790,6 +1795,7 @@ void TestRenderer::tileSamplerV4SmoothsSmallStamps()
     project->textureWidth = project->textureHeight = size;
     auto stripes = addNode(project, "stripes", "stripes");
     stripes->setProp("stripes", 30);
+    stripes->setProp("smooth", false); // a stamp of hard black and white
     auto sampler = addNode(project, "tilesampler", "sampler");
     project->addConnection(stripes, sampler, "image");
     sampler->setProp("rows", 4);
@@ -1957,6 +1963,265 @@ void TestRenderer::bevelV4MeasuresRoundTheTile()
     };
     QVERIFY2(furthest(tiling) < 0.02f, qPrintable(QString::number(furthest(tiling))));
     QVERIFY2(furthest(plain) > 0.15f, qPrintable(QString::number(furthest(plain))));
+}
+
+void TestRenderer::distanceTransformV4MeasuresRoundTheTile()
+{
+    // The same check as the bevel's: a shape moved so that it is cut by the
+    // tile's edges must get the field the whole shape gets, moved.
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto shape = addNode(project, "polygon", "shape");
+    shape->setProp("radius", 0.6);
+    auto move = [&](const TextureNodePtr& from, const char* id) {
+        auto moved = addNode(project, "transform2d", id);
+        moved->setProp("translateX", 0.42);
+        moved->setProp("translateY", 0.3);
+        moved->setProp("clamp", false);
+        project->addConnection(from, moved, "image");
+        return moved;
+    };
+    auto fieldOf = [&](const TextureNodePtr& from, const char* id) {
+        auto field = addNode(project, "distancetransform", id);
+        field->setProp("spread", 0.4);
+        project->addConnection(from, field, "mask");
+        return field;
+    };
+    auto reference = move(fieldOf(shape, "field"), "reference");
+    auto cut = move(shape, "cut");
+    auto tiling = fieldOf(cut, "tiling");
+    auto plain = fieldOf(cut, "plain");
+    QVERIFY(tiling->hasProp("tiling"));
+    plain->setProp("tiling", false);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage want = readFloat(renderer, reference, size);
+    auto furthest = [&](const TextureNodePtr& node) {
+        const FloatImage got = readFloat(renderer, node, size);
+        float worst = 0;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                worst = qMax(worst, qAbs(got.at(x, y) - want.at(x, y)));
+        return worst;
+    };
+    QVERIFY2(furthest(tiling) < 0.03f, qPrintable(QString::number(furthest(tiling))));
+    QVERIFY2(furthest(plain) > 0.15f, qPrintable(QString::number(furthest(plain))));
+}
+
+void TestRenderer::tileSamplerV4TurnsEveryOtherStamp()
+{
+    // A flat bar, 4 x 4. Just right of a cell's centre is on the bar while it
+    // lies flat; just above the centre is on it once it is turned 90 degrees.
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto square = addNode(project, "polygon", "square");
+    square->setProp("sides", 4);
+    square->setProp("radius", 1.0);
+    auto bar = addNode(project, "transform2d", "bar");
+    bar->setProp("scaleY", 0.2);
+    project->addConnection(square, bar, "image");
+    auto sampler = addNode(project, "tilesampler", "sampler");
+    project->addConnection(bar, sampler, "image");
+    sampler->setProp("rows", 4);
+    sampler->setProp("columns", 4);
+    QVERIFY(sampler->hasProp("alternate"));
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    // true where the bar in cell (column, row) stands upright
+    auto upright = [&](const FloatImage& img, int column, int row, bool* clear) {
+        const int cx = column * 32 + 16, cy = row * 32 + 16;
+        const float beside = img.at(cx + 9, cy), above = img.at(cx, cy + 9);
+        *clear = (beside > 0.9f) != (above > 0.9f);
+        return above > 0.9f;
+    };
+    struct Case { int mode; const char* name; };
+    for (const Case& c : {Case{0, "none"}, Case{1, "checker"}, Case{2, "rows"}, Case{3, "columns"}}) {
+        sampler->setProp("alternate", c.mode);
+        QVERIFY(renderToCompletion(renderer));
+        const FloatImage img = readFloat(renderer, sampler, size);
+        int turned = 0;
+        for (int row = 0; row < 4; row++)
+            for (int column = 0; column < 4; column++) {
+                bool clear = false;
+                const bool up = upright(img, column, row, &clear);
+                QVERIFY2(clear, c.name);
+                turned += up;
+                // the same answer for a cell's diagonal neighbour in a checker,
+                // its row in "rows", its column in "columns"
+                bool clear2 = false;
+                if (c.mode == 1)
+                    QCOMPARE(upright(img, (column + 1) % 4, (row + 1) % 4, &clear2), up);
+                if (c.mode == 2)
+                    QCOMPARE(upright(img, (column + 1) % 4, row, &clear2), up);
+                if (c.mode == 3)
+                    QCOMPARE(upright(img, column, (row + 1) % 4, &clear2), up);
+            }
+        QCOMPARE(turned, c.mode == 0 ? 0 : 8);
+    }
+
+    // Alternate Rotation is how far: half a turn leaves a bar looking the same.
+    sampler->setProp("alternate", 1);
+    sampler->setProp("altRot", 180.0);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage half = readFloat(renderer, sampler, size);
+    for (int row = 0; row < 4; row++)
+        for (int column = 0; column < 4; column++) {
+            bool clear = false;
+            QVERIFY(!upright(half, column, row, &clear));
+        }
+}
+
+void TestRenderer::stripesV4SmoothsItsEdgesAndLeansEitherWay()
+{
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto make = [&](const char* id, bool smooth, bool reverse) {
+        auto node = addNode(project, "stripes", id);
+        node->setProp("stripes", 5);
+        node->setProp("shift", 3);
+        node->setProp("width", 0.35);
+        node->setProp("smooth", smooth);
+        node->setProp("reverse", reverse);
+        return node;
+    };
+    auto hard = make("hard", false, false);
+    auto smooth = make("smooth", true, false);
+    auto reversed = make("reversed", true, true);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage h = readFloat(renderer, hard, size);
+    const FloatImage s = readFloat(renderer, smooth, size);
+    const FloatImage r = readFloat(renderer, reversed, size);
+
+    double hardMean = 0, smoothMean = 0, mirrored = 0;
+    int hardBetween = 0, smoothBetween = 0, far = 0;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            const float a = h.at(x, y), b = s.at(x, y);
+            hardMean += a;
+            smoothMean += b;
+            hardBetween += a > 0.02f && a < 0.98f;
+            smoothBetween += b > 0.02f && b < 0.98f;
+            // the smooth stripe is the hard one with its edge pixels shaded
+            far += qAbs(a - b) > 0.5f + 1e-3f;
+            // leaning the other way is the same picture upside down
+            mirrored = qMax(mirrored, double(qAbs(r.at(x, y) - s.at(x, size - 1 - y))));
+        }
+    const double n = double(size) * size;
+    QCOMPARE(hardBetween, 0);
+    QVERIFY2(smoothBetween > size, qPrintable(QString::number(smoothBetween)));
+    QCOMPARE(far, 0);
+    QVERIFY2(qAbs(hardMean - smoothMean) / n < 0.01, qPrintable(QString::number((hardMean - smoothMean) / n)));
+    QVERIFY2(mirrored < 0.05, qPrintable(QString::number(mirrored)));
+    for (bool acrossX : {true, false}) {
+        const auto st = seamStats(s, acrossX);
+        QVERIFY2(st.tiles(), qPrintable(st.describe()));
+    }
+}
+
+void TestRenderer::directionalScratchesV4GoAnyWayAndTile()
+{
+    const int size = 256;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto make = [&](const char* id, int angle, int directions) {
+        auto node = addNode(project, "directionalscratches", id);
+        node->setProp("angle", angle);
+        node->setProp("count", 60);
+        node->setProp("density", 0.8);
+        node->setProp("length", 0.25);
+        node->setProp("width", 0.5);
+        node->setProp("directions", directions);
+        return node;
+    };
+    auto flat = make("flat", 0, 8);
+    auto any = make("any", 4, 12);
+    auto few = make("few", 4, 2);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+
+    // How much of the image's change is along x: all of a horizontal
+    // scratch's edges face up and down, so nearly none of it.
+    auto alongX = [&](const FloatImage& img, double* ink) {
+        double dx = 0, dy = 0, sum = 0;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++) {
+                dx += qAbs(img.at(x + 1, y) - img.at(x, y));
+                dy += qAbs(img.at(x, y + 1) - img.at(x, y));
+                sum += img.at(x, y);
+            }
+        *ink = sum / (double(size) * size);
+        return dx / (dx + dy);
+    };
+    double flatInk = 0, anyInk = 0, fewInk = 0;
+    const double flatShare = alongX(readFloat(renderer, flat, size), &flatInk);
+    const FloatImage anyImage = readFloat(renderer, any, size);
+    const double anyShare = alongX(anyImage, &anyInk);
+    alongX(readFloat(renderer, few, size), &fewInk);
+    QVERIFY2(flatShare < 0.15, qPrintable(QString::number(flatShare)));
+    QVERIFY2(anyShare > 0.35 && anyShare < 0.65, qPrintable(QString::number(anyShare)));
+    QVERIFY2(anyInk > 0.02, qPrintable(QString::number(anyInk)));
+    // more directions, more scratches
+    QVERIFY2(anyInk > 2 * fewInk && fewInk > 0.002,
+             qPrintable(QString("%1 %2").arg(anyInk).arg(fewInk)));
+    for (bool acrossX : {true, false}) {
+        const auto st = seamStats(anyImage, acrossX);
+        QVERIFY2(st.tiles(), qPrintable(st.describe()));
+    }
+}
+
+void TestRenderer::v4NodesRenderAsTheirPredecessorsWhenSetTo()
+{
+    // Stripes with Smooth Edges off, Directional Scratches at a fixed angle
+    // and Distance Transform with Tiling off are the v3 library's nodes,
+    // pixel for pixel: that is what an upgraded graph gets.
+    const int size = 96;
+    struct Built { TextureProjectPtr project; QList<TextureNodePtr> nodes; };
+    auto build = [&](LibVersion version) {
+        Built b;
+        b.project = TextureProject::createEmpty(libraryForVersion(version));
+        b.project->textureWidth = b.project->textureHeight = size;
+        auto stripes = addNode(b.project, "stripes", "stripes");
+        stripes->setProp("stripes", 7);
+        stripes->setProp("shift", 2);
+        stripes->setProp("width", 0.4);
+        auto scratches = addNode(b.project, "directionalscratches", "scratches");
+        scratches->setProp("angle", 1);
+        scratches->setProp("layers", 3);
+        scratches->setProp("waviness", 0.4);
+        auto shape = addNode(b.project, "polygon", "shape");
+        shape->setProp("radius", 0.9);
+        auto field = addNode(b.project, "distancetransform", "field");
+        b.project->addConnection(shape, field, "mask");
+        if (version == LibVersion::V4) {
+            stripes->setProp("smooth", false);
+            field->setProp("tiling", false);
+        }
+        b.nodes = {stripes, scratches, field};
+        return b;
+    };
+    Built v3 = build(LibVersion::V3), v4 = build(LibVersion::V4);
+    QVERIFY(!v3.nodes[0]->hasProp("smooth"));
+    QVERIFY(!v3.nodes[1]->hasProp("directions"));
+    QVERIFY(!v3.nodes[2]->hasProp("tiling"));
+    TextureRenderer old, current;
+    old.setProject(v3.project);
+    current.setProject(v4.project);
+    QVERIFY(renderToCompletion(old));
+    QVERIFY(renderToCompletion(current));
+    for (int i = 0; i < v3.nodes.size(); i++)
+        QVERIFY2(readFloat(old, v3.nodes[i], size).data == readFloat(current, v4.nodes[i], size).data,
+                 qPrintable(v3.nodes[i]->id));
 }
 
 void TestRenderer::strandsGrowUpFromTheRootAndStayInside()

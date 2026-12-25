@@ -280,6 +280,34 @@ void TestLibraryVersionMigrator::bevelKeepsItsOldPolarityAndPixelDistance()
     QCOMPARE(upgraded["distance"].toInt(), 20);
     QVERIFY(libraryForVersion(LibVersion::V4)->createNode("bevelv2")->hasProp("tiling"));
     QVERIFY(!libraryForVersion(LibVersion::V3)->createNode("bevelv2")->hasProp("tiling"));
+
+    // Distance Transform and Stripes cross into v4 the same way: the new
+    // behaviour is for new nodes, an upgraded one is told to keep its own.
+    // Directional Scratches only gained an option, so nothing is set.
+    QJsonObject more{{"libraryVersion", "v3"},
+                     {"nodes", QJsonArray{
+                         QJsonObject{{"id", "d"}, {"typeName", "distancetransform"},
+                                     {"properties", QJsonObject{{"spread", 0.25}}}},
+                         QJsonObject{{"id", "s"}, {"typeName", "stripes"},
+                                     {"properties", QJsonObject{{"stripes", 12}}}},
+                         QJsonObject{{"id", "x"}, {"typeName", "directionalscratches"},
+                                     {"properties", QJsonObject{{"angle", 2}}}}}}};
+    LibraryVersionMigrator crossing(more);
+    QVERIFY(crossing.nodesThatLookDifferent().isEmpty());
+    const auto crossed = crossing.migrate();
+    const auto field = nodeById(crossed, "d")["properties"].toObject();
+    QCOMPARE(field["tiling"].toBool(true), false);
+    QCOMPARE(field["spread"].toDouble(), 0.25);
+    const auto stripes = nodeById(crossed, "s")["properties"].toObject();
+    QCOMPARE(stripes["smooth"].toBool(true), false);
+    QCOMPARE(stripes["stripes"].toInt(), 12);
+    QCOMPARE(nodeById(crossed, "x"), nodeById(more, "x"));
+    for (const char* type : {"distancetransform", "stripes", "directionalscratches"}) {
+        const char* added = QByteArray(type) == "distancetransform" ? "tiling"
+            : QByteArray(type) == "stripes" ? "smooth" : "directions";
+        QVERIFY2(libraryForVersion(LibVersion::V4)->createNode(type)->hasProp(added), type);
+        QVERIFY2(!libraryForVersion(LibVersion::V3)->createNode(type)->hasProp(added), type);
+    }
 }
 
 void TestLibraryVersionMigrator::unversionedFilesAreJudgedByTheirNodes()

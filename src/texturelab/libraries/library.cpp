@@ -319,6 +319,11 @@ Library* createLibraryV4()
                                     ":nodes/tilesampler.png");
     lib->addNode<MapRangeV4Node>("maprange", "Map Range", ":nodes/maprange.png");
     lib->addNode<BevelV4Node>("bevelv2", "Bevel V2", ":nodes/bevel.png");
+    lib->addNode<DistanceTransformV4Node>(
+        "distancetransform", "Distance Transform", ":nodes/bevel.png");
+    lib->addNode<StripesV4Node>("stripes", "Stripes", ":nodes/stripes.png");
+    lib->addNode<DirectionalScratchesV4Node>(
+        "directionalscratches", "Directional Scratches", ":nodes/cell.png");
 
     // V4 NODES
     lib->addNode<StrandsNode>("strands", "Strands", ":nodes/softflower.png");

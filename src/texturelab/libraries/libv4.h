@@ -32,6 +32,27 @@ protected:
     bool tiles() override;
 };
 
+// Distance Transform that can measure round the tile's edges.
+class DistanceTransformV4Node : public DistanceTransformNode {
+public:
+    void init() override;
+
+protected:
+    bool tiles() override;
+};
+
+// Stripes with smooth edges, that can lean either way.
+class StripesV4Node : public TextureNode {
+public:
+    void init() override;
+};
+
+// Directional Scratches with an "Any" angle: scratches in many directions.
+class DirectionalScratchesV4Node : public TextureNode {
+public:
+    void init() override;
+};
+
 // A clump of tapered strands: hair locks, grass tufts, fibres.
 class StrandsNode : public TextureNode {
 public:

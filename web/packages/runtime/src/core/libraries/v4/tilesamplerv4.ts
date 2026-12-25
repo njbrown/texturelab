@@ -21,6 +21,8 @@ export class TileSamplerV4Node extends TextureNode {
         posProps.add( this.addIntProp("offset_interval", "Offset Interval", 2, 1, 5, 1));
         const rotProps = this.createGroup("Rotation");
         rotProps.add(this.addFloatProp("rot", "Rotation", 0, 0, 360, 0.1));
+        rotProps.add(this.addEnumProp("alternate", "Alternate", ["None", "Checker", "Rows", "Columns"]));
+        rotProps.add(this.addFloatProp("altRot", "Alternate Rotation", 90, 0, 360, 0.1));
         rotProps.add( this.addFloatProp("rotRand", "Random Rotation", 0, 0, 1.0, 0.01));
         rotProps.add( this.addFloatProp("posRand", "Random Position", 0, 0, 1.0, 0.01));
         rotProps.add(this.addFloatProp("intensityRand", "Random Intensity", 0, 0, 1.0, 0.01));
@@ -156,6 +158,11 @@ export class TileSamplerV4Node extends TextureNode {
                     }
 
                     float rot = randomFloatRange(i*15 + 3, -180.0, 180.0) * prop_rotRand + prop_rot;
+                    // every other instance turned: by checker, row or column
+                    if ((prop_alternate == 1 && (row + col) % 2 == 1) ||
+                        (prop_alternate == 2 && row % 2 == 1) ||
+                        (prop_alternate == 3 && col % 2 == 1))
+                        rot += prop_altRot;
                     if (vector_connected) {
                         vec2 dir = (texture(vector, centre).rg - 0.5) * 2.0;
                         rot += degrees(atan(dir.x, dir.y)) * prop_vector_influence;

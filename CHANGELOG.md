@@ -68,6 +68,14 @@
   nearest edge goes round the tile, so a shape that touches or sits near the
   edge of a tiling texture is bevelled without a ridge or flat along the
   seam.
+- **Distance Transform** has the same **Tiling** option, on for new nodes.
+- Tile Sampler has **Alternate**: every other instance, by checker, row or
+  column, is turned by **Alternate Rotation**. Lentils at right angles and
+  plus-and-X studs take one sampler now.
+- **Stripes** has **Smooth Edges**, on for new nodes, so a leaning stripe is
+  no longer jagged, and **Lean The Other Way**.
+- **Directional Scratches** has an **Any** angle: scratches in up to sixteen
+  directions at once, still tiling.
 - **Strands**, a new generator: a clump of tapered strands for hair locks,
   grass tufts and fibres, brighter toward the tips, made to be stamped by a
   Tile Sampler.
@@ -75,8 +83,9 @@
   output range.
 - Older textures keep the library they were made with and render exactly as
   before. Opening one offers an upgrade. v3 to v4 renames nothing. Tile
-  Samplers keep their layout, with Smooth Small Stamps off, and Bevel V2
-  keeps Tiling off. The upgrade says so when a Tile Sampler will look
+  Samplers keep their layout, with Smooth Small Stamps off, Bevel V2 and
+  Distance Transform keep Tiling off, and Stripes keeps its hard edges. The
+  upgrade says so when a Tile Sampler will look
   different (an Intensity map, or random values on a grid with more columns
   than rows). The bundled examples open at v4, except FoilGasket, which has
   such a grid and opens at v3.

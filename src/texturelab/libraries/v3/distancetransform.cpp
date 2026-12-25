@@ -28,6 +28,7 @@ struct DistanceTransformRenderData : public NodeRenderData {
     float threshold = 0.5f;
     float spread    = 0.5f;
     bool  invert    = false;
+    bool  tiling    = false;
 };
 
 // ============================================================================
@@ -53,10 +54,16 @@ public:
 
         GLuint seedShader = cache->getOrCompileShader(
             "jfadt_seed",  RenderResourceCache::standardVertexSource(), seedFrag());
-        GLuint jfaShader  = cache->getOrCompileShader(
-            "jfadt_step",  RenderResourceCache::standardVertexSource(), jfaFrag());
-        GLuint distShader = cache->getOrCompileShader(
-            "jfadt_dist",  RenderResourceCache::standardVertexSource(), distFrag());
+        GLuint jfaShader  = data.tiling
+            ? cache->getOrCompileShader(
+                "jfadt_step_tiling", RenderResourceCache::standardVertexSource(), tiling(jfaFrag()))
+            : cache->getOrCompileShader(
+                "jfadt_step",  RenderResourceCache::standardVertexSource(), jfaFrag());
+        GLuint distShader = data.tiling
+            ? cache->getOrCompileShader(
+                "jfadt_dist_tiling", RenderResourceCache::standardVertexSource(), tiling(distFrag()))
+            : cache->getOrCompileShader(
+                "jfadt_dist",  RenderResourceCache::standardVertexSource(), distFrag());
 
         GLuint texA = cache->acquireTexture(w, h);
         GLuint texB = cache->acquireTexture(w, h);
@@ -101,6 +108,20 @@ public:
     }
 
 private:
+    // The same pass on a tile that repeats: a neighbour past one edge is
+    // read from the opposite side, and every distance to a seed is the
+    // shortest one round the tile. The passes below are left as they are, so
+    // the v3 node renders exactly as it did.
+    static QString tiling(QString frag)
+    {
+        frag.replace("void main()",
+                     "vec2 shortest(vec2 d) { return d - floor(d + 0.5); }\n"
+                     "            void main()");
+        frag.replace("texture(u_input, sampleUV)", "texture(u_input, fract(sampleUV))");
+        frag.replace("length(v_texCoord - seedUV)", "length(shortest(v_texCoord - seedUV))");
+        return frag;
+    }
+
     // Seed pass: store UV in RG if foreground, sentinel (-1,-1) if background
     static QString seedFrag()
     {
@@ -229,6 +250,7 @@ std::shared_ptr<NodeRenderData> DistanceTransformNode::createRenderData()
         data->spread = static_cast<float>(p->value);
     if (auto* p = dynamic_cast<BoolProp*>(getProp("invert")))
         data->invert = p->value;
+    data->tiling = this->tiles();
 
     return data;
 }

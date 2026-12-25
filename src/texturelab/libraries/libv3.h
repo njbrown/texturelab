@@ -110,6 +110,11 @@ public:
     void init() override;
     std::shared_ptr<NodeTextureRenderer> createRenderer() override;
     std::shared_ptr<NodeRenderData>      createRenderData() override;
+
+protected:
+    // Whether distances go round the tile's edges. The v3 node keeps to the
+    // image; library v4's node has a property for it.
+    virtual bool tiles() { return false; }
 };
 
 class ColorSpreadNode : public TextureNode {
