@@ -318,6 +318,7 @@ Library* createLibraryV4()
     lib->addNode<TileSamplerV4Node>("tilesampler", "Tile Sampler",
                                     ":nodes/tilesampler.png");
     lib->addNode<MapRangeV4Node>("maprange", "Map Range", ":nodes/maprange.png");
+    lib->addNode<BevelV4Node>("bevelv2", "Bevel V2", ":nodes/bevel.png");
 
     // V4 NODES
     lib->addNode<StrandsNode>("strands", "Strands", ":nodes/softflower.png");

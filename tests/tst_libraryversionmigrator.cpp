@@ -262,9 +262,24 @@ void TestLibraryVersionMigrator::bevelKeepsItsOldPolarityAndPixelDistance()
     QCOMPARE(props["invert"].toBool(), true);
     QCOMPARE(props["scaleInvariant"].toBool(), false);
     QCOMPARE(props["distance"].toDouble(), 0.1);
+    // ...and, crossing into v4, it keeps measuring inside the image only.
+    QCOMPARE(props["tiling"].toBool(true), false);
 
     // Only migrated bevels get those values; nodes in other entries don't.
     QVERIFY(!nodeById(out, "n-blend")["properties"].toObject().contains("invert"));
+
+    // A v3 Bevel V2 is the same: it keeps its look, and only a node added in
+    // v4 measures round the tile.
+    QJsonObject v3{{"libraryVersion", "v3"},
+                   {"nodes", QJsonArray{QJsonObject{{"id", "b"}, {"typeName", "bevelv2"},
+                                                    {"properties", QJsonObject{{"distance", 20}}}}}}};
+    LibraryVersionMigrator upgrade(v3);
+    QVERIFY(upgrade.nodesThatLookDifferent().isEmpty());
+    const auto upgraded = nodeById(upgrade.migrate(), "b")["properties"].toObject();
+    QCOMPARE(upgraded["tiling"].toBool(true), false);
+    QCOMPARE(upgraded["distance"].toInt(), 20);
+    QVERIFY(libraryForVersion(LibVersion::V4)->createNode("bevelv2")->hasProp("tiling"));
+    QVERIFY(!libraryForVersion(LibVersion::V3)->createNode("bevelv2")->hasProp("tiling"));
 }
 
 void TestLibraryVersionMigrator::unversionedFilesAreJudgedByTheirNodes()

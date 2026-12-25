@@ -318,6 +318,7 @@ private slots:
     void tileSamplerV4ReadsItsMapsAtTheInstance();
     void tileSamplerV4SmoothsSmallStamps();
     void mapRangeV4ClampsWhenAsked();
+    void bevelV4MeasuresRoundTheTile();
     void strandsGrowUpFromTheRootAndStayInside();
     void strandsKeepTheirThicknessAndFadeWhenThin();
     void exportsMatchTheReadback();
@@ -1908,6 +1909,54 @@ void TestRenderer::mapRangeV4ClampsWhenAsked()
     QCOMPARE(c.at(60, 32), 0.2f);
     // Inside the range the two agree.
     QCOMPARE(b.at(32, 32), a.at(32, 32));
+}
+
+// A hexagon bevelled and then moved so the tile's edges cut it, against the
+// same hexagon moved first and bevelled after. With Tiling the two agree:
+// the bevel goes round the seam. Without, as in v3, the cut pieces are
+// bevelled as if nothing lay past the image's edge.
+void TestRenderer::bevelV4MeasuresRoundTheTile()
+{
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto shape = addNode(project, "polygon", "shape");
+    shape->setProp("radius", 0.6);
+    auto move = [&](const TextureNodePtr& from, const char* id) {
+        auto moved = addNode(project, "transform2d", id);
+        moved->setProp("translateX", 0.42);
+        moved->setProp("translateY", 0.3);
+        moved->setProp("clamp", false);
+        project->addConnection(from, moved, "image");
+        return moved;
+    };
+    auto bevelOf = [&](const TextureNodePtr& from, const char* id) {
+        auto bevel = addNode(project, "bevelv2", id);
+        bevel->setProp("distance", 60.0);
+        project->addConnection(from, bevel, "image");
+        return bevel;
+    };
+    auto reference = move(bevelOf(shape, "bevelled"), "reference");
+    auto cut = move(shape, "cut");
+    auto tiling = bevelOf(cut, "tiling");
+    auto plain = bevelOf(cut, "plain");
+    QVERIFY(tiling->hasProp("tiling"));
+    plain->setProp("tiling", false);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage want = readFloat(renderer, reference, size);
+    auto furthest = [&](const TextureNodePtr& node) {
+        const FloatImage got = readFloat(renderer, node, size);
+        float worst = 0;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                worst = qMax(worst, qAbs(got.at(x, y) - want.at(x, y)));
+        return worst;
+    };
+    QVERIFY2(furthest(tiling) < 0.02f, qPrintable(QString::number(furthest(tiling))));
+    QVERIFY2(furthest(plain) > 0.15f, qPrintable(QString::number(furthest(plain))));
 }
 
 void TestRenderer::strandsGrowUpFromTheRootAndStayInside()

@@ -163,6 +163,9 @@ function translateStatement(stmt: string, raws: string[], where: string, reassig
 
     let s = stmt.replace(/;$/, "").trim();
 
+    // BevelV2Node::init();   (a node built on another calls its base first)
+    if (/^\w+Node::init\(\)$/.test(s)) return "super.init();";
+
     // QColor white(255, 255, 255);
     let m = s.match(/^QColor\s+(\w+)\s*\((.*)\)$/s);
     if (m) return `const ${m[1]} = QColor(${rewriteExpr(m[2]!)});`;

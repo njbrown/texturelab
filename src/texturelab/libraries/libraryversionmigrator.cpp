@@ -51,6 +51,7 @@ const QVector<NodeTypeMigration>& v2ToV3Table()
 //  - tilesampler keeps its layout but tiles properly, and reads its Intensity
 //    map somewhere else (see nodesThatLookDifferent()). It also gained
 //    "smooth", on by default; an upgraded node gets it off.
+//  - bevelv2 gained "tiling", on by default; an upgraded node gets it off.
 const QVector<NodeTypeMigration>& v3ToV4Table()
 {
     static const QVector<NodeTypeMigration> table = {
@@ -61,6 +62,11 @@ const QVector<NodeTypeMigration>& v3ToV4Table()
             {"smooth", false},
         }},
         {"maprange", "maprange", {}},       // same name, new class (MapRangeV4Node)
+        // Same name, new class (BevelV4Node). It measures round the tile's
+        // edges; an upgraded node keeps to the image, as the v3 node did.
+        {"bevelv2", "bevelv2", {}, QJsonObject{
+            {"tiling", false},
+        }},
     };
     return table;
 }

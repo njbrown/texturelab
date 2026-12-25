@@ -149,6 +149,11 @@ public:
     virtual void init() override;
     std::shared_ptr<NodeTextureRenderer> createRenderer() override;
     std::shared_ptr<NodeRenderData> createRenderData() override;
+
+protected:
+    // Whether distances are measured round the tile's edges. Never, here;
+    // library v4's node (BevelV4Node) has a property for it.
+    virtual bool tiles() { return false; }
 };
 
 class AmbientOcclusionNode : public TextureNode {

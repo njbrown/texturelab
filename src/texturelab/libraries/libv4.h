@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../models.h"
+#include "libv3.h"
 
 // Node library v4 (0.5.0). Nodes that are new in v4, and v4's own versions of
 // older nodes. A node that renders differently from its predecessor lives
@@ -19,6 +20,16 @@ public:
 class MapRangeV4Node : public TextureNode {
 public:
     void init() override;
+};
+
+// Bevel V2 that can measure its distances round the tile's edges, so a bevel
+// meets itself across the seam.
+class BevelV4Node : public BevelV2Node {
+public:
+    void init() override;
+
+protected:
+    bool tiles() override;
 };
 
 // A clump of tapered strands: hair locks, grass tufts, fibres.
