@@ -5,6 +5,7 @@
 #include "libv1.h"
 #include "libv2.h"
 #include "libv3.h"
+#include "libv4.h"
 
 #include <QMap>
 
@@ -306,10 +307,19 @@ Library* createLibraryV3()
 
 Library* createLibraryV4()
 {
-    // 0.5.0. Every v3 node, unchanged, plus texture nodes and Graph Input
-    // (see Library::textureNodes). New and reworked nodes go here, so v3
-    // graphs keep rendering exactly as they did.
+    // 0.5.0. Every v3 node plus texture nodes and Graph Input (see
+    // Library::textureNodes). New and reworked nodes go here, so v3 graphs
+    // keep rendering exactly as they did.
     auto lib = createLibraryV3();
     lib->textureNodes = true;
+
+    // Same names, new classes: a v3 graph keeps the v1/v2 class until it is
+    // upgraded (see the v3 -> v4 table in libraryversionmigrator.cpp).
+    lib->addNode<TileSamplerV4Node>("tilesampler", "Tile Sampler",
+                                    ":nodes/tilesampler.png");
+    lib->addNode<MapRangeV4Node>("maprange", "Map Range", ":nodes/maprange.png");
+
+    // V4 NODES
+    lib->addNode<StrandsNode>("strands", "Strands", ":nodes/softflower.png");
     return lib;
 }

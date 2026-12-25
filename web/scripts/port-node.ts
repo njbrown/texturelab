@@ -12,8 +12,9 @@
 // rewritten to TS. Anything it doesn't recognise is emitted as a
 // `// TODO(port):` comment and reported, for a person to finish.
 //
-// The library registries (libv2.ts / libv3.ts) are always regenerated from
-// createLibraryV2() / createLibraryV3() in libraries/library.cpp.
+// The library registry (registry.ts) is always regenerated from
+// createLibraryV2() / createLibraryV3() / createLibraryV4() in
+// libraries/library.cpp.
 //
 // Generated files are meant to be edited afterwards; re-running without
 // --force never touches a file that already exists.
@@ -311,7 +312,8 @@ function generateRegistries(classFiles: Map<string, string>): void {
                 lines.push(`    lib.removeNode(${JSON.stringify(m[1])});`);
                 continue;
             }
-            if (/^(auto lib = |return lib)/.test(s)) continue;
+            // The web runtime builds texture nodes in every version.
+            if (/^(auto lib = |return lib|lib->textureNodes = )/.test(s)) continue;
             throw new Error(`library.cpp: unrecognised statement: ${s}`);
         }
         return lines;
@@ -319,6 +321,7 @@ function generateRegistries(classFiles: Map<string, string>): void {
 
     const v2 = translate(fnBody("createLibraryV2"));
     const v3 = translate(fnBody("createLibraryV3"));
+    const v4 = translate(fnBody("createLibraryV4"));
 
     const byFile = new Map<string, string[]>();
     for (const cls of [...used].sort()) {
@@ -330,7 +333,7 @@ function generateRegistries(classFiles: Map<string, string>): void {
         .map(([file, classes]) => `import { ${classes.join(", ")} } from "./${file}.js";`);
 
     const out = [
-        "// Generated from createLibraryV2() / createLibraryV3() in",
+        "// Generated from createLibraryV2() / createLibraryV3() / createLibraryV4() in",
         "// src/texturelab/libraries/library.cpp by scripts/port-node.ts. Don't edit;",
         "// change library.cpp and re-run `yarn port-nodes`.",
         "",
@@ -349,6 +352,13 @@ function generateRegistries(classFiles: Map<string, string>): void {
         "    return lib;",
         "}",
         "",
+        "/** 0.5.0: every v3 node, v4's own Tile Sampler and Map Range, and the nodes new in v4. */",
+        "export function createLibraryV4(): Library {",
+        "    const lib = createLibraryV3();",
+        ...v4,
+        "    return lib;",
+        "}",
+        "",
     ].join("\n");
     writeFileSync(join(tsRoot, "registry.ts"), out);
     console.log(`wrote ${relative(repoRoot, join(tsRoot, "registry.ts"))}`);
@@ -357,7 +367,7 @@ function generateRegistries(classFiles: Map<string, string>): void {
 // ---------------------------------------------------------------------------
 
 const classFiles = new Map<string, string>();
-for (const version of ["v1", "v2", "v3"]) {
+for (const version of ["v1", "v2", "v3", "v4"]) {
     const dir = join(cppRoot, version);
     for (const f of readdirSync(dir).filter((f) => f.endsWith(".cpp")).sort()) {
         const rel = `${version}/${basename(f, ".cpp")}`;

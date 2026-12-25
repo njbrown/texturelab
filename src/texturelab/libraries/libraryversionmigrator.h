@@ -31,7 +31,8 @@ struct NodeTypeMigration {
 
 // Returns the migration table to apply when stepping from `from` to
 // nextLibVersion(from). An empty vector means that step has no typeName
-// changes at all (e.g. v1 -> v2 today).
+// changes at all (e.g. v1 -> v2 today). An entry whose two names are the same
+// records a name that a different class backs from that version on.
 QVector<NodeTypeMigration> migrationStepTable(LibVersion from);
 
 // Migrates a project's raw JSON from whatever library version it declares
@@ -61,9 +62,11 @@ public:
     QJsonObject migrate() const;
 
     // Display names of nodes in this file whose upgraded replacement is
-    // known not to reproduce the old look exactly (cell family, Blend in
-    // Overlay mode, Flood Fill to Color sampling from Center). Each name
-    // appears once. Empty if the migration doesn't cross into v3.
+    // known not to reproduce the old look exactly. Into v3: the cell family,
+    // Blend in Overlay mode, Flood Fill to Color sampling from Center. Into
+    // v4: a Tile Sampler with an Intensity map, or with more columns than
+    // rows and anything randomised. Each name appears once. Empty if the
+    // migration crosses into neither.
     QStringList nodesThatLookDifferent() const;
 
 private:

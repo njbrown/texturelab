@@ -160,6 +160,12 @@ set(LIBRARYV3
     ./libraries/v3/normalmapv3.cpp
 )
 
+set(LIBRARYV4
+    ./libraries/v4/maprangev4.cpp
+    ./libraries/v4/strands.cpp
+    ./libraries/v4/tilesamplerv4.cpp
+)
+
 # Everything that loads, saves and renders a texture without a window: the
 # document model, the node libraries and the GL renderer. The app links it, and
 # so do the tests and texturelab-render (tools/), which is why it's separate.
@@ -214,6 +220,7 @@ set(CORE_SOURCES
     ./variables.cpp
     ./libraries/libv2.h
     ./libraries/libv3.h
+    ./libraries/libv4.h
     ./libraries/library.h
     ./libraries/library.cpp
     ./libraries/libversion.h
@@ -236,6 +243,7 @@ set(CORE_SOURCES
     ${LIBRARYV1}
     ${LIBRARYV2}
     ${LIBRARYV3}
+    ${LIBRARYV4}
 )
 
 set(PROJECT_SOURCES

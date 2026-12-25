@@ -1,6 +1,8 @@
 #include "libraries/library.h"
 #include "libraries/libraryversionmigrator.h"
 #include "libraries/libversion.h"
+#include "models.h"
+#include "props.h"
 
 #include <QFile>
 #include <QJsonDocument>
@@ -17,6 +19,8 @@ private slots:
     void v1FileStepsThroughV2ToV3();
     void v3FileUpgradesToV4Unchanged();
     void v4AddsTextureNodesAndKeepsEveryV3Node();
+    void v4HasItsOwnTileSamplerAndMapRange();
+    void tileSamplerLooksDifferentOnlyWhereItMoves();
     void newerVersionsAreNotKnown();
     void migrationLeavesEverythingElseAlone();
     void migrationIsIdempotentAndDoesNotTouchItsInput();
@@ -76,12 +80,17 @@ void TestLibraryVersionMigrator::v1FileStepsThroughV2ToV3()
 
 void TestLibraryVersionMigrator::v3FileUpgradesToV4Unchanged()
 {
-    // v3 -> v4 only adds: every node and setting comes through as it was.
+    // v3 -> v4 renames nothing: every node and setting comes through as it
+    // was, including the two names v4 backs with a new class.
     QJsonObject v3{
         {"libraryVersion", "v3"},
         {"nodes", QJsonArray{QJsonObject{{"id", "a"}, {"typeName", "floodfillv2"},
                                          {"properties", QJsonObject{{"threshold", 0.3}}}},
-                             QJsonObject{{"id", "b"}, {"typeName", "cell"}}}}};
+                             QJsonObject{{"id", "b"}, {"typeName", "cell"}},
+                             QJsonObject{{"id", "c"}, {"typeName", "tilesampler"},
+                                         {"properties", QJsonObject{{"rows", 6}, {"columns", 6}, {"posRand", 0.2}}}},
+                             QJsonObject{{"id", "d"}, {"typeName", "maprange"},
+                                         {"properties", QJsonObject{{"in_min", 0.25}}}}}}};
     LibraryVersionMigrator migrator(v3);
     QVERIFY(migrator.needsMigration());
     QCOMPARE(migrator.versionsCrossed(), QList<LibVersion>{LibVersion::V4});
@@ -103,6 +112,81 @@ void TestLibraryVersionMigrator::v4AddsTextureNodesAndKeepsEveryV3Node()
     QVERIFY(!libVersionHasTextureNodes("v3"));
     QVERIFY(libVersionHasTextureNodes("v4"));
     QVERIFY(!libVersionHasTextureNodes("v9")); // unknown: never assumed
+}
+
+void TestLibraryVersionMigrator::v4HasItsOwnTileSamplerAndMapRange()
+{
+    Library* v3 = libraryForVersion(LibVersion::V3);
+    Library* v4 = libraryForVersion(LibVersion::V4);
+
+    // Map Range can clamp in v4. Off unless asked for, so an upgraded graph
+    // renders as it did.
+    QVERIFY(!v3->createNode("maprange")->hasProp("clamp"));
+    auto range = v4->createNode("maprange");
+    QVERIFY(range->hasProp("clamp"));
+    QCOMPARE(range->getProp("clamp")->getValue().toBool(), false);
+
+    // The Tile Sampler takes a colour map and a denser grid in v4, and has
+    // every property and input of the v2 node, under the same names.
+    auto oldSampler = v3->createNode("tilesampler");
+    auto sampler = v4->createNode("tilesampler");
+    QVERIFY(!oldSampler->inputs.contains("color"));
+    QVERIFY(sampler->inputs.contains("color"));
+    for (const auto& input : oldSampler->inputs)
+        QVERIFY2(sampler->inputs.contains(input), qPrintable(input));
+    for (auto* prop : oldSampler->props) {
+        QVERIFY2(sampler->hasProp(prop->name), qPrintable(prop->name));
+        QCOMPARE(sampler->getProp(prop->name)->getValue(), prop->getValue());
+    }
+    QCOMPARE(int(static_cast<IntProp*>(oldSampler->getProp("rows"))->maxValue), 30);
+    QCOMPARE(int(static_cast<IntProp*>(sampler->getProp("rows"))->maxValue), 128);
+
+    QVERIFY(!v3->hasNode("strands"));
+    QVERIFY(v4->hasNode("strands"));
+}
+
+void TestLibraryVersionMigrator::tileSamplerLooksDifferentOnlyWhereItMoves()
+{
+    auto sampler = [](const QString& id, QJsonObject props) {
+        return QJsonObject{{"id", id}, {"typeName", "tilesampler"}, {"properties", props}};
+    };
+    auto file = [](QJsonArray nodes, QJsonArray connections = {}) {
+        return QJsonObject{{"libraryVersion", "v3"}, {"nodes", nodes}, {"connections", connections}};
+    };
+    auto names = [](const QJsonObject& json) {
+        return LibraryVersionMigrator(json).nodesThatLookDifferent();
+    };
+
+    // Square and tall grids keep their look, random or not; so does a wide
+    // grid with nothing random in it. Numbers may be saved as strings.
+    QVERIFY(names(file({sampler("a", {{"rows", 8}, {"columns", 8}, {"rotRand", 0.5}}),
+                        sampler("b", {{"rows", "9"}, {"columns", "4"}, {"posRand", "0.3"}}),
+                        sampler("c", {{"rows", 4}, {"columns", 12}}),
+                        sampler("d", {{"scaleRand", 0.2}})})) // defaults: 8 x 8
+                .isEmpty());
+
+    // A wide grid with something random: its instances get new values.
+    QCOMPARE(names(file({sampler("a", {{"rows", "9"}, {"columns", "25"}, {"rotRand", "0.08"}}),
+                         sampler("b", {{"rows", 2}, {"columns", 3}, {"intensityRand", 0.4}})})),
+             QStringList{"Tile Sampler (more columns than rows)"});
+
+    // An Intensity map is read somewhere else. Other inputs are not.
+    auto wire = [](const QString& to, const QString& input) {
+        return QJsonObject{{"leftNodeId", "src"}, {"rightNodeId", to}, {"rightNodeInput", input}};
+    };
+    QVERIFY(names(file({sampler("a", {})}, {wire("a", "image"), wire("a", "mask")})).isEmpty());
+    QCOMPARE(names(file({sampler("a", {})}, {wire("a", "image"), wire("a", "intensity")})),
+             QStringList{"Tile Sampler (Intensity map)"});
+    // The wire has to end at a Tile Sampler.
+    QVERIFY(names(file({sampler("a", {}), QJsonObject{{"id", "b"}, {"typeName", "blend"}}},
+                       {wire("b", "intensity")}))
+                .isEmpty());
+
+    // Already v4: nothing to say.
+    auto current = file({sampler("a", {{"rows", 2}, {"columns", 9}, {"rotRand", 1}})},
+                        {wire("a", "intensity")});
+    current["libraryVersion"] = "v4";
+    QVERIFY(names(current).isEmpty());
 }
 
 void TestLibraryVersionMigrator::newerVersionsAreNotKnown()

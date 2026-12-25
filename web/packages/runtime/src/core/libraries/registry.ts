@@ -1,4 +1,4 @@
-// Generated from createLibraryV2() / createLibraryV3() in
+// Generated from createLibraryV2() / createLibraryV3() / createLibraryV4() in
 // src/texturelab/libraries/library.cpp by scripts/port-node.ts. Don't edit;
 // change library.cpp and re-run `yarn port-nodes`.
 
@@ -120,6 +120,9 @@ import { ToonGradientNode } from "./v3/toongradient.js";
 import { TruchetNode } from "./v3/truchet.js";
 import { VibranceNode } from "./v3/vibrance.js";
 import { VoronoiFractalNode } from "./v3/voronoifractal.js";
+import { MapRangeV4Node } from "./v4/maprangev4.js";
+import { StrandsNode } from "./v4/strands.js";
+import { TileSamplerV4Node } from "./v4/tilesamplerv4.js";
 
 export function createLibraryV2(): Library {
     const lib = new Library();
@@ -263,7 +266,11 @@ export function createLibraryV3(): Library {
     return lib;
 }
 
-/** 0.5.0: every v3 node, unchanged. New and reworked nodes go here. */
+/** 0.5.0: every v3 node, v4's own Tile Sampler and Map Range, and the nodes new in v4. */
 export function createLibraryV4(): Library {
-    return createLibraryV3();
+    const lib = createLibraryV3();
+    lib.addNode("tilesampler", "Tile Sampler", TileSamplerV4Node);
+    lib.addNode("maprange", "Map Range", MapRangeV4Node);
+    lib.addNode("strands", "Strands", StrandsNode);
+    return lib;
 }

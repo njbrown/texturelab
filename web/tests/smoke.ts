@@ -3,7 +3,7 @@
 //
 //   node tests/smoke.ts                  # the 10 example graphs
 //   node tests/smoke.ts --nodes          # the per-node demo files too
-//   node tests/smoke.ts --all-nodes      # compile + render every node type (v2 and v3)
+//   node tests/smoke.ts --all-nodes      # compile + render every node type (v2, v3 and v4)
 //   node tests/smoke.ts --custom         # multi-pass and CPU nodes, fed by generators
 //   node tests/smoke.ts --variables      # texture variables change the render
 //   node tests/smoke.ts --shaders        # shader textures: the Run gate, context loss
@@ -148,7 +148,7 @@ for (const c of cases) {
 if (allNodes) {
     await page.goto(`http://localhost:${port}/?res=256`);
     await page.waitForFunction(() => (window as unknown as { __playground?: unknown }).__playground);
-    for (const version of ["v3", "v2"] as const) {
+    for (const version of ["v4", "v3", "v2"] as const) {
         const types = await page.evaluate(
             (v) => (window as unknown as { __playground: { supportedNodes(v: string): string[] } }).__playground.supportedNodes(v),
             version,

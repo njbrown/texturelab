@@ -53,9 +53,25 @@
 
 - New textures use **node library v4**: every v3 node, plus shaders, textures
   as nodes and Input nodes.
+- **Tile Sampler** tiles on every side in v4. Instances that cross an edge or
+  a corner, or are thrown a long way by Random Position, come back in on the
+  other side; before, one corner was left empty. A stamp now ends at its own
+  edge instead of smearing its border pixels across the tile, and the
+  Intensity map is read at each instance, as Mask, Size and Vector are.
+- Tile Sampler takes a **Color** map that tints each instance with the colour
+  under it, and its grid goes up to 128 × 128 (from 30 × 30). It only visits
+  the instances that can reach a pixel, so dense grids render much faster.
+- **Strands**, a new generator: a clump of tapered strands for hair locks,
+  grass tufts and fibres, brighter toward the tips, made to be stamped by a
+  Tile Sampler.
+- **Map Range** has a **Clamp Output** option that stops the result at the
+  output range.
 - Older textures keep the library they were made with and render exactly as
-  before. Opening one offers an upgrade; v3 to v4 changes nothing in the
-  graph. The bundled examples open at v4.
+  before. Opening one offers an upgrade. v3 to v4 renames nothing, and Tile
+  Samplers keep their layout; the upgrade says so when one will look
+  different (an Intensity map, or random values on a grid with more columns
+  than rows). The bundled examples open at v4, except FoilGasket, which has
+  such a grid and opens at v3.
 
 ### Launcher and interface
 

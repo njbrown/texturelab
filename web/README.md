@@ -29,7 +29,7 @@ The playground resolves the runtime package to its TS sources, so runtime edits 
 yarn typecheck
 yarn smoke                          # the 10 example graphs
 node tests/smoke.ts --nodes         # + per-node demo files
-node tests/smoke.ts --all-nodes     # compile + render every node type in v2 and v3
+node tests/smoke.ts --all-nodes     # compile + render every node type in v2, v3 and v4
 node tests/smoke.ts --custom        # multi-pass + CPU nodes fed by generators (add --res=2048 to time them)
 node tests/smoke.ts --variables     # texture variables re-render and change the output
 ```

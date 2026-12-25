@@ -314,6 +314,10 @@ private slots:
     void floodFillV2KeepsOnePixelIslands();
     void perlin3dWoodAndMarbleTile();
     void bricks2BricksKeepOneHeightAcrossTheSeam();
+    void tileSamplerV4WrapsEveryInstance();
+    void tileSamplerV4ReadsItsMapsAtTheInstance();
+    void mapRangeV4ClampsWhenAsked();
+    void strandsGrowUpFromTheRootAndStayInside();
     void exportsMatchTheReadback();
 };
 
@@ -689,7 +693,7 @@ void TestRenderer::everyParamTypeRendersOnTheDriver()
 // inputs and holding the same (non-default) values, renders the same pixels.
 void TestRenderer::convertedNodesMatchPixelForPixel()
 {
-    for (auto version : {LibVersion::V2, LibVersion::V3}) {
+    for (auto version : {LibVersion::V2, LibVersion::V3, LibVersion::V4}) {
         Library* lib = libraryForVersion(version);
         auto graph = TextureProject::createEmpty(lib);
         graph->textureWidth = graph->textureHeight = 128;
@@ -1722,6 +1726,182 @@ void TestRenderer::bricks2BricksKeepOneHeightAcrossTheSeam()
 // The editor's export (float readback, converted on the CPU) writes the same
 // bytes as the CLI and the web runtime (8-bit GL readback, Math.round):
 // rounded to the nearest step, not truncated.
+// One white square, half a tile wide, thrown half a tile in a random
+// direction and turned: wherever it lands, across an edge or a corner, all of
+// it has to come back in on the other side. v2's Tile Sampler lost the part
+// that crossed one of the corners.
+void TestRenderer::tileSamplerV4WrapsEveryInstance()
+{
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto white = addNode(project, "color", "white");
+    auto sampler = addNode(project, "tilesampler", "sampler");
+    project->addConnection(white, sampler, "image");
+    sampler->setProp("rows", 1);
+    sampler->setProp("columns", 1);
+    sampler->setProp("scale", 0.5);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    auto coverage = [&]() {
+        const FloatImage img = readFloat(renderer, sampler, size);
+        double sum = 0;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                sum += img.at(x, y);
+        return sum / (size * size);
+    };
+
+    QVERIFY(renderToCompletion(renderer));
+    QCOMPARE(readFloat(renderer, sampler, size).data.size(), size * size * 16);
+    const double centred = coverage();
+    QVERIFY2(qAbs(centred - 0.25) < 0.01, qPrintable(QString::number(centred)));
+
+    sampler->setProp("posRand", 0.5);
+    sampler->setProp("rotRand", 1.0);
+    for (int seed = 1; seed <= 8; seed++) {
+        sampler->randomSeed = seed;
+        sampler->markDirty();
+        QVERIFY(renderToCompletion(renderer));
+        const double thrown = coverage();
+        QVERIFY2(qAbs(thrown - centred) < 0.01,
+                 qPrintable(QString("seed %1: %2 of the tile, %3 when centred")
+                                .arg(seed).arg(thrown).arg(centred)));
+    }
+
+    // Larger than the tile: it overlaps its own copies and covers everything.
+    sampler->setProp("scale", 1.6);
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY2(coverage() > 0.999, qPrintable(QString::number(coverage())));
+}
+
+// Four instances in a row over a map that runs left to right. Each takes the
+// map's value under its own centre, as intensity and as colour. v2 read the
+// Intensity map half a tile away and had no colour.
+void TestRenderer::tileSamplerV4ReadsItsMapsAtTheInstance()
+{
+    auto s = makeShaderScene(QStringLiteral(
+        "vec4 process(vec2 uv)\n{\n    return vec4(uv.x, 1.0 - uv.x, 0.25, 1.0);\n}\n"));
+    auto white = s.graph->library->createNode("color");
+    s.graph->addNode(white);
+    auto make = [&](const QString& id, const QString& mapInput) {
+        auto sampler = s.graph->library->createNode("tilesampler");
+        sampler->id = id;
+        s.graph->addNode(sampler);
+        s.graph->addConnection(white, sampler, "image");
+        s.graph->addConnection(s.node, "output", sampler, mapInput);
+        sampler->setProp("rows", 1);
+        sampler->setProp("columns", 4);
+        sampler->setProp("scale", 0.5);
+        return sampler;
+    };
+    auto byIntensity = make("by_intensity", "intensity");
+    auto byColor = make("by_color", "color");
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage intensity = readFloat(renderer, byIntensity, 64);
+    const FloatImage colour = readFloat(renderer, byColor, 64);
+    QCOMPARE(intensity.data.size(), 64 * 64 * 16);
+    QCOMPARE(colour.data.size(), 64 * 64 * 16);
+    for (int k = 0; k < 4; k++) {
+        const double centre = (k + 0.5) / 4;
+        const int x = int(centre * 64), y = 32;
+        // within a texel of the map's value at the centre
+        QVERIFY2(qAbs(intensity.at(x, y) - centre) < 0.02,
+                 qPrintable(QString("instance %1: intensity %2").arg(k).arg(intensity.at(x, y))));
+        QVERIFY2(qAbs(colour.at(x, y, 0) - centre) < 0.02 &&
+                     qAbs(colour.at(x, y, 1) - (1 - centre)) < 0.02 &&
+                     qAbs(colour.at(x, y, 2) - 0.25) < 0.02,
+                 qPrintable(QString("instance %1: colour %2 %3 %4").arg(k)
+                                .arg(colour.at(x, y, 0)).arg(colour.at(x, y, 1)).arg(colour.at(x, y, 2))));
+        // and nothing between the instances
+        QCOMPARE(intensity.at(int((k + 1.0) / 4 * 64) % 64, y), 0.0f);
+    }
+}
+
+void TestRenderer::mapRangeV4ClampsWhenAsked()
+{
+    auto s = makeShaderScene(QStringLiteral(
+        "vec4 process(vec2 uv)\n{\n    return vec4(vec3(uv.x), 1.0);\n}\n"));
+    auto make = [&](const QString& id, bool clamp, double outMin, double outMax) {
+        auto range = s.graph->library->createNode("maprange");
+        range->id = id;
+        s.graph->addNode(range);
+        s.graph->addConnection(s.node, "output", range, "color");
+        range->setProp("in_min", 0.4);
+        range->setProp("in_max", 0.6);
+        range->setProp("out_min", outMin);
+        range->setProp("out_max", outMax);
+        range->setProp("clamp", clamp);
+        return range;
+    };
+    auto loose = make("loose", false, 0.2, 0.8);
+    auto clamped = make("clamped", true, 0.2, 0.8);
+    auto inverted = make("inverted", true, 0.8, 0.2); // an inverted range clamps too
+
+    TextureRenderer renderer;
+    renderer.setTextures(s.doc->textures);
+    renderer.setProject(s.graph);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage a = readFloat(renderer, loose, 64);
+    const FloatImage b = readFloat(renderer, clamped, 64);
+    const FloatImage c = readFloat(renderer, inverted, 64);
+    QCOMPARE(c.data.size(), 64 * 64 * 16);
+    // As before: values run past both ends of the output range, as far as
+    // 0 and 1, where every node's output stops.
+    QCOMPARE(a.at(4, 32), 0.0f);
+    QCOMPARE(a.at(60, 32), 1.0f);
+    // Clamped: they stop at the output range.
+    QCOMPARE(b.at(4, 32), 0.2f);
+    QCOMPARE(b.at(60, 32), 0.8f);
+    QCOMPARE(c.at(4, 32), 0.8f);
+    QCOMPARE(c.at(60, 32), 0.2f);
+    // Inside the range the two agree.
+    QCOMPARE(b.at(32, 32), a.at(32, 32));
+}
+
+void TestRenderer::strandsGrowUpFromTheRootAndStayInside()
+{
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto strands = addNode(project, "strands", "strands");
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage img = readFloat(renderer, strands, size);
+    QCOMPARE(img.data.size(), size * size * 16);
+
+    // Black all round the edge: a stamp that leaves nothing behind.
+    for (int i = 0; i < size; i++) {
+        QCOMPARE(img.at(i, 0), 0.0f);
+        QCOMPARE(img.at(i, size - 1), 0.0f);
+        QCOMPARE(img.at(0, i), 0.0f);
+        QCOMPARE(img.at(size - 1, i), 0.0f);
+    }
+    // The root is at the bottom and the value climbs to the tips.
+    auto brightest = [&](int y) {
+        float m = 0;
+        for (int x = 0; x < size; x++)
+            m = qMax(m, img.at(x, y));
+        return m;
+    };
+    const float nearRoot = brightest(size * 7 / 8), nearTip = brightest(size * 2 / 8);
+    QVERIFY2(nearRoot > 0.05f && nearTip > nearRoot + 0.2f,
+             qPrintable(QString("root %1 tip %2").arg(nearRoot).arg(nearTip)));
+
+    // Another seed, another clump.
+    strands->randomSeed = strands->randomSeed + 5;
+    strands->markDirty();
+    QVERIFY(renderToCompletion(renderer));
+    QVERIFY(readFloat(renderer, strands, size).data != img.data);
+}
+
 void TestRenderer::exportsMatchTheReadback()
 {
     auto project = load(QStringLiteral(TEXTURELAB_ASSETS_DIR) + "/examples/Copper.texture");

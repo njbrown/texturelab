@@ -37,5 +37,6 @@ Library* libraryForVersion(LibVersion version);
 
 // Whether graphs at this version can use other textures (shaders, graph
 // textures) as nodes and have Graph Input ports. New in v4 (0.5.0): older
-// graphs keep exactly the nodes they had and get them by upgrading.
+// graphs keep exactly the nodes they had and get them by upgrading. v4 also
+// has its own Tile Sampler and Map Range and adds Strands (libv4.h).
 bool libVersionHasTextureNodes(const QString& libraryVersion);
