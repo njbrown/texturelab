@@ -114,8 +114,13 @@ target_link_libraries(tst_shadertexture PRIVATE texturelab_core)
 target_compile_definitions(tst_shadertexture PRIVATE
     TEXTURELAB_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
-# The node graph's items: who owns whom.
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+# Gradients from sampled colours, and the colours under a path on the screen.
+texturelab_add_test(tst_gradient)
+target_link_libraries(tst_gradient PRIVATE colorpicker Qt${QT_VERSION_MAJOR}::Widgets)
+target_include_directories(tst_gradient PRIVATE ${CMAKE_SOURCE_DIR}/src/colorpicker)
+
+# The node graph's items: who owns whom.
 texturelab_add_test(tst_nodegraph)
 target_link_libraries(tst_nodegraph PRIVATE nodegraph Qt${QT_VERSION_MAJOR}::Widgets)
 target_include_directories(tst_nodegraph PRIVATE ${CMAKE_SOURCE_DIR}/src/nodegraph)

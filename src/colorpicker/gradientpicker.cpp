@@ -1,5 +1,6 @@
 #include "gradientpicker.h"
 #include "gradient.h"
+#include "screengradientpicker.h"
 #include "widgets.h"
 #include <QBrush>
 #include <QDialogButtonBox>
@@ -8,6 +9,7 @@
 #include <QLabel>
 #include <QLinearGradient>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QResizeEvent>
 #include <QVBoxLayout>
 #include <QVector>
@@ -360,10 +362,24 @@ void GradientPickerDialog::initUI()
     hueSlider->setFixedHeight(30);
     layout->addWidget(hueSlider);
 
-    // Add OK and Cancel buttons
+    // Pick From Screen on the left, OK and Cancel on the right
+    pickButton = new QPushButton(tr("Pick From Screen"));
+    pickButton->setAutoDefault(false);
+    if (ScreenGradientPicker::isSupported()) {
+        pickButton->setToolTip(
+            tr("Drag across anything on screen: the colours under the path become the gradient"));
+    }
+    else {
+        pickButton->setEnabled(false);
+        pickButton->setToolTip(tr("The screen can't be read on this system"));
+    }
     auto buttonBox =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    layout->addWidget(buttonBox);
+    auto* buttonRow = new QHBoxLayout();
+    buttonRow->addWidget(pickButton);
+    buttonRow->addStretch(1);
+    buttonRow->addWidget(buttonBox);
+    layout->addLayout(buttonRow);
 
     setLayout(layout);
 
@@ -379,6 +395,7 @@ void GradientPickerDialog::initUI()
             &GradientPickerDialog::onSVChanged);
     connect(hueSlider, &HueSlider::onHueChanged, this,
             &GradientPickerDialog::onHueChanged);
+    connect(pickButton, &QPushButton::clicked, this, &GradientPickerDialog::pickFromScreen);
     connect(buttonBox, &QDialogButtonBox::accepted, this,
             &GradientPickerDialog::onAccepted);
     connect(buttonBox, &QDialogButtonBox::rejected, this,
@@ -431,3 +448,19 @@ void GradientPickerDialog::onAccepted()
 }
 
 void GradientPickerDialog::onRejected() { reject(); }
+
+void GradientPickerDialog::pickFromScreen()
+{
+    if (!screenPicker) {
+        screenPicker = new ScreenGradientPicker(this);
+        connect(screenPicker, &ScreenGradientPicker::gradientPicked, this,
+                [this](const Gradient& gradient) {
+                    setGradient(gradient);
+                    emit onGradientChanged(gradient);
+                });
+    }
+    if (!screenPicker->start()) {
+        pickButton->setEnabled(false);
+        pickButton->setToolTip(tr("The screen can't be read on this system"));
+    }
+}

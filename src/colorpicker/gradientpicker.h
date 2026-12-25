@@ -10,6 +10,8 @@
 
 class SVBox;
 class HueSlider;
+class QPushButton;
+class ScreenGradientPicker;
 
 class GradientControlPoint : public QGraphicsObject {
     Q_OBJECT
@@ -78,6 +80,10 @@ class GradientPickerDialog : public QDialog {
     HueSlider* hueSlider = nullptr;
     bool updatingFromControlPoint = false;
     Gradient currentGradient;
+    // "Pick From Screen": drag across anything on screen and the colours
+    // under the path replace the gradient.
+    QPushButton* pickButton = nullptr;
+    ScreenGradientPicker* screenPicker = nullptr;
 
 public:
     GradientPickerDialog();
@@ -94,4 +100,5 @@ private:
     void onHueChanged(float hue);
     void onAccepted();
     void onRejected();
+    void pickFromScreen();
 };

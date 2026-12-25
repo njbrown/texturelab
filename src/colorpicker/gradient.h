@@ -40,6 +40,12 @@ public:
     void sort();
     QColor sample(float position) const;
 
+    // A gradient through evenly spaced colours (the first at 0, the last at
+    // 1): as few stops as keep it within `tolerance` (0..255, per channel)
+    // of every colour, and never more than `maxPoints`.
+    static Gradient fromSamples(const QVector<QColor>& samples, int tolerance = 6,
+                                int maxPoints = MaxPoints);
+
     static Gradient defaultGradient();
 };
 
