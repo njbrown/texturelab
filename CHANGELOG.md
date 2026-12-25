@@ -83,6 +83,9 @@
   Presentation.
 - Theme cleanup: the 2D view grid, comments and frames follow the theme and
   app font.
+- The 2D view and the node thumbnails average a texture that is shown
+  smaller than it is, so thin lines no longer break into dots when zoomed
+  out. At its own size or larger a texture is still shown pixel for pixel.
 
 ### Fixes
 
