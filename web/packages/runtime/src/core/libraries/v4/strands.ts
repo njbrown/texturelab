@@ -34,13 +34,18 @@ export class StrandsNode extends TextureNode {
         {
             float len = max(prop_length, 0.001);
             float y0 = 0.5 - 0.5 * len;                 // the root, centred vertically
-            float along = (uv.y - y0) / len;            // 0 at the root, 1 at the longest tip
+            float along = clamp((uv.y - y0) / len, 0.0, 1.0); // 0 at the root, 1 at the longest tip
             float pixel = 1.0 / _textureSize.x;
 
             // How wide the clump is at this height, as a fraction of Width:
             // from Root Spread to Tip Spread, swelling in between by Bulge.
-            float spread = mix(prop_rootSpread, prop_tipSpread, clamp(along, 0.0, 1.0));
-            spread += prop_bulge * (1.0 - spread) * sin(3.14159265 * clamp(along, 0.0, 1.0));
+            float lin = mix(prop_rootSpread, prop_tipSpread, along);
+            float arch = sin(3.14159265 * along);
+            float spread = lin + prop_bulge * (1.0 - lin) * arch;
+            // ...and how fast that changes with height, which is what leans
+            // the outer strands over
+            float dLin = (prop_tipSpread - prop_rootSpread) / len;
+            float dSpread = dLin + prop_bulge * ((1.0 - lin) * 3.14159265 * cos(3.14159265 * along) / len - dLin * arch);
 
             float spacing = prop_width / float(prop_count);
             float halfWidth = prop_thickness * spacing;
@@ -63,10 +68,22 @@ export class StrandsNode extends TextureNode {
                 float curl = prop_bend * 0.5 * len + (strandRand(i, 3) - 0.5) * 0.5 * prop_bendRand * len;
                 float centre = 0.5 + across * 0.5 * prop_width * spread + curl * t * t;
 
-                // narrowing to a point at the tip
+                // The distance to the strand's centre line, measured across
+                // the strand rather than along the row of pixels, so a
+                // leaning strand keeps its thickness and its edge keeps its
+                // softening.
+                float lean = across * 0.5 * prop_width * dSpread + 2.0 * curl * t / strandLen;
+                float d = abs(uv.x - centre) / sqrt(1.0 + lean * lean);
+
+                // Narrowing to a point at the tip. The edge is softened over
+                // a pixel either side (more with Softness), and a strand
+                // thinner than that fades out instead of leaving a dotted
+                // line.
                 float hw = halfWidth * mix(1.0, sqrt(1.0 - t), prop_taper);
                 float inner = hw * (1.0 - prop_softness);
-                float cover = 1.0 - smoothstep(inner - pixel, hw + pixel, abs(uv.x - centre));
+                float mid = 0.5 * (hw + inner);
+                float ramp = max(0.5 * (hw - inner), pixel);
+                float cover = smoothstep(-ramp, ramp, mid - d) - smoothstep(-ramp, ramp, -mid - d);
                 // a clean cut at the root, and at the tip when it isn't tapered
                 cover *= smoothstep(0.0, 2.0 * pixel / strandLen, t);
                 cover *= 1.0 - smoothstep(1.0 - 2.0 * pixel / strandLen, 1.0, t);

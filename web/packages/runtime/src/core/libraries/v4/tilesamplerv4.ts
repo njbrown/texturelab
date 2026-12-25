@@ -29,6 +29,7 @@ export class TileSamplerV4Node extends TextureNode {
         scaleProps.add( this.addEnumProp("sizeMode", "Size Mode", ["Normal", "Keep Aspect"]));
         scaleProps.add(this.addFloatProp("scale", "Scale", 1, 0, 4, 0.1));
         scaleProps.add( this.addFloatProp("scaleRand", "Scale random", 0, 0, 1, 0.1));
+        scaleProps.add(this.addBoolProp("smooth", "Smooth Small Stamps", true));
         const source = /* glsl */ `
 
         // The v2 node's generator, index for index.
@@ -176,6 +177,17 @@ export class TileSamplerV4Node extends TextureNode {
 
                     float cs = cos(radians(rot));
                     float sn = sin(radians(rot));
+
+                    // The part of the stamp one pixel of the result covers,
+                    // and how many points of it to average: one for each of
+                    // the stamp's pixels it spans, up to 4 x 4. A stamp at
+                    // its own size or larger is read at one point, as v2 did.
+                    vec2 foot = vec2(0.0);
+                    ivec2 taps = ivec2(1);
+                    if (prop_smooth) {
+                        foot = 1.0 / (scale * _textureSize);
+                        taps = ivec2(clamp(ceil(1.0 / scale - 0.01), vec2(1.0), vec2(4.0)));
+                    }
                     for (int oy = -copies; oy <= copies; oy++)
                         for (int ox = -copies; ox <= copies; ox++)
                         {
@@ -186,10 +198,19 @@ export class TileSamplerV4Node extends TextureNode {
                             // into the stamp's own space: undo the rotation,
                             // then the scale
                             vec2 q = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) / scale + vec2(0.5);
-                            if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0)
+                            vec2 margin = 0.5 * foot;
+                            if (q.x < -margin.x || q.x > 1.0 + margin.x || q.y < -margin.y || q.y > 1.0 + margin.y)
                                 continue;
 
-                            vec3 stamp = texture(image, q).rgb * intens;
+                            vec3 stamp = vec3(0.0);
+                            for (int ty = 0; ty < taps.y; ty++)
+                                for (int tx = 0; tx < taps.x; tx++)
+                                {
+                                    vec2 at = q + ((vec2(float(tx), float(ty)) + 0.5) / vec2(taps) - 0.5) * foot;
+                                    if (at.x >= 0.0 && at.x <= 1.0 && at.y >= 0.0 && at.y <= 1.0)
+                                        stamp += texture(image, at).rgb;
+                                }
+                            stamp *= intens / float(taps.x * taps.y);
                             if (prop_blendType == 1) {
                                 result.rgb += stamp * tint;
                             } else if (color_connected) {

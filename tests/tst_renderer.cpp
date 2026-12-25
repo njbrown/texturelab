@@ -316,8 +316,10 @@ private slots:
     void bricks2BricksKeepOneHeightAcrossTheSeam();
     void tileSamplerV4WrapsEveryInstance();
     void tileSamplerV4ReadsItsMapsAtTheInstance();
+    void tileSamplerV4SmoothsSmallStamps();
     void mapRangeV4ClampsWhenAsked();
     void strandsGrowUpFromTheRootAndStayInside();
+    void strandsKeepTheirThicknessAndFadeWhenThin();
     void exportsMatchTheReadback();
 };
 
@@ -1776,6 +1778,50 @@ void TestRenderer::tileSamplerV4WrapsEveryInstance()
     QVERIFY2(coverage() > 0.999, qPrintable(QString::number(coverage())));
 }
 
+// Thirty hard stripes drawn a quarter of their size are finer than the
+// pixels. Smoothed, each pixel is the average of the stripes it covers, a
+// grey; read at one point, as v2 did and an upgraded graph still does, each
+// pixel is whichever stripe that point fell on.
+void TestRenderer::tileSamplerV4SmoothsSmallStamps()
+{
+    const int size = 128;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto stripes = addNode(project, "stripes", "stripes");
+    stripes->setProp("stripes", 30);
+    auto sampler = addNode(project, "tilesampler", "sampler");
+    project->addConnection(stripes, sampler, "image");
+    sampler->setProp("rows", 4);
+    sampler->setProp("columns", 4);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    struct Tally { double mean; double flat; };
+    auto tally = [&]() {
+        const FloatImage img = readFloat(renderer, sampler, size);
+        double sum = 0;
+        int flat = 0;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++) {
+                const float v = img.at(x, y);
+                sum += v;
+                flat += v < 0.01f || v > 0.99f;
+            }
+        return Tally{sum / (size * size), double(flat) / (size * size)};
+    };
+
+    QVERIFY(sampler->hasProp("smooth"));
+    QVERIFY(renderToCompletion(renderer));
+    const Tally smooth = tally();
+    QVERIFY2(qAbs(smooth.mean - 0.5) < 0.05, qPrintable(QString::number(smooth.mean)));
+    QVERIFY2(smooth.flat < 0.05, qPrintable(QString::number(smooth.flat)));
+
+    sampler->setProp("smooth", false);
+    QVERIFY(renderToCompletion(renderer));
+    const Tally point = tally();
+    QVERIFY2(point.flat > 0.999, qPrintable(QString::number(point.flat)));
+}
+
 // Four instances in a row over a map that runs left to right. Each takes the
 // map's value under its own centre, as intensity and as colour. v2 read the
 // Intensity map half a tile away and had no colour.
@@ -1900,6 +1946,61 @@ void TestRenderer::strandsGrowUpFromTheRootAndStayInside()
     strands->markDirty();
     QVERIFY(renderToCompletion(renderer));
     QVERIFY(readFloat(renderer, strands, size).data != img.data);
+}
+
+// A strand's thickness is measured across it, so one that leans covers more
+// of each row of pixels than an upright one, by the slant; and strands
+// thinner than a pixel come out faint, not as dotted lines at half strength.
+void TestRenderer::strandsKeepTheirThicknessAndFadeWhenThin()
+{
+    const int size = 256;
+    auto project = TextureProject::createEmpty();
+    project->textureWidth = project->textureHeight = size;
+    auto strand = addNode(project, "strands", "strand");
+    strand->setProp("count", 1);
+    strand->setProp("width", 0.1);
+    strand->setProp("thickness", 1.0);
+    strand->setProp("taper", 0.0);
+    strand->setProp("softness", 0.0);
+    strand->setProp("rootValue", 1.0);
+    strand->setProp("lengthRand", 0.0);
+    strand->setProp("bendRand", 0.0);
+    strand->setProp("valueRand", 0.0);
+
+    TextureRenderer renderer;
+    renderer.setProject(project);
+    // Nine tenths of the way up, where a strand bent all the way leans by 0.9.
+    const int row = int(size * (1.0 - (0.05 + 0.9 * 0.9)));
+    auto rowSum = [&]() {
+        const FloatImage img = readFloat(renderer, strand, size);
+        double sum = 0;
+        for (int x = 0; x < size; x++)
+            sum += img.at(x, row);
+        return sum;
+    };
+    QVERIFY(renderToCompletion(renderer));
+    const double upright = rowSum();
+    QVERIFY2(qAbs(upright - 0.1 * size) < 1.0, qPrintable(QString::number(upright)));
+
+    strand->setProp("bend", 1.0);
+    QVERIFY(renderToCompletion(renderer));
+    const double leaning = rowSum();
+    const double slant = std::sqrt(1.0 + 0.9 * 0.9);
+    QVERIFY2(qAbs(leaning / upright - slant) < 0.06,
+             qPrintable(QString("%1 upright, %2 leaning").arg(upright).arg(leaning)));
+
+    // Sixty-four strands a tenth of a pixel wide.
+    strand->setProp("bend", 0.0);
+    strand->setProp("count", 64);
+    strand->setProp("width", 0.9);
+    strand->setProp("thickness", 0.03);
+    QVERIFY(renderToCompletion(renderer));
+    const FloatImage thin = readFloat(renderer, strand, size);
+    float brightest = 0;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            brightest = qMax(brightest, thin.at(x, y));
+    QVERIFY2(brightest > 0.0f && brightest < 0.3f, qPrintable(QString::number(brightest)));
 }
 
 void TestRenderer::exportsMatchTheReadback()

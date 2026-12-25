@@ -46,15 +46,20 @@ const QVector<NodeTypeMigration>& v2ToV3Table()
 }
 
 // v3 -> v4. Nothing was removed or renamed; these names are backed by a new
-// class in v4 and are listed for the record (applyStep leaves them as they
-// are). Both new classes read the old properties unchanged:
+// class in v4. Both new classes read the old properties unchanged:
 //  - maprange only gained "clamp", off by default, so it renders the same.
 //  - tilesampler keeps its layout but tiles properly, and reads its Intensity
-//    map somewhere else (see nodesThatLookDifferent()).
+//    map somewhere else (see nodesThatLookDifferent()). It also gained
+//    "smooth", on by default; an upgraded node gets it off.
 const QVector<NodeTypeMigration>& v3ToV4Table()
 {
     static const QVector<NodeTypeMigration> table = {
-        {"tilesampler", "tilesampler", {}}, // same name, new class (TileSamplerV4Node)
+        // Same name, new class (TileSamplerV4Node). It smooths a stamp that
+        // is drawn small; an upgraded node keeps reading one point of it, as
+        // the v2 node did.
+        {"tilesampler", "tilesampler", {}, QJsonObject{
+            {"smooth", false},
+        }},
         {"maprange", "maprange", {}},       // same name, new class (MapRangeV4Node)
     };
     return table;

@@ -81,7 +81,9 @@ void TestLibraryVersionMigrator::v1FileStepsThroughV2ToV3()
 void TestLibraryVersionMigrator::v3FileUpgradesToV4Unchanged()
 {
     // v3 -> v4 renames nothing: every node and setting comes through as it
-    // was, including the two names v4 backs with a new class.
+    // was, including the two names v4 backs with a new class. The only
+    // addition is the Tile Sampler's smoothing, switched off so an upgraded
+    // sampler keeps reading its stamp the way the v2 node did.
     QJsonObject v3{
         {"libraryVersion", "v3"},
         {"nodes", QJsonArray{QJsonObject{{"id", "a"}, {"typeName", "floodfillv2"},
@@ -97,7 +99,19 @@ void TestLibraryVersionMigrator::v3FileUpgradesToV4Unchanged()
     QVERIFY(migrator.nodesThatLookDifferent().isEmpty());
     const auto out = migrator.migrate();
     QCOMPARE(out["libraryVersion"].toString(), QStringLiteral("v4"));
-    QCOMPARE(out["nodes"], v3["nodes"]);
+    QCOMPARE(nodeById(out, "a"), nodeById(v3, "a"));
+    QCOMPARE(nodeById(out, "b"), nodeById(v3, "b"));
+    QCOMPARE(nodeById(out, "d"), nodeById(v3, "d"));
+    QJsonObject sampler = nodeById(v3, "c");
+    QJsonObject samplerProps = sampler["properties"].toObject();
+    samplerProps["smooth"] = false;
+    sampler["properties"] = samplerProps;
+    QCOMPARE(nodeById(out, "c"), sampler);
+    QCOMPARE(out["nodes"].toArray().size(), 4);
+
+    // A sampler added in v4 smooths.
+    QVERIFY(libraryForVersion(LibVersion::V4)->createNode("tilesampler")->hasProp("smooth"));
+    QVERIFY(!libraryForVersion(LibVersion::V3)->createNode("tilesampler")->hasProp("smooth"));
 }
 
 void TestLibraryVersionMigrator::v4AddsTextureNodesAndKeepsEveryV3Node()

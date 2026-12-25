@@ -61,6 +61,9 @@
 - Tile Sampler takes a **Color** map that tints each instance with the colour
   under it, and its grid goes up to 128 × 128 (from 30 × 30). It only visits
   the instances that can reach a pixel, so dense grids render much faster.
+- Tile Sampler has **Smooth Small Stamps**, on for new nodes: a stamp drawn
+  smaller than its image is averaged instead of read at one point, so thin
+  lines in it no longer come out dotted.
 - **Strands**, a new generator: a clump of tapered strands for hair locks,
   grass tufts and fibres, brighter toward the tips, made to be stamped by a
   Tile Sampler.
@@ -68,8 +71,8 @@
   output range.
 - Older textures keep the library they were made with and render exactly as
   before. Opening one offers an upgrade. v3 to v4 renames nothing, and Tile
-  Samplers keep their layout; the upgrade says so when one will look
-  different (an Intensity map, or random values on a grid with more columns
+  Samplers keep their layout, with Smooth Small Stamps off; the upgrade says
+  so when one will look different (an Intensity map, or random values on a grid with more columns
   than rows). The bundled examples open at v4, except FoilGasket, which has
   such a grid and opens at v3.
 
