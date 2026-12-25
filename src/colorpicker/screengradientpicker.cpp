@@ -1,13 +1,16 @@
 #include "screengradientpicker.h"
 
 #include <QCursor>
+#include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLineF>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScreen>
+#include <QWheelEvent>
 #include <QWidget>
 #include <QWindow>
 #include <cmath>
@@ -52,26 +55,8 @@ QColor pixelAt(const QVector<ScreenShot>& screens, const QPointF& point)
     return best->image.pixelColor(x, y);
 }
 
-// Averages each colour with its neighbours `radius` either side, so that
-// noise and dither along a long path don't each take a stop.
-QVector<QColor> smoothed(const QVector<QColor>& colors, int radius)
-{
-    if (radius <= 0)
-        return colors;
-    const int n = colors.size();
-    QVector<QColor> out(n);
-    for (int i = 0; i < n; ++i) {
-        int r = 0, g = 0, b = 0, count = 0;
-        for (int j = qMax(0, i - radius); j <= qMin(n - 1, i + radius); ++j) {
-            r += colors[j].red();
-            g += colors[j].green();
-            b += colors[j].blue();
-            ++count;
-        }
-        out[i] = QColor(r / count, g / count, b / count);
-    }
-    return out;
-}
+// The precision as the slider and the hints show it.
+int percent(qreal precision) { return int(std::lround(precision * 100.0)); }
 
 } // namespace
 
@@ -118,35 +103,50 @@ protected:
             painter.drawEllipse(onWindow(picker->path.first()), 3.5, 3.5);
         }
 
-        // What it gives, beside the cursor.
+        // What it gives, beside the cursor: the gradient as it would be
+        // made now, and how many stops that takes at this precision.
         const QPointF cursor = onWindow(picker->cursor);
         if (picker->dragging && rect().contains(cursor.toPoint())) {
-            const QVector<QColor> colors =
-                ScreenGradientPicker::colorsAlong(picker->screens, picker->path, 180);
-            if (colors.size() > 1) {
-                QRectF strip(cursor.x() + 18, cursor.y() + 22, 180, 16);
-                if (strip.right() > width() - 8)
-                    strip.moveRight(cursor.x() - 18);
-                if (strip.bottom() > height() - 8)
-                    strip.moveBottom(cursor.y() - 22);
+            const Gradient gradient = ScreenGradientPicker::gradientAlong(
+                picker->screens, picker->path, picker->precision());
+            if (gradient.points.size() > 1) {
+                const QString caption = ScreenGradientPicker::tr("Precision %1%  ·  %2 stops")
+                                            .arg(percent(picker->precision()))
+                                            .arg(gradient.points.size());
+                const QFontMetricsF metrics(painter.font());
+                const qreal stripHeight = 16, gap = 5;
+                QRectF box(0, 0, qMax(220.0, metrics.horizontalAdvance(caption) + 4),
+                           stripHeight + gap + metrics.height());
+                box.moveTopLeft(cursor + QPointF(18, 22));
+                if (box.right() > width() - 8)
+                    box.moveRight(cursor.x() - 18);
+                if (box.bottom() > height() - 8)
+                    box.moveBottom(cursor.y() - 22);
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(QColor(0, 0, 0, 220));
-                painter.drawRoundedRect(strip.adjusted(-3, -3, 3, 3), 3, 3);
+                painter.drawRoundedRect(box.adjusted(-6, -6, 6, 5), 4, 4);
+
+                const QRectF strip(box.left(), box.top(), box.width(), stripHeight);
+                QLinearGradient fill(strip.topLeft(), strip.topRight());
+                for (const auto& point : gradient.points)
+                    fill.setColorAt(point.position, point.color);
                 painter.setRenderHint(QPainter::Antialiasing, false);
-                for (int i = 0; i < colors.size(); ++i) {
-                    const qreal x0 = strip.left() + strip.width() * i / colors.size();
-                    const qreal x1 = strip.left() + strip.width() * (i + 1) / colors.size();
-                    painter.fillRect(QRectF(x0, strip.top(), x1 - x0 + 0.5, strip.height()),
-                                     colors[i]);
-                }
+                painter.fillRect(strip, fill);
                 painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(Qt::white);
+                painter.drawText(QRectF(box.left(), strip.bottom() + gap, box.width(),
+                                        metrics.height()),
+                                 Qt::AlignLeft | Qt::AlignVCenter, caption);
             }
         }
 
         // What to do, until the drag begins.
         if (!picker->dragging) {
-            const QString hint = ScreenGradientPicker::tr(
-                "Drag across the screen to sample a gradient.  Esc cancels.");
+            const QString hint =
+                ScreenGradientPicker::tr("Drag across the screen to sample a gradient.  "
+                                         "Scroll for more or less detail (precision %1%).  "
+                                         "Esc cancels.")
+                    .arg(percent(picker->precision()));
             QFont f = font();
             f.setPointSizeF(f.pointSizeF() + 1);
             painter.setFont(f);
@@ -192,6 +192,12 @@ protected:
             return;
         picker->path.append(onDesktop(event->position()));
         picker->finish(true);
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        picker->turnWheel(event);
+        event->accept();
     }
 
     void keyPressEvent(QKeyEvent* event) override
@@ -252,6 +258,7 @@ bool ScreenGradientPicker::start()
     path.clear();
     dragging = false;
     active = true;
+    wheelTurned = 0;
     cursor = QCursor::pos();
 
     QWidget* underCursor = nullptr;
@@ -281,6 +288,29 @@ bool ScreenGradientPicker::start()
 
 void ScreenGradientPicker::cancel() { finish(false); }
 
+void ScreenGradientPicker::setPrecision(qreal precision)
+{
+    // In whole percents, as it is shown.
+    precision = qBound(0, percent(precision), 100) / 100.0;
+    if (precision == _precision)
+        return;
+    _precision = precision;
+    refresh();
+    emit precisionChanged(_precision);
+}
+
+void ScreenGradientPicker::turnWheel(QWheelEvent* event)
+{
+    // A notch of the wheel is 120 and five percent; a touchpad sends less
+    // at a time, which adds up to the same.
+    wheelTurned += event->angleDelta().y();
+    const int notches = wheelTurned / 120;
+    if (notches == 0)
+        return;
+    wheelTurned -= notches * 120;
+    setPrecision(_precision + notches * 0.05);
+}
+
 void ScreenGradientPicker::refresh()
 {
     for (const auto& overlay : overlays)
@@ -295,9 +325,9 @@ void ScreenGradientPicker::finish(bool pick)
     active = false;
     dragging = false;
 
-    Gradient gradient;
-    if (pick)
-        gradient = gradientAlong(screens, path);
+    QVector<QColor> colors;
+    if (pick && pathLength(path) >= kMinimumDrag)
+        colors = colorsAlong(screens, path);
 
     for (const auto& overlay : overlays) {
         if (!overlay)
@@ -315,8 +345,8 @@ void ScreenGradientPicker::finish(bool pick)
         owner->activateWindow();
     }
 
-    if (!gradient.points.isEmpty())
-        emit gradientPicked(gradient);
+    if (colors.size() > 1)
+        emit colorsPicked(colors);
     emit finished();
 }
 
@@ -352,10 +382,9 @@ QVector<QColor> ScreenGradientPicker::colorsAlong(const QVector<ScreenShot>& scr
 }
 
 Gradient ScreenGradientPicker::gradientAlong(const QVector<ScreenShot>& screens,
-                                             const QVector<QPointF>& path)
+                                             const QVector<QPointF>& path, qreal precision)
 {
     if (pathLength(path) < kMinimumDrag)
         return Gradient();
-    const QVector<QColor> colors = colorsAlong(screens, path);
-    return Gradient::fromSamples(smoothed(colors, colors.size() / 300));
+    return Gradient::traced(colorsAlong(screens, path), precision);
 }

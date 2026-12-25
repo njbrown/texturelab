@@ -1,8 +1,14 @@
 #include <QApplication>
 #include <QImage>
+#include <QLabel>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QSlider>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include "gradient.h"
+#include "gradientpicker.h"
 #include "screengradientpicker.h"
 
 // Gradients made from colours sampled along a path: the stops chosen for a
@@ -24,6 +30,18 @@ private slots:
     void aHighDpiScreenIsReadInItsOwnPixels();
     void aClickIsNotAGradient();
     void aDragAcrossARampGivesTheRamp();
+
+    void precisionSetsHowManyStops();
+    void aRampIsTwoStopsAtAnyPrecision();
+    void lowPrecisionSeesPastNoise();
+    void fullPrecisionFollowsEveryPixel();
+    void precisionIsHeldToItsRange();
+
+    void theSliderMakesThePickedGradientAgain();
+    void theSliderLeavesAHandEditedGradientAlone();
+    void theSliderLeavesAGradientThatWasNotPickedAlone();
+    void theNextEditorOpensAtThePrecisionLastUsed();
+    void precisionIsKeptInTheApplicationsSettings();
 };
 
 static int furthest(const Gradient& g, const QVector<QColor>& samples)
@@ -218,6 +236,247 @@ void TestGradient::aDragAcrossARampGivesTheRamp()
     const Gradient back =
         ScreenGradientPicker::gradientAlong(screens, {QPointF(180.5, 40.5), QPointF(20.5, 40.5)});
     QCOMPARE(back.points.first().color, QColor(180, 40, 9));
+}
+
+// A thousand colours of rust: slow drifts, bands, and jitter on every pixel.
+static QVector<QColor> busy()
+{
+    QVector<QColor> samples;
+    quint32 seed = 99;
+    for (int i = 0; i < 1000; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const int jitter = int((seed >> 16) % 31) - 15;
+        const double drift = std::sin(i * 0.013) * 50 + std::sin(i * 0.11) * 25;
+        const int band = (i / 90) % 2 ? 40 : 0;
+        samples.append(QColor(qBound(0, int(150 + drift + band + jitter), 255),
+                              qBound(0, int(90 + drift / 2 - band + jitter), 255),
+                              qBound(0, int(50 + jitter), 255)));
+    }
+    return samples;
+}
+
+// Blue then yellow with a hard edge at 40%, jitter on every pixel.
+static QVector<QColor> noisyFlag()
+{
+    QVector<QColor> samples;
+    quint32 seed = 7;
+    for (int i = 0; i < 500; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const int jitter = int((seed >> 16) % 25) - 12;
+        const QColor c = i < 200 ? QColor(30, 60, 200) : QColor(230, 200, 20);
+        samples.append(QColor(qBound(0, c.red() + jitter, 255), qBound(0, c.green() + jitter, 255),
+                              qBound(0, c.blue() - jitter, 255)));
+    }
+    return samples;
+}
+
+void TestGradient::precisionSetsHowManyStops()
+{
+    const QVector<QColor> samples = busy();
+    // The least is the two ends; each step up allows more, to the limit.
+    QCOMPARE(Gradient::traced(samples, 0.0).points.size(), 2);
+    QCOMPARE(Gradient::tracedLimit(0.0), 2);
+    QCOMPARE(Gradient::tracedLimit(1.0), int(Gradient::MaxPoints));
+    int before = 2;
+    for (int percent = 0; percent <= 100; percent += 10) {
+        const Gradient g = Gradient::traced(samples, percent / 100.0);
+        QVERIFY(g.points.size() <= Gradient::tracedLimit(percent / 100.0));
+        QVERIFY2(g.points.size() >= before, qPrintable(QString::number(percent)));
+        before = g.points.size();
+    }
+    QCOMPARE(Gradient::traced(samples, 1.0).points.size(), int(Gradient::MaxPoints));
+    // Something this busy uses what it is allowed.
+    QCOMPARE(Gradient::traced(samples, 0.2).points.size(), Gradient::tracedLimit(0.2));
+}
+
+void TestGradient::aRampIsTwoStopsAtAnyPrecision()
+{
+    QVector<QColor> samples;
+    for (int i = 0; i < 256; ++i)
+        samples.append(QColor(i, 255 - i, 40));
+    for (int percent = 0; percent <= 100; percent += 5) {
+        const Gradient g = Gradient::traced(samples, percent / 100.0);
+        QCOMPARE(g.points.size(), 2);
+        // The blur doesn't pull the ends towards the middle.
+        QCOMPARE(g.points.first().color, QColor(0, 255, 40));
+        QCOMPARE(g.points.last().color, QColor(255, 0, 40));
+    }
+}
+
+void TestGradient::lowPrecisionSeesPastNoise()
+{
+    // Two colours and an edge are four stops, however much jitter is on
+    // them: at the default precision the jitter takes none.
+    const QVector<QColor> samples = noisyFlag();
+    const Gradient g = Gradient::traced(samples, ScreenGradientPicker::DefaultPrecision);
+    QVERIFY2(g.points.size() <= 5, qPrintable(QString::number(g.points.size())));
+    const QColor left = g.sample(0.2f), right = g.sample(0.7f);
+    QVERIFY(qAbs(left.red() - 30) <= 6 && qAbs(left.green() - 60) <= 6 &&
+            qAbs(left.blue() - 200) <= 6);
+    QVERIFY(qAbs(right.red() - 230) <= 6 && qAbs(right.green() - 200) <= 6 &&
+            qAbs(right.blue() - 20) <= 6);
+    // The edge is still where it was, and still an edge.
+    QVERIFY(g.sample(0.36f).blue() > 150);
+    QVERIFY(g.sample(0.44f).blue() < 70);
+}
+
+void TestGradient::fullPrecisionFollowsEveryPixel()
+{
+    // No blur at 1: the stops are colours that were under the path.
+    const QVector<QColor> samples = noisyFlag();
+    const Gradient g = Gradient::traced(samples, 1.0);
+    QCOMPARE(g.points.size(), int(Gradient::MaxPoints));
+    for (const auto& point : g.points) {
+        const int at = int(std::lround(point.position * (samples.size() - 1)));
+        QCOMPARE(point.color, samples[at]);
+    }
+    // A clean hard edge comes back exactly, with stops to spare.
+    QVector<QColor> flag;
+    for (int i = 0; i < 200; ++i)
+        flag.append(i < 80 ? QColor(20, 30, 200) : QColor(240, 200, 10));
+    const Gradient clean = Gradient::traced(flag, 1.0);
+    QCOMPARE(clean.points.size(), 4);
+    QCOMPARE(furthest(clean, flag), 0);
+}
+
+void TestGradient::precisionIsHeldToItsRange()
+{
+    const QVector<QColor> samples = busy();
+    QCOMPARE(Gradient::traced(samples, -3.0).points.size(), 2);
+    QCOMPARE(Gradient::traced(samples, 9.0).points.size(), int(Gradient::MaxPoints));
+    QVERIFY(Gradient::traced({}, 0.5).points.isEmpty());
+    QCOMPARE(Gradient::traced({QColor(9, 80, 200)}, 0.5).points.size(), 2);
+    QCOMPARE(Gradient::traced({QColor(9, 80, 200), QColor(200, 80, 9)}, 0.0).points.size(), 2);
+}
+
+static bool sameStops(const Gradient& a, const Gradient& b)
+{
+    if (a.points.size() != b.points.size())
+        return false;
+    for (int i = 0; i < a.points.size(); ++i)
+        if (a.points[i].position != b.points[i].position || a.points[i].color != b.points[i].color)
+            return false;
+    return true;
+}
+
+void TestGradient::theSliderMakesThePickedGradientAgain()
+{
+    GradientPickerDialog dialog;
+    auto* slider = dialog.findChild<QSlider*>();
+    QVERIFY(slider);
+    QSignalSpy changed(&dialog, &GradientPickerDialog::onGradientChanged);
+
+    dialog.setPrecision(0.5);
+    dialog.showPicked(busy());
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(sameStops(changed.last().at(0).value<Gradient>(), Gradient::traced(busy(), 0.5)));
+
+    // Down: fewer stops, at once, with nothing picked again.
+    slider->setValue(10);
+    QCOMPARE(changed.count(), 2);
+    const Gradient coarse = changed.last().at(0).value<Gradient>();
+    QVERIFY(sameStops(coarse, Gradient::traced(busy(), 0.1)));
+    QVERIFY(coarse.points.size() <= 5);
+    // And back up: the detail is still there to be had.
+    slider->setValue(100);
+    QCOMPARE(changed.last().at(0).value<Gradient>().points.size(), int(Gradient::MaxPoints));
+
+    // What it says beside the slider is what the gradient has.
+    bool said = false;
+    for (QLabel* label : dialog.findChildren<QLabel*>())
+        said = said || label->text().contains(QStringLiteral("32 stops"));
+    QVERIFY(said);
+}
+
+void TestGradient::theSliderLeavesAHandEditedGradientAlone()
+{
+    GradientPickerDialog dialog;
+    auto* slider = dialog.findChild<QSlider*>();
+    auto* stops = dialog.findChild<GradientSlider*>();
+    QVERIFY(slider && stops);
+    dialog.setPrecision(0.3);
+    dialog.showPicked(busy());
+
+    QSignalSpy changed(&dialog, &GradientPickerDialog::onGradientChanged);
+    // A click on the bar adds a stop: the gradient is now the user's own.
+    QTest::mouseClick(stops->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      stops->mapFromScene(QPointF(stops->sliderWidth * 0.37 + 10, 10)));
+    QCOMPARE(changed.count(), 2); // the press, and the release that ends the drag
+    const Gradient edited = stops->getGradient();
+    QCOMPARE(edited.points.size(), Gradient::traced(busy(), 0.3).points.size() + 1);
+
+    changed.clear();
+    slider->setValue(90);
+    QCOMPARE(changed.count(), 0);
+    QVERIFY(sameStops(stops->getGradient(), edited));
+}
+
+void TestGradient::theSliderLeavesAGradientThatWasNotPickedAlone()
+{
+    GradientPickerDialog dialog;
+    auto* slider = dialog.findChild<QSlider*>();
+    auto* stops = dialog.findChild<GradientSlider*>();
+    QVERIFY(slider && stops);
+    QSignalSpy changed(&dialog, &GradientPickerDialog::onGradientChanged);
+
+    // As opened on a node's gradient: the slider only sets up the next pick.
+    slider->setValue(80);
+    slider->setValue(5);
+    QCOMPARE(changed.count(), 0);
+    QCOMPARE(stops->getGradient().points.size(), 2);
+
+    // A gradient given from outside after a pick is not a picked one either.
+    dialog.showPicked(busy());
+    Gradient given;
+    given.addPoint(GradientPoint(0.0f, QColor(1, 2, 3)));
+    given.addPoint(GradientPoint(0.5f, QColor(4, 5, 6)));
+    given.addPoint(GradientPoint(1.0f, QColor(7, 8, 9)));
+    dialog.setGradient(given);
+    changed.clear();
+    slider->setValue(60);
+    QCOMPARE(changed.count(), 0);
+    QVERIFY(sameStops(stops->getGradient(), given));
+}
+
+void TestGradient::theNextEditorOpensAtThePrecisionLastUsed()
+{
+    {
+        GradientPickerDialog first;
+        first.findChild<QSlider*>()->setValue(73);
+    }
+    GradientPickerDialog second;
+    QCOMPARE(second.findChild<QSlider*>()->value(), 73);
+    QCOMPARE(second.precision(), 0.73);
+}
+
+void TestGradient::precisionIsKeptInTheApplicationsSettings()
+{
+    // An application with a name has settings: in a folder of the test's.
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QSettings::Format format = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, folder.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("texturelab-test"));
+    QCoreApplication::setApplicationName(QStringLiteral("tst_gradient"));
+
+    QSettings().setValue(QStringLiteral("gradientPicker/precision"), 0.15);
+    {
+        GradientPickerDialog dialog;
+        QCOMPARE(dialog.findChild<QSlider*>()->value(), 15);
+        dialog.findChild<QSlider*>()->setValue(62);
+    }
+    QCOMPARE(QSettings().value(QStringLiteral("gradientPicker/precision")).toDouble(), 0.62);
+    // Nonsense in the settings is passed over.
+    QSettings().setValue(QStringLiteral("gradientPicker/precision"), 40.0);
+    {
+        GradientPickerDialog dialog;
+        QCOMPARE(dialog.findChild<QSlider*>()->value(), 62);
+    }
+
+    QCoreApplication::setOrganizationName(QString());
+    QCoreApplication::setApplicationName(QString());
+    QSettings::setDefaultFormat(format);
 }
 
 QTEST_MAIN(TestGradient)

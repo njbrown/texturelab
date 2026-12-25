@@ -10,7 +10,9 @@
 
 class SVBox;
 class HueSlider;
+class QLabel;
 class QPushButton;
+class QSlider;
 class ScreenGradientPicker;
 
 class GradientControlPoint : public QGraphicsObject {
@@ -84,10 +86,25 @@ class GradientPickerDialog : public QDialog {
     // under the path replace the gradient.
     QPushButton* pickButton = nullptr;
     ScreenGradientPicker* screenPicker = nullptr;
+    // Precision: how closely a picked gradient follows the colours dragged
+    // across. It is kept from one gradient to the next.
+    QSlider* precisionSlider = nullptr;
+    QLabel* precisionReadout = nullptr;
+    // The colours of the last pick, for as long as the gradient is still
+    // the one made of them: moving the slider then makes it again. Editing
+    // a stop by hand lets go of them, so that the slider never undoes that.
+    QVector<QColor> pickedColors;
 
 public:
     GradientPickerDialog();
     void setGradient(const Gradient& gradient);
+
+    // 0..1: see Gradient::traced.
+    qreal precision() const;
+    void setPrecision(qreal precision);
+    // Colours read along a path become the gradient, at the precision set.
+    // (What Pick From Screen ends in.)
+    void showPicked(const QVector<QColor>& colors);
 
 signals:
     void onGradientAccepted(const Gradient& gradient);
@@ -101,4 +118,7 @@ private:
     void onAccepted();
     void onRejected();
     void pickFromScreen();
+    void showGradient(const Gradient& gradient);
+    void precisionMoved();
+    void updatePrecisionReadout();
 };

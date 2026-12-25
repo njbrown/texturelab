@@ -2,6 +2,85 @@
 
 #include <cmath>
 
+namespace {
+
+int channelOf(const QColor& c, int channel)
+{
+    return channel == 0 ? c.red() : channel == 1 ? c.green() : c.blue();
+}
+
+// How much the colours jitter from one to the next (a standard deviation,
+// 0..255): the middle size of their second differences, which edges and
+// slow changes leave alone.
+double jitter(const QVector<QColor>& colors)
+{
+    const int n = colors.size();
+    if (n < 5)
+        return 0.0;
+    double worst = 0.0;
+    QVector<double> bends(n - 2);
+    for (int channel = 0; channel < 3; ++channel) {
+        for (int i = 1; i + 1 < n; ++i)
+            bends[i - 1] = std::abs(channelOf(colors[i - 1], channel) -
+                                    2 * channelOf(colors[i], channel) +
+                                    channelOf(colors[i + 1], channel));
+        const auto middle = bends.begin() + bends.size() / 2;
+        std::nth_element(bends.begin(), middle, bends.end());
+        worst = std::max(worst, *middle / 0.6745 / std::sqrt(6.0));
+    }
+    return worst;
+}
+
+// Each colour averaged with its neighbours `radius` either side. Where the
+// path's end cuts the neighbourhood short, the average would sit half way
+// into what is left of it, and a ramp would lose its end colours: there the
+// colour is read off a straight line through the neighbourhood instead. The
+// line is trusted as far as its slope stands clear of `noise` (the colours'
+// jitter): on a flat, noisy stretch it would only swing with the noise.
+QVector<QColor> blurred(const QVector<QColor>& colors, int radius, double noise)
+{
+    const int n = colors.size();
+    if (radius <= 0 || n < 3)
+        return colors;
+    // Running sums of the colours, and of each colour times its place.
+    QVector<double> sum(3 * (n + 1), 0.0), moment(3 * (n + 1), 0.0);
+    for (int i = 0; i < n; ++i) {
+        for (int channel = 0; channel < 3; ++channel) {
+            const double v = channelOf(colors[i], channel);
+            sum[3 * (i + 1) + channel] = sum[3 * i + channel] + v;
+            moment[3 * (i + 1) + channel] = moment[3 * i + channel] + v * i;
+        }
+    }
+    auto squares = [](double m) { return m * (m + 1) * (2 * m + 1) / 6.0; };
+    QVector<QColor> out(n);
+    for (int i = 0; i < n; ++i) {
+        const int lo = qMax(0, i - radius), hi = qMin(n - 1, i + radius);
+        const double count = hi - lo + 1;
+        // Sums of (j - i) and of (j - i) squared over the neighbourhood.
+        const double s1 = (lo + hi) * count / 2.0 - i * count;
+        const double s2 = squares(hi - i) + squares(i - lo);
+        const double spread = count * s2 - s1 * s1;
+        int rgb[3];
+        for (int channel = 0; channel < 3; ++channel) {
+            const double t0 = sum[3 * (hi + 1) + channel] - sum[3 * lo + channel];
+            const double t1 =
+                moment[3 * (hi + 1) + channel] - moment[3 * lo + channel] - i * t0;
+            double v = t0 / count;
+            if (s1 != 0.0 && spread > 0.0) {
+                const double slope = (count * t1 - s1 * t0) / spread;
+                const double doubt = 4.0 * noise * noise * count / spread;
+                if (slope != 0.0)
+                    v -= slope * (s1 / count) * (slope * slope / (slope * slope + doubt));
+            }
+            rgb[channel] = qBound(0, int(std::lround(v)), 255);
+        }
+        out[i] = QColor(rgb[0], rgb[1], rgb[2]);
+    }
+    return out;
+}
+
+} // namespace
+
 void Gradient::sort()
 {
     std::sort(points.begin(), points.end(),
@@ -84,26 +163,76 @@ Gradient Gradient::fromSamples(const QVector<QColor>& samples, int tolerance, in
         const float bl = std::abs(c.blue() - (a.blue() + t * (b.blue() - a.blue())));
         return std::max(r, std::max(g, bl));
     };
-    while (stops.size() < maxPoints) {
-        float worst = float(tolerance);
-        int worstIndex = -1, after = 0;
-        for (int s = 0; s + 1 < stops.size(); ++s) {
-            for (int i = stops[s] + 1; i < stops[s + 1]; ++i) {
-                const float m = miss(i, stops[s], stops[s + 1]);
-                if (m > worst) {
-                    worst = m;
-                    worstIndex = i;
-                    after = s;
+    auto insert = [&]() {
+        while (stops.size() < maxPoints) {
+            float worst = float(tolerance);
+            int worstIndex = -1, after = 0;
+            for (int s = 0; s + 1 < stops.size(); ++s) {
+                for (int i = stops[s] + 1; i < stops[s + 1]; ++i) {
+                    const float m = miss(i, stops[s], stops[s + 1]);
+                    if (m > worst) {
+                        worst = m;
+                        worstIndex = i;
+                        after = s;
+                    }
                 }
             }
+            if (worstIndex < 0)
+                break;
+            stops.insert(after + 1, worstIndex);
         }
-        if (worstIndex < 0)
+    };
+    // A stop that later ones have made needless (the first guess at a
+    // corner, once the corner itself has a stop) is taken out again.
+    auto prune = [&]() {
+        bool pruned = false;
+        for (int s = 1; s + 1 < stops.size();) {
+            bool needed = false;
+            for (int i = stops[s - 1] + 1; i < stops[s + 1] && !needed; ++i)
+                needed = miss(i, stops[s - 1], stops[s + 1]) > float(tolerance);
+            if (needed) {
+                ++s;
+            }
+            else {
+                stops.remove(s);
+                pruned = true;
+            }
+        }
+        return pruned;
+    };
+    // Taking stops out can make room, at the limit, for ones that are
+    // needed: a few rounds settle it.
+    for (int round = 0; round < 4; ++round) {
+        insert();
+        if (!prune())
             break;
-        stops.insert(after + 1, worstIndex);
     }
     for (int i : stops)
         gradient.points.append(GradientPoint(float(i) / float(n - 1), opaque(i)));
     return gradient;
+}
+
+int Gradient::tracedLimit(qreal precision)
+{
+    return 2 + int(std::lround(qBound(0.0, double(precision), 1.0) * (MaxPoints - 2)));
+}
+
+Gradient Gradient::traced(const QVector<QColor>& samples, qreal precision)
+{
+    const double p = qBound(0.0, double(precision), 1.0);
+    const int limit = tracedLimit(p);
+    // Less precise is a wider blur, about a quarter of the stretch each stop
+    // would have if they were shared out evenly, and none at all at 1.
+    const int radius = int(std::lround(samples.size() * 0.25 / (limit - 1) * (1.0 - p)));
+    // A stop wherever the blurred colours stray this far from the gradient:
+    // further when less precise, and far enough that what jitter the blur
+    // has left doesn't take stops of its own (until, towards 1, the jitter
+    // is what is asked for).
+    const double noise = jitter(samples);
+    const double left = noise / std::sqrt(2.0 * radius + 1.0);
+    const int tolerance = int(
+        std::lround(3.0 + 5.0 * (1.0 - p) + 6.0 * left * std::min(1.0, 2.0 * (1.0 - p))));
+    return fromSamples(blurred(samples, radius, noise), tolerance, limit);
 }
 
 Gradient Gradient::defaultGradient()
