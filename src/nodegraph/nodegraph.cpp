@@ -97,6 +97,9 @@ void NodeGraph::setNodeGraphScene(const ScenePtr& scene)
     }
 
     this->_scene = scene;
+    // Another scene's fit doesn't carry over: whoever shows this one says
+    // where the view goes.
+    _showAllPending = false;
     scene->setSceneRect(-100000, -100000, 200000, 200000);
     this->setScene(scene.data());
 
@@ -144,6 +147,43 @@ void NodeGraph::scaleDown()
     double const factor = std::pow(step, -1.0);
 
     scale(factor, factor);
+}
+
+void NodeGraph::showAll()
+{
+    _showAllPending = true;
+    fitAll();
+}
+
+void NodeGraph::fitAll()
+{
+    if (!_scene)
+        return;
+    const QRectF all = _scene->itemsBoundingRect();
+    if (all.isEmpty())
+        return;
+
+    // Never closer than 100%: a small graph is shown as it is, centred.
+    const qreal margin = 24.0;
+    const QSizeF room = QSizeF(viewport()->size()) - QSizeF(2 * margin, 2 * margin);
+    qreal zoom = 1.0;
+    if (room.width() > 0 && room.height() > 0)
+        zoom = qMin(1.0, qMin(room.width() / all.width(), room.height() / all.height()));
+    setTransform(QTransform::fromScale(zoom, zoom));
+    centerOn(all.center());
+}
+
+void NodeGraph::resizeEvent(QResizeEvent* event)
+{
+    QGraphicsView::resizeEvent(event);
+    if (_showAllPending)
+        fitAll();
+}
+
+void NodeGraph::paintEvent(QPaintEvent* event)
+{
+    QGraphicsView::paintEvent(event);
+    _showAllPending = false;
 }
 
 void NodeGraph::keyPressEvent(QKeyEvent* event)

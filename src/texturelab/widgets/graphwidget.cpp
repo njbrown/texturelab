@@ -478,10 +478,10 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
     // graph->setNodeGraphScene(nodegraph::ScenePtr(scene));
     graph->setNodeGraphScene(scene);
 
-    // First time this texture is shown: start on its graph, not wherever the
-    // view was left.
+    // First time this texture is shown: start on its graph, all of it, not
+    // wherever the view was left.
     if (!project->nodes.isEmpty())
-        graph->centerOn(scene->itemsBoundingRect().center());
+        graph->showAll();
 }
 
 void GraphWidget::addNode(const TextureNodePtr& node)
