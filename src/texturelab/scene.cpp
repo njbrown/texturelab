@@ -681,40 +681,17 @@ PresentationScene PresentationScene::preview()
 
 PresentationScene PresentationScene::defaultStudio()
 {
+    // No lights: the studio HDRI lights it, as in the Graph view's 3D
+    // preview, so a texture looks the same in both. Lights are added from
+    // the Scene panel.
     PresentationScene s;
     s.name = QStringLiteral("Studio");
     s.view.background = ViewSettings::Background::Blurred;
     s.view.backgroundBlur = 0.4f;
-    s.view.environmentIntensity = 0.6f;
     s.camera().fov = 35.0f;
     s.camera().distance = 11.0f;
     s.camera().pitch = 12.0f;
     s.camera().yaw = -20.0f;
-
-    SceneLight key;
-    key.id = QStringLiteral("l1");
-    key.name = QStringLiteral("Key");
-    key.color = QVector3D(1.0f, 0.95f, 0.88f);
-    key.intensity = 2.2f;
-    key.setAngles(-40.0f, 40.0f);
-    // A soft key shadow onto the floor (spec §C7).
-    key.shadow.enabled = true;
-    key.shadow.softness = 2.5f;
-
-    SceneLight fill;
-    fill.id = QStringLiteral("l2");
-    fill.name = QStringLiteral("Fill");
-    fill.color = QVector3D(0.8f, 0.88f, 1.0f);
-    fill.intensity = 0.6f;
-    fill.setAngles(55.0f, 15.0f);
-
-    SceneLight rim;
-    rim.id = QStringLiteral("l3");
-    rim.name = QStringLiteral("Rim");
-    rim.intensity = 1.6f;
-    rim.setAngles(160.0f, 30.0f);
-
-    s.lights = {key, fill, rim};
 
     s.hasFloor = true;
     s.floor.snapToObject = true;

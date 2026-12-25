@@ -279,8 +279,8 @@ struct PresentationScene {
 
     // The 3D view as it always looked: the studio HDRI, sharp, no lights.
     static PresentationScene preview();
-    // A blurred studio background at lower intensity, with a warm key, a
-    // cool fill and a rim light.
+    // The same studio HDRI behind a blur, a floor to catch shadows, and no
+    // lights of its own.
     static PresentationScene defaultStudio();
     // A white gradient, one large soft spot from overhead and a catcher
     // floor with a soft contact shadow; renders on transparent by default.
