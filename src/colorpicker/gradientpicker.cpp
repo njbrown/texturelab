@@ -1,16 +1,54 @@
 #include "gradientpicker.h"
 #include "gradient.h"
+#include "screengradientpicker.h"
 #include "widgets.h"
 #include <QBrush>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QGraphicsSceneMouseEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QResizeEvent>
+#include <QSettings>
+#include <QSlider>
 #include <QVBoxLayout>
 #include <QVector>
+#include <cmath>
+
+namespace {
+
+// The precision last used: every gradient editor opens with it. Where the
+// application has settings of its own it is kept there, between sessions
+// too; elsewhere (the standalone editor, tests) for as long as it runs.
+qreal lastPrecision = ScreenGradientPicker::DefaultPrecision;
+const QLatin1String kPrecisionKey("gradientPicker/precision");
+
+bool hasSettings() { return !QCoreApplication::organizationName().isEmpty(); }
+
+qreal rememberedPrecision()
+{
+    if (hasSettings()) {
+        bool ok = false;
+        const double stored = QSettings().value(kPrecisionKey).toDouble(&ok);
+        if (ok && stored >= 0.0 && stored <= 1.0)
+            lastPrecision = stored;
+    }
+    return lastPrecision;
+}
+
+void rememberPrecision(qreal precision)
+{
+    if (precision == lastPrecision)
+        return;
+    lastPrecision = precision;
+    if (hasSettings())
+        QSettings().setValue(kPrecisionKey, precision);
+}
+
+} // namespace
 
 // GradientControlPoint implementation
 GradientControlPoint::GradientControlPoint(int index, qreal x, qreal y,
@@ -325,6 +363,14 @@ GradientPickerDialog::GradientPickerDialog() { this->initUI(); }
 
 void GradientPickerDialog::setGradient(const Gradient& gradient)
 {
+    // Not one that was picked: the precision has nothing to make again.
+    pickedColors.clear();
+    showGradient(gradient);
+    updatePrecisionReadout();
+}
+
+void GradientPickerDialog::showGradient(const Gradient& gradient)
+{
     currentGradient = gradient;
     this->gradientSlider->setGradient(gradient);
 
@@ -337,8 +383,8 @@ void GradientPickerDialog::setGradient(const Gradient& gradient)
 void GradientPickerDialog::initUI()
 {
     setWindowTitle("Gradient Picker");
-    setMinimumSize(400, 290);
-    resize(460, 290);
+    setMinimumSize(400, 322);
+    resize(460, 322);
 
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(5, 5, 5, 5);
@@ -360,7 +406,47 @@ void GradientPickerDialog::initUI()
     hueSlider->setFixedHeight(30);
     layout->addWidget(hueSlider);
 
-    // Add OK and Cancel buttons
+    // Pick From Screen and its precision, then OK and Cancel
+    pickButton = new QPushButton(tr("Pick From Screen"));
+    pickButton->setAutoDefault(false);
+    auto* precisionLabel = new QLabel(tr("Precision"));
+    precisionSlider = new QSlider(Qt::Horizontal);
+    precisionSlider->setRange(0, 100);
+    precisionSlider->setSingleStep(1);
+    precisionSlider->setPageStep(10);
+    precisionSlider->setAccessibleName(tr("Precision"));
+    precisionSlider->setValue(int(std::lround(rememberedPrecision() * 100.0)));
+    precisionReadout = new QLabel();
+    // Wide enough for the longest it says, so the slider keeps its length.
+    precisionReadout->setMinimumWidth(
+        precisionReadout->fontMetrics().horizontalAdvance(tr("%1%  ·  %2 stops").arg(100).arg(32)));
+    if (ScreenGradientPicker::isSupported()) {
+        pickButton->setToolTip(
+            tr("Drag across anything on screen: the colours under the path become the gradient"));
+        const QString precisionTip =
+            tr("How closely a picked gradient follows the colours you dragged across.\n"
+               "Lower gives fewer, smoother stops; higher keeps more detail.\n"
+               "Move it after picking to adjust the gradient you picked, "
+               "or scroll while picking.");
+        precisionLabel->setToolTip(precisionTip);
+        precisionSlider->setToolTip(precisionTip);
+    }
+    else {
+        const QString cannot = tr("The screen can't be read on this system");
+        for (QWidget* w : {static_cast<QWidget*>(pickButton), static_cast<QWidget*>(precisionLabel),
+                           static_cast<QWidget*>(precisionSlider)}) {
+            w->setEnabled(false);
+            w->setToolTip(cannot);
+        }
+    }
+    auto* pickRow = new QHBoxLayout();
+    pickRow->addWidget(pickButton);
+    pickRow->addSpacing(10);
+    pickRow->addWidget(precisionLabel);
+    pickRow->addWidget(precisionSlider, 1);
+    pickRow->addWidget(precisionReadout);
+    layout->addLayout(pickRow);
+
     auto buttonBox =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     layout->addWidget(buttonBox);
@@ -371,6 +457,10 @@ void GradientPickerDialog::initUI()
     connect(gradientSlider, &GradientSlider::onGradientChanged, this,
             [this](const Gradient& gradient) {
                 currentGradient = gradient;
+                // Edited by hand: from here on it is no longer what was
+                // picked, and the precision leaves it alone.
+                pickedColors.clear();
+                updatePrecisionReadout();
                 emit onGradientChanged(gradient);
             });
     connect(gradientSlider, &GradientSlider::onActivePointChanged, this,
@@ -379,6 +469,9 @@ void GradientPickerDialog::initUI()
             &GradientPickerDialog::onSVChanged);
     connect(hueSlider, &HueSlider::onHueChanged, this,
             &GradientPickerDialog::onHueChanged);
+    connect(pickButton, &QPushButton::clicked, this, &GradientPickerDialog::pickFromScreen);
+    connect(precisionSlider, &QSlider::valueChanged, this,
+            &GradientPickerDialog::precisionMoved);
     connect(buttonBox, &QDialogButtonBox::accepted, this,
             &GradientPickerDialog::onAccepted);
     connect(buttonBox, &QDialogButtonBox::rejected, this,
@@ -431,3 +524,69 @@ void GradientPickerDialog::onAccepted()
 }
 
 void GradientPickerDialog::onRejected() { reject(); }
+
+qreal GradientPickerDialog::precision() const { return precisionSlider->value() / 100.0; }
+
+void GradientPickerDialog::setPrecision(qreal precision)
+{
+    precisionSlider->setValue(int(std::lround(qBound(0.0, double(precision), 1.0) * 100.0)));
+}
+
+void GradientPickerDialog::precisionMoved()
+{
+    const qreal p = precision();
+    rememberPrecision(p);
+    if (screenPicker)
+        screenPicker->setPrecision(p);
+    // The gradient that was picked, made again at the new precision. Not
+    // while the screen is being picked from: the wheel is setting it for
+    // the pick under way.
+    if (!pickedColors.isEmpty() && !(screenPicker && screenPicker->isActive())) {
+        const Gradient gradient = Gradient::traced(pickedColors, p);
+        showGradient(gradient);
+        emit onGradientChanged(gradient);
+    }
+    updatePrecisionReadout();
+}
+
+void GradientPickerDialog::updatePrecisionReadout()
+{
+    // The stops are counted only while the slider is what decides them.
+    if (pickedColors.isEmpty())
+        precisionReadout->setText(tr("%1%").arg(precisionSlider->value()));
+    else
+        precisionReadout->setText(tr("%1%  ·  %2 stops")
+                                      .arg(precisionSlider->value())
+                                      .arg(currentGradient.points.size()));
+}
+
+void GradientPickerDialog::showPicked(const QVector<QColor>& colors)
+{
+    if (colors.isEmpty())
+        return;
+    pickedColors = colors;
+    const Gradient gradient = Gradient::traced(pickedColors, precision());
+    showGradient(gradient);
+    updatePrecisionReadout();
+    emit onGradientChanged(gradient);
+}
+
+void GradientPickerDialog::pickFromScreen()
+{
+    if (!screenPicker) {
+        screenPicker = new ScreenGradientPicker(this);
+        connect(screenPicker, &ScreenGradientPicker::colorsPicked, this,
+                &GradientPickerDialog::showPicked);
+        // The wheel, turned while picking, moves the slider.
+        connect(screenPicker, &ScreenGradientPicker::precisionChanged, this,
+                &GradientPickerDialog::setPrecision);
+    }
+    screenPicker->setPrecision(precision());
+    if (!screenPicker->start()) {
+        const QString cannot = tr("The screen can't be read on this system");
+        pickButton->setEnabled(false);
+        pickButton->setToolTip(cannot);
+        precisionSlider->setEnabled(false);
+        precisionSlider->setToolTip(cannot);
+    }
+}

@@ -15,7 +15,7 @@ export class GraphInputNode extends TextureNode {
     constructor() {
         super();
         this.typeName = GRAPH_INPUT_TYPE;
-        this.title = "Graph Input";
+        this.title = "Input";
         this.addStringProp("name", "Name", "input");
         this.addEnumProp("kind", "Kind", ["Color", "Grayscale", "Normal"]);
         this.addBoolProp("useFallback", "Custom Preview", false);

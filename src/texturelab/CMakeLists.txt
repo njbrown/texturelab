@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(texturelab VERSION 0.4.1 LANGUAGES CXX)
+project(texturelab VERSION 0.5.0 LANGUAGES CXX)
 
 # Release channel this build belongs to: "stable" or "beta". It is part of the
 # build's identity, not of its version — the version above stays purely numeric,
@@ -160,6 +160,16 @@ set(LIBRARYV3
     ./libraries/v3/normalmapv3.cpp
 )
 
+set(LIBRARYV4
+    ./libraries/v4/bevelv4.cpp
+    ./libraries/v4/directionalscratchesv4.cpp
+    ./libraries/v4/distancetransformv4.cpp
+    ./libraries/v4/maprangev4.cpp
+    ./libraries/v4/strands.cpp
+    ./libraries/v4/stripesv4.cpp
+    ./libraries/v4/tilesamplerv4.cpp
+)
+
 # Everything that loads, saves and renders a texture without a window: the
 # document model, the node libraries and the GL renderer. The app links it, and
 # so do the tests and texturelab-render (tools/), which is why it's separate.
@@ -170,6 +180,8 @@ target_link_libraries(zipguard PUBLIC miniz)
 target_include_directories(zipguard PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 set(CORE_SOURCES
+    ./exporter.h
+    ./exporter.cpp
     ./clipboard.h
     ./clipboard.cpp
     ./package/assetstore.h
@@ -212,6 +224,7 @@ set(CORE_SOURCES
     ./variables.cpp
     ./libraries/libv2.h
     ./libraries/libv3.h
+    ./libraries/libv4.h
     ./libraries/library.h
     ./libraries/library.cpp
     ./libraries/libversion.h
@@ -234,6 +247,7 @@ set(CORE_SOURCES
     ${LIBRARYV1}
     ${LIBRARYV2}
     ${LIBRARYV3}
+    ${LIBRARYV4}
 )
 
 set(PROJECT_SOURCES
@@ -272,8 +286,6 @@ set(PROJECT_SOURCES
         ./mainwindow.h
         ./layouts/layoutmanager.h
         ./layouts/layoutmanager.cpp
-        ./exporter.h
-        ./exporter.cpp
         ./widgets/graphwidget.h
         ./widgets/graphwidget.cpp
         ./widgets/projectpanel.h

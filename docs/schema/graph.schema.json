@@ -16,7 +16,7 @@
         },
         "libraryVersion": {
             "description": "The node library this texture's nodes were saved against. Each texture keeps its own, so v2 and v3 textures can share a file.",
-            "enum": ["v1", "v2", "v3"]
+            "enum": ["v1", "v2", "v3", "v4"]
         },
         "textureWidth": {
             "description": "Render resolution: a power of two from 32 to 4096. Other values are ignored (1024 is used).",

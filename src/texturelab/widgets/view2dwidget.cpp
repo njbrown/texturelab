@@ -443,13 +443,28 @@ void NodePreviewGraphicsItem::initializeGL()
         uniform sampler2D textureSampler;
         uniform vec3 checkerA;
         uniform vec3 checkerB;
+
+        // A texture shown smaller than it is: average what each screen pixel
+        // covers (up to 6 x 6 points of it) instead of picking one of its
+        // pixels, which turns thin lines into dots. Shown at its own size or
+        // larger it is drawn pixel for pixel.
+        vec4 sampleShrunk(sampler2D tex, vec2 uv)
+        {
+            vec2 foot = fwidth(uv);
+            vec2 n = clamp(ceil(foot * vec2(textureSize(tex, 0)) - 0.01), vec2(1.0), vec2(6.0));
+            vec4 sum = vec4(0.0);
+            for (float y = 0.5; y < n.y; y += 1.0)
+                for (float x = 0.5; x < n.x; x += 1.0)
+                    sum += texture(tex, uv + (vec2(x, y) / n - 0.5) * foot);
+            return sum / (n.x * n.y);
+        }
         void main() {
             // 16px checkerboard in screen space
             vec2 tile = floor(gl_FragCoord.xy / 16.0);
             float checker = mod(tile.x + tile.y, 2.0);
             vec3 bg = mix(checkerA, checkerB, checker);
 
-            vec4 texColor = texture(textureSampler, vTexCoord);
+            vec4 texColor = sampleShrunk(textureSampler, vTexCoord);
             fragColor = vec4(mix(bg, texColor.rgb, texColor.a), 1.0);
         }
     )";

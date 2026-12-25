@@ -14,6 +14,8 @@ interface BevelV2RenderData {
     shape: number; // 0=Linear, 1=Round, 2=Smooth
     invert: boolean;
     scaleInvariant: boolean;
+    // Measure distances round the tile's edges (library v4's Bevel V2).
+    tiling: boolean;
 }
 
 class BevelV2Renderer implements NodeTextureRenderer<BevelV2RenderData> {
@@ -31,8 +33,12 @@ class BevelV2Renderer implements NodeTextureRenderer<BevelV2RenderData> {
 
         // Compile shaders (cached after first call)
         const seedShader = cache.getOrCompileShader("jfa_seed", standardVertexSource, seedFrag);
-        const jfaShader = cache.getOrCompileShader("jfa_step", standardVertexSource, jfaFrag);
-        const bevelShader = cache.getOrCompileShader("jfa_bevel", standardVertexSource, bevelFrag);
+        const jfaShader = data.tiling
+            ? cache.getOrCompileShader("jfa_step_tiling", standardVertexSource, tiling(jfaFrag))
+            : cache.getOrCompileShader("jfa_step", standardVertexSource, jfaFrag);
+        const bevelShader = data.tiling
+            ? cache.getOrCompileShader("jfa_bevel_tiling", standardVertexSource, tiling(bevelFrag))
+            : cache.getOrCompileShader("jfa_bevel", standardVertexSource, bevelFrag);
 
         // Acquire two intermediate textures for ping-pong
         let texA = cache.acquireTexture(w, h);
@@ -74,6 +80,19 @@ class BevelV2Renderer implements NodeTextureRenderer<BevelV2RenderData> {
         cache.releaseTexture(texA);
         cache.releaseTexture(texB);
     }
+}
+
+// The same pass on a tile that repeats: a neighbour past one edge is read
+// from the opposite side, and every distance to a seed is the shortest one
+// round the tile. The passes below are left as they are, so the v3 node
+// renders exactly as it did.
+function tiling(frag: string): string {
+    return frag
+        .replace("void main() {", "vec2 shortest(vec2 d) { return d - floor(d + 0.5); }\n            void main() {")
+        .replace("texture(u_input, uv + offset)", "texture(u_input, fract(uv + offset))")
+        .replace("length(uv - best.xy)", "length(shortest(uv - best.xy))")
+        .replace("length(uv - neighbor.xy)", "length(shortest(uv - neighbor.xy))")
+        .replace("length(uv - data.xy)", "length(shortest(uv - data.xy))");
 }
 
 const seedFrag = /* glsl */ `
@@ -243,6 +262,13 @@ export class BevelV2Node extends TextureNode {
             shape: shape ? shape.index : 0,
             invert: invert ? invert.value : false,
             scaleInvariant: scaleInvariant ? scaleInvariant.value : true,
+            tiling: this.tiles(),
         };
+    }
+
+    // Whether distances are measured round the tile's edges. Never, here;
+    // library v4's node (BevelV4Node) has a property for it.
+    protected tiles(): boolean {
+        return false;
     }
 }

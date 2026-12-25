@@ -135,6 +135,9 @@ private:
     // The badge shows an error: a missing texture, a failed compile, an
     // instance that can't render.
     bool nodeError(const TextureNodePtr& node, bool shaderError) const;
+    // Texture nodes and Graph Input are library v4 (0.5.0). False for an
+    // older texture; with `where`, also says why there.
+    bool textureNodesAllowed(const QPointF* where = nullptr) const;
     // The graph texture a @texture node uses, or null.
     TextureProjectPtr usedGraphOf(const TextureNodePtr& node) const;
     QLabel* breadcrumb = nullptr;

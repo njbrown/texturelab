@@ -14,12 +14,14 @@ set(SRCS
     colorpicker.cpp
     gradient.cpp
     gradientpicker.cpp
+    screengradientpicker.cpp
     widgets.cpp
 )
 set(HEADERS
     colorpicker.h
     gradient.h
     gradientpicker.h
+    screengradientpicker.h
     widgets.h
 )
 

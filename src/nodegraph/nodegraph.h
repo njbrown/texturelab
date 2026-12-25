@@ -71,6 +71,10 @@ public:
 
     void scaleDown();
 
+    // Centres the view on the whole graph at 100%. A graph too big for the
+    // view is zoomed out until all of it shows.
+    void showAll();
+
     virtual ~NodeGraph();
 
 protected:
@@ -93,6 +97,10 @@ protected:
     void drawBackground(QPainter* painter, const QRectF& r) override;
 
     void showEvent(QShowEvent* event) override;
+
+    void resizeEvent(QResizeEvent* event) override;
+
+    void paintEvent(QPaintEvent* event) override;
 
     bool eventFilter(QObject* o, QEvent* e) override;
 
@@ -127,6 +135,10 @@ private:
 
     QPointF _clickPos;
     ScenePtr _scene;
+    // showAll() was asked for and the view hasn't been painted since: a view
+    // that is still being laid out fits again at each size it is given.
+    bool _showAllPending = false;
+    void fitAll();
     MouseButtonStates mbStates;
     ConnectionPtr activeCon;
 

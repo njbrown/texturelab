@@ -110,6 +110,11 @@ public:
     void init() override;
     std::shared_ptr<NodeTextureRenderer> createRenderer() override;
     std::shared_ptr<NodeRenderData>      createRenderData() override;
+
+protected:
+    // Whether distances go round the tile's edges. The v3 node keeps to the
+    // image; library v4's node has a property for it.
+    virtual bool tiles() { return false; }
 };
 
 class ColorSpreadNode : public TextureNode {
@@ -149,6 +154,11 @@ public:
     virtual void init() override;
     std::shared_ptr<NodeTextureRenderer> createRenderer() override;
     std::shared_ptr<NodeRenderData> createRenderData() override;
+
+protected:
+    // Whether distances are measured round the tile's edges. Never, here;
+    // library v4's node (BevelV4Node) has a property for it.
+    virtual bool tiles() { return false; }
 };
 
 class AmbientOcclusionNode : public TextureNode {

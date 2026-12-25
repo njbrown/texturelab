@@ -478,10 +478,10 @@ void GraphWidget::setTextureProject(TextureProjectPtr project)
     // graph->setNodeGraphScene(nodegraph::ScenePtr(scene));
     graph->setNodeGraphScene(scene);
 
-    // First time this texture is shown: start on its graph, not wherever the
-    // view was left.
+    // First time this texture is shown: start on its graph, all of it, not
+    // wherever the view was left.
     if (!project->nodes.isEmpty())
-        graph->centerOn(scene->itemsBoundingRect().center());
+        graph->showAll();
 }
 
 void GraphWidget::addNode(const TextureNodePtr& node)
@@ -1091,18 +1091,33 @@ static QAction* withKeys(QAction* action, const QKeySequence& keys)
     return action;
 }
 
+static const char* kTextureNodesNeedV4 =
+    "Shaders, textures as nodes and Input nodes are new in node library v4. "
+    "Upgrade this texture (Library panel) to use them.";
+
+bool GraphWidget::textureNodesAllowed(const QPointF* where) const
+{
+    const bool allowed = project && project->library && project->library->textureNodes;
+    if (!allowed && where)
+        QToolTip::showText(graph->mapToGlobal(graph->mapFromScene(*where)),
+                           QString::fromLatin1(kTextureNodesNeedV4), graph);
+    return allowed;
+}
+
 void GraphWidget::addExtractAction(QMenu& menu)
 {
     auto* extract = menu.addAction("Create Texture from Selection", this,
                                    &GraphWidget::createTextureFromSelection);
-    const bool can = project && project->document && undoStack &&
+    const bool can = project && project->document && undoStack && textureNodesAllowed() &&
                      !ExtractTextureCommand::extractable(project, selectedNodeIds()).isEmpty();
     extract->setEnabled(can);
     extract->setToolTip("Move the selected nodes into a new texture and use it here as "
-                        "one node. Outputs and graph inputs stay.");
+                        "one node. Outputs and inputs stay.");
     if (project && !can && ExtractTextureCommand::routesOutside(project, selectedNodeIds()))
         extract->setToolTip("The selection feeds nodes outside it that feed back into it: "
                             "select those too, or the new node would feed itself.");
+    if (project && !textureNodesAllowed())
+        extract->setToolTip(QString::fromLatin1(kTextureNodesNeedV4));
 }
 
 QStringList GraphWidget::selectedNodeIds() const
@@ -1119,7 +1134,8 @@ QStringList GraphWidget::selectedNodeIds() const
 
 void GraphWidget::createTextureFromSelection()
 {
-    if (!project || !project->document || !undoStack || !scene)
+    // It leaves a texture node behind: library v4, like the menu item.
+    if (!project || !project->document || !undoStack || !scene || !textureNodesAllowed())
         return;
     syncPositionsToModel();
     const QStringList ids = selectedNodeIds();
@@ -1199,10 +1215,11 @@ void GraphWidget::showNodeMenu(const nodegraph::NodePtr& gnode, const QPoint& gl
         const QString reason = shaderconvert::unsupportedReason(node);
         auto* convert = menu.addAction("Convert to Custom Shader", this,
                                        [this, nodeId]() { convertToCustomShader(nodeId); });
-        convert->setEnabled(reason.isEmpty() && project->document);
-        convert->setToolTip(reason.isEmpty() ? "Make a shader texture from this node's "
-                                               "code and use it here instead."
-                                             : reason);
+        convert->setEnabled(reason.isEmpty() && project->document && textureNodesAllowed());
+        convert->setToolTip(!reason.isEmpty()          ? reason
+                            : !textureNodesAllowed()   ? QString::fromLatin1(kTextureNodesNeedV4)
+                                                       : QStringLiteral("Make a shader texture from this node's "
+                                                                        "code and use it here instead."));
     }
     if (node->isTextureInstance()) {
         auto* clean = menu.addAction("Clean Up", this, [this, nodeId]() { cleanUpInstance(nodeId); });
@@ -1260,6 +1277,7 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
     if (!project)
         return;
     QMenu menu(this);
+    menu.setToolTipsVisible(true);
     withKeys(menu.addAction("Add Node...", this,
                             [this, globalPos]() {
                                 QList<QPair<QString, QString>> shaders;
@@ -1272,7 +1290,9 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
                             }),
              QKeySequence(Qt::Key_Space));
     auto* shaders = menu.addMenu(themedToolIcon(":/icons/code.svg"), "Add Custom Shader");
-    shaders->setEnabled(project->document);
+    shaders->setEnabled(project->document && textureNodesAllowed());
+    if (!textureNodesAllowed())
+        shaders->menuAction()->setToolTip(QString::fromLatin1(kTextureNodesNeedV4));
     shaders->setToolTipsVisible(true);
     const QPointF scenePos = graph->mapToScene(graph->mapFromGlobal(globalPos));
     for (const auto& t : shadersource::templates()) {
@@ -1282,8 +1302,8 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
     }
     // A port of the texture's interface (spec §A5), for when it's used as
     // a node in another texture.
-    menu.addAction("Add Graph Input", this, [this, scenePos]() {
-        if (!project)
+    auto* addInput = menu.addAction("Add Input", this, [this, scenePos]() {
+        if (!project || !textureNodesAllowed(&scenePos))
             return;
         if (undoStack)
             undoStack->push(new AddNodeCommand(project, scene, renderer,
@@ -1297,6 +1317,9 @@ void GraphWidget::showBackgroundMenu(const QPoint& globalPos)
                 renderer->update();
         }
     });
+    addInput->setEnabled(textureNodesAllowed());
+    if (!textureNodesAllowed())
+        addInput->setToolTip(QString::fromLatin1(kTextureNodesNeedV4));
     menu.addAction("Add Frame", this, [this, globalPos]() {
         addItemFromSearch({}, PopupItemType::Frame, globalPos);
     });
@@ -1319,7 +1342,7 @@ void GraphWidget::convertToCustomShader(const QString& nodeId)
     if (!project || !project->document || !project->library || !undoStack)
         return;
     auto node = project->getNodeById(nodeId);
-    if (!node || !shaderconvert::unsupportedReason(node).isEmpty())
+    if (!node || !shaderconvert::unsupportedReason(node).isEmpty() || !textureNodesAllowed())
         return;
     auto conversion =
         shaderconvert::fromNode(node, project->library->createNode(node->typeName));
@@ -1396,6 +1419,8 @@ void GraphWidget::addShaderNode(const TextureProjectPtr& shader, bool isNew,
                                 const QPointF& scenePos)
 {
     if (!project || !project->document || !shader || !undoStack)
+        return;
+    if (!textureNodesAllowed(&scenePos))
         return;
     // A graph texture that would use itself, or nest too deep (spec §A6.3).
     const QString problem = project->document->instanceProblem(project, shader);

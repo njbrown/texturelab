@@ -171,7 +171,9 @@ void TestDocument::sharedLibraryPerVersion()
 {
     QCOMPARE(libraryForVersion(LibVersion::V1), libraryForVersion(LibVersion::V2));
     QVERIFY(libraryForVersion(LibVersion::V2) != libraryForVersion(LibVersion::V3));
-    QCOMPARE(TextureProject::createEmpty()->library, libraryForVersion(LibVersion::V3));
+    QVERIFY(libraryForVersion(LibVersion::V3) != libraryForVersion(LibVersion::V4));
+    QCOMPARE(TextureProject::createEmpty()->library, libraryForVersion(LibVersion::V4));
+    QCOMPARE(TextureProject::createEmpty()->libraryVersion, QStringLiteral("v4"));
     auto a = Project::loadTextureFromJson(QJsonObject{{"libraryVersion", "v3"}});
     auto b = Project::loadTextureFromJson(QJsonObject{{"libraryVersion", "v3"}});
     QVERIFY(a && b);
@@ -537,7 +539,8 @@ void TestDocument::editedScenesRoundTrip()
     stack.push(new SceneEditCommand(doc, preview, *preview, edited, "Edit"));
     QVERIFY(!preview->implicit);
 
-    auto studio = ScenePtr::create(PresentationScene::defaultStudio());
+    // A template with a light of its own (Default Studio has none).
+    auto studio = ScenePtr::create(PresentationScene::productOnWhite());
     studio->id = doc->newSceneId();
     stack.push(new AddSceneCommand(doc, studio, 1));
     QCOMPARE(doc->activeScene, studio);
@@ -559,7 +562,7 @@ void TestDocument::editedScenesRoundTrip()
     QCOMPARE(a->objects[0].mesh, QString("builtin:cube"));
     QCOMPARE(a->objects[0].texture, doc->textures[1]->textureId);
     QCOMPARE(a->toJson(), preview->toJson());
-    QCOMPARE(again->activeScene->lights.size(), 3);
+    QCOMPARE(again->activeScene->lights.size(), 1);
     QCOMPARE(again->activeScene->toJson(), studio->toJson());
 
     // Saving again changes nothing.
@@ -571,7 +574,7 @@ void TestDocument::editedScenesRoundTrip()
 
 void TestDocument::sceneKeepsUnknownKeys()
 {
-    QJsonObject json = PresentationScene::defaultStudio().toJson();
+    QJsonObject json = PresentationScene::productOnWhite().toJson();
     json.insert("timeline", QJsonObject{{"frames", 120}});
     QJsonObject env = json.value("environment").toObject();
     env.insert("future", true);
@@ -772,11 +775,14 @@ void TestDocument::lightsShadowsAndFloorRoundTrip()
     QCOMPARE(limited.lights.size(), PresentationScene::MaxLights);
     QCOMPARE(limited.lights[0].shadow.resolution, 2048);
 
-    // Default Studio: a soft key shadow on a snapped floor (§C7).
+    // Default Studio: a snapped floor and no lights of its own; the studio
+    // HDRI lights it at full strength, as in the Graph view's 3D preview.
     const auto studio = PresentationScene::defaultStudio();
     QVERIFY(studio.hasFloor && studio.floor.snapToObject);
-    QCOMPARE(studio.shadowCasterCount(), 1);
-    QVERIFY(studio.lights[0].castsShadow());
+    QVERIFY(studio.lights.isEmpty());
+    QCOMPARE(studio.shadowCasterCount(), 0);
+    QCOMPARE(studio.view.environmentIntensity, PresentationScene::preview().view.environmentIntensity);
+    QVERIFY(studio.view.environmentLighting);
 }
 
 // Spec §C8: a scene's saved render goes in the file as <sceneId>.render.png,
@@ -1326,6 +1332,13 @@ void TestDocument::graphInstanceCyclesAreRefused()
     auto again = Project::loadDocument(read);
     QVERIFY(!instanceOf(again->textureById(b->textureId)->nodes.value("a1"))->isBound());
     QVERIFY(!instanceOf(again->textureById(a->textureId)->nodes.value("self"))->isBound());
+    // Refused, not gone: the node still knows it uses a graph, so it reads
+    // "Missing Texture", not "Missing Shader".
+    for (const auto& node : {again->textureById(b->textureId)->nodes.value("a1"),
+                             again->textureById(a->textureId)->nodes.value("self")}) {
+        QVERIFY(instanceOf(node)->refersToGraph());
+        QCOMPARE(node->title, QString("Missing Texture"));
+    }
 }
 
 // Nesting is capped at 16 levels (spec §A6.3).

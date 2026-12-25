@@ -17,6 +17,8 @@ struct BevelV2RenderData : public NodeRenderData {
     int shape = 0; // 0=Linear, 1=Round, 2=Smooth
     bool invert = false;
     bool scaleInvariant = true;
+    // Measure distances round the tile's edges (library v4's Bevel V2).
+    bool tiling = false;
 };
 
 // ============================================================================
@@ -46,10 +48,12 @@ public:
         // Compile shaders (cached after first call)
         GLuint seedShader =
             cache->getOrCompileShader("jfa_seed", standardVert(), seedFrag());
-        GLuint jfaShader =
-            cache->getOrCompileShader("jfa_step", standardVert(), jfaFrag());
-        GLuint bevelShader =
-            cache->getOrCompileShader("jfa_bevel", standardVert(), bevelFrag());
+        GLuint jfaShader = data.tiling
+            ? cache->getOrCompileShader("jfa_step_tiling", standardVert(), tiling(jfaFrag()))
+            : cache->getOrCompileShader("jfa_step", standardVert(), jfaFrag());
+        GLuint bevelShader = data.tiling
+            ? cache->getOrCompileShader("jfa_bevel_tiling", standardVert(), tiling(bevelFrag()))
+            : cache->getOrCompileShader("jfa_bevel", standardVert(), bevelFrag());
 
         // Acquire two intermediate textures for ping-pong
         GLuint texA = cache->acquireTexture(w, h);
@@ -101,6 +105,22 @@ private:
     static QString standardVert()
     {
         return RenderResourceCache::standardVertexSource();
+    }
+
+    // The same pass on a tile that repeats: a neighbour past one edge is
+    // read from the opposite side, and every distance to a seed is the
+    // shortest one round the tile. The passes above are left as they are, so
+    // the v3 node renders exactly as it did.
+    static QString tiling(QString frag)
+    {
+        frag.replace("void main() {",
+                     "vec2 shortest(vec2 d) { return d - floor(d + 0.5); }\n"
+                     "            void main() {");
+        frag.replace("texture(u_input, uv + offset)", "texture(u_input, fract(uv + offset))");
+        frag.replace("length(uv - best.xy)", "length(shortest(uv - best.xy))");
+        frag.replace("length(uv - neighbor.xy)", "length(shortest(uv - neighbor.xy))");
+        frag.replace("length(uv - data.xy)", "length(shortest(uv - data.xy))");
+        return frag;
     }
 
     static QString seedFrag()
@@ -298,6 +318,8 @@ std::shared_ptr<NodeRenderData> BevelV2Node::createRenderData()
         static_cast<BoolProp*>(this->getProp("scaleInvariant"));
     if (scaleInvariantProp)
         data->scaleInvariant = scaleInvariantProp->value;
+
+    data->tiling = this->tiles();
 
     return data;
 }

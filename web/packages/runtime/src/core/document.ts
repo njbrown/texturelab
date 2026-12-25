@@ -6,7 +6,7 @@
 
 import { getInt, getLong, isObject } from "./json.js";
 import type { Library } from "./libraries/library.js";
-import { createLibraryV2, createLibraryV3 } from "./libraries/registry.js";
+import { createLibraryV2, createLibraryV3, createLibraryV4 } from "./libraries/registry.js";
 import type { TextureNode } from "./node.js";
 import { GRAPH_INPUT_TYPE, GraphInputNode } from "./graphinput.js";
 import { SHADER_INSTANCE_TYPE, ShaderInstanceNode, type ShaderTexture } from "./shader.js";
@@ -21,7 +21,7 @@ import {
     type VariableValue,
 } from "./variables.js";
 
-export type LibraryVersion = "v1" | "v2" | "v3";
+export type LibraryVersion = "v1" | "v2" | "v3" | "v4";
 
 export const TEXTURE_CHANNELS = ["albedo", "normal", "metalness", "roughness", "height", "alpha", "ao"] as const;
 export type TextureChannel = (typeof TEXTURE_CHANNELS)[number];
@@ -99,9 +99,13 @@ const LEGACY_TYPE_NAMES = new Set([
 
 function detectLibraryVersion(json: Record<string, unknown>, nodes: unknown[]): LibraryVersion {
     const str = typeof json.libraryVersion === "string" ? json.libraryVersion.trim().toLowerCase() : "";
-    if (str === "v1" || str === "v2" || str === "v3") return str;
-    if (str !== "") return "v3"; // unknown string -> current, like libVersionFromString
+    if (str === "v1" || str === "v2" || str === "v3" || str === "v4") return str;
+    // A newer TextureLab's file: rendering it with this library would drop
+    // the nodes it doesn't know, so refuse it as the desktop does.
+    if (str !== "") throw new TextureParseError(`This file needs a newer version of TextureLab (node library ${str})`);
 
+    // Every writer since v3 records its version: without one, the file is v3
+    // at the latest (v2 if it has nodes v3 renamed).
     const legacy = nodes.some((n) => isObject(n) && LEGACY_TYPE_NAMES.has(String(n.typeName)));
     return legacy ? "v2" : "v3";
 }
@@ -112,14 +116,14 @@ const libraries = new Map<LibraryVersion, Library>();
 export function libraryForVersion(version: LibraryVersion): Library {
     let lib = libraries.get(version);
     if (!lib) {
-        lib = version === "v3" ? createLibraryV3() : createLibraryV2();
+        lib = version === "v4" ? createLibraryV4() : version === "v3" ? createLibraryV3() : createLibraryV2();
         libraries.set(version, lib);
     }
     return lib;
 }
 
 /** Node typeNames this runtime can load for a library version. */
-export function supportedNodes(version: LibraryVersion = "v3"): string[] {
+export function supportedNodes(version: LibraryVersion = "v4"): string[] {
     return [...libraryForVersion(version).items.keys()].sort();
 }
 

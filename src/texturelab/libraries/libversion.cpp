@@ -12,6 +12,8 @@ LibVersion libVersionFromString(const QString& str)
         return LibVersion::V2;
     if (s == "v3")
         return LibVersion::V3;
+    if (s == "v4")
+        return LibVersion::V4;
 
     return currentLibVersion();
 }
@@ -19,7 +21,7 @@ LibVersion libVersionFromString(const QString& str)
 bool isKnownLibVersionString(const QString& str)
 {
     auto s = str.trimmed().toLower();
-    return s == "v1" || s == "v2" || s == "v3";
+    return s == "v1" || s == "v2" || s == "v3" || s == "v4";
 }
 
 QString libVersionToString(LibVersion version)
@@ -28,8 +30,9 @@ QString libVersionToString(LibVersion version)
     case LibVersion::V1: return "v1";
     case LibVersion::V2: return "v2";
     case LibVersion::V3: return "v3";
+    case LibVersion::V4: return "v4";
     }
-    return "v3";
+    return "v4";
 }
 
 bool hasNextLibVersion(LibVersion version)
@@ -52,11 +55,15 @@ Library* libraryForVersion(LibVersion version)
         static Library* const v2 = createLibraryV2();
         return v2;
     }
-    case LibVersion::V3:
+    case LibVersion::V3: {
+        static Library* const v3 = createLibraryV3();
+        return v3;
+    }
+    case LibVersion::V4:
         break;
     }
-    static Library* const v3 = createLibraryV3();
-    return v3;
+    static Library* const v4 = createLibraryV4();
+    return v4;
 }
 
 Library* createLibraryForVersion(LibVersion version)
@@ -67,6 +74,14 @@ Library* createLibraryForVersion(LibVersion version)
         return createLibraryV2();
     case LibVersion::V3:
         return createLibraryV3();
+    case LibVersion::V4:
+        return createLibraryV4();
     }
-    return createLibraryV3();
+    return createLibraryV4();
+}
+
+bool libVersionHasTextureNodes(const QString& libraryVersion)
+{
+    return isKnownLibVersionString(libraryVersion) &&
+           libVersionFromString(libraryVersion) >= LibVersion::V4;
 }

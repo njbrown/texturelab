@@ -5,6 +5,7 @@
 #include "libv1.h"
 #include "libv2.h"
 #include "libv3.h"
+#include "libv4.h"
 
 #include <QMap>
 
@@ -301,5 +302,30 @@ Library* createLibraryV3()
     // lib->addNode<NormalMapV3Node>("normalmapv3", "Normal Map V3",
     //                               ":nodes/normalmap.png");
 
+    return lib;
+}
+
+Library* createLibraryV4()
+{
+    // 0.5.0. Every v3 node plus texture nodes and Graph Input (see
+    // Library::textureNodes). New and reworked nodes go here, so v3 graphs
+    // keep rendering exactly as they did.
+    auto lib = createLibraryV3();
+    lib->textureNodes = true;
+
+    // Same names, new classes: a v3 graph keeps the v1/v2 class until it is
+    // upgraded (see the v3 -> v4 table in libraryversionmigrator.cpp).
+    lib->addNode<TileSamplerV4Node>("tilesampler", "Tile Sampler",
+                                    ":nodes/tilesampler.png");
+    lib->addNode<MapRangeV4Node>("maprange", "Map Range", ":nodes/maprange.png");
+    lib->addNode<BevelV4Node>("bevelv2", "Bevel V2", ":nodes/bevel.png");
+    lib->addNode<DistanceTransformV4Node>(
+        "distancetransform", "Distance Transform", ":nodes/bevel.png");
+    lib->addNode<StripesV4Node>("stripes", "Stripes", ":nodes/stripes.png");
+    lib->addNode<DirectionalScratchesV4Node>(
+        "directionalscratches", "Directional Scratches", ":nodes/cell.png");
+
+    // V4 NODES
+    lib->addNode<StrandsNode>("strands", "Strands", ":nodes/softflower.png");
     return lib;
 }

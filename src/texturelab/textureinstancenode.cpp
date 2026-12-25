@@ -148,6 +148,10 @@ void TextureInstanceNode::bind(const TextureProjectPtr& texture,
         boundTexture.clear();
         boundRevision = 0;
         missing = missingReason;
+        // Refused rather than gone (a cycle, nested too deep): what it is
+        // is still known, even for a node that was never bound.
+        if (texture)
+            graphRef = !texture->isShader();
         title = graphRef ? QStringLiteral("Missing Texture") : QStringLiteral("Missing Shader");
         for (const auto& port : connectedInputs)
             if (!inputs.contains(port))

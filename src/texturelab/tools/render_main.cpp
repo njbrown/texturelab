@@ -19,7 +19,7 @@
 // (scripts/pixel-baseline.sh). --all-textures renders every texture of the
 // file, each into <dir>/texture<N>/ (N its position in the file).
 //
-//   texturelab-render --make-every-node v1|v2|v3 <out.tlab>
+//   texturelab-render --make-every-node v1|v2|v3|v4 <out.tlab>
 //
 // writes a fixture with one of every node of a library, each input fed from
 // a few generators (tests/fixtures/render).
@@ -103,9 +103,9 @@ int main(int argc, char* argv[])
 
     if (parser.isSet(everyOpt)) {
         const QString version = parser.value(everyOpt);
-        const QStringList versions{"v1", "v2", "v3"};
+        const QStringList versions{"v1", "v2", "v3", "v4"};
         if (!versions.contains(version) || parser.positionalArguments().size() != 1) {
-            std::fprintf(stderr, "usage: texturelab-render --make-every-node v1|v2|v3 <out.tlab>\n");
+            std::fprintf(stderr, "usage: texturelab-render --make-every-node v1|v2|v3|v4 <out.tlab>\n");
             return 1;
         }
         Library* library = libraryForVersion(LibVersion(versions.indexOf(version)));
@@ -170,8 +170,20 @@ int main(int argc, char* argv[])
         return 2;
     }
 
+    // As the app: a newer TextureLab's library would lose its unknown nodes.
+    for (const auto& t : read.textures) {
+        const QString version = t.graph["libraryVersion"].toString();
+        if (!version.isEmpty() && !isKnownLibVersionString(version)) {
+            std::fprintf(stderr, "can't open %s: it needs a newer TextureLab (node library %s)\n",
+                         qPrintable(args[0]), qPrintable(version));
+            return 2;
+        }
+    }
+
     if (parser.isSet(migrateOpt)) {
         for (auto& t : read.textures) {
+            if (t.isShader)
+                continue; // no node library
             LibraryVersionMigrator migrator(t.graph);
             if (migrator.needsMigration())
                 t.graph = migrator.migrate();
